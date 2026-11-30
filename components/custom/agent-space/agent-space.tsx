@@ -1,5 +1,5 @@
 ﻿"use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Sheet,
   SheetContent,
@@ -21,8 +21,14 @@ function AgentSpaceContent() {
   const config = useAgentConfig();
   const chat = useAgentChat(config.agentId);
   const { conversation } = chat;
+  const editRoutine = chat.editRoutine;
+  const exitRoutineEdit = chat.exitRoutineEdit;
   const [configOpen, setConfigOpen] = useState(false);
   const [messageDraft, setMessageDraft] = useState("");
+  const composerDraft = messageDraft || conversation.recoveredDraft;
+  const updateMessageDraft = (value: string) => { setMessageDraft(value); chat.consumeRecoveredDraft(); };
+  const editFocusTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (editFocusTimer.current !== null) window.clearTimeout(editFocusTimer.current); }, []);
   const displayedAgent = { ...config.draft, name: config.draft.name.trim() || config.state.saved.name };
   useEffect(() => {
     const reveal = () => {
@@ -32,6 +38,27 @@ function AgentSpaceContent() {
     window.addEventListener("aevlo:config-invalid", reveal);
     return () => window.removeEventListener("aevlo:config-invalid", reveal);
   }, []);
+  useEffect(() => {
+    const edit = (event: Event) => {
+      const detail = (event as CustomEvent<{ agentId: string; routineId: string }>).detail;
+      if (detail?.agentId === config.agentId && /^[0-9a-f-]{36}$/i.test(detail.routineId) && editRoutine(detail.routineId)) {
+        setMessageDraft(""); setConfigOpen(false);
+        // Wait for the sheet's focus restoration, then put the next answer in chat.
+        if (editFocusTimer.current !== null) window.clearTimeout(editFocusTimer.current);
+        editFocusTimer.current = window.setTimeout(() => { editFocusTimer.current = null; document.getElementById("agent-message")?.focus(); }, 250);
+      }
+    };
+    window.addEventListener("aevlo:edit-routine", edit);
+    return () => window.removeEventListener("aevlo:edit-routine", edit);
+  }, [editRoutine, config.agentId]);
+  useEffect(() => {
+    const updated = (event: Event) => {
+      const detail = (event as CustomEvent<{ agentId: string; routineId: string }>).detail;
+      if (detail?.agentId === config.agentId && detail.routineId === conversation.editRoutineId) exitRoutineEdit();
+    };
+    window.addEventListener("aevlo:routine-updated", updated);
+    return () => window.removeEventListener("aevlo:routine-updated", updated);
+  }, [config.agentId, conversation.editRoutineId, exitRoutineEdit]);
   return (
     <section className={styles.workspace} aria-label="Agent space">
       <div className="flex min-h-0 min-w-0 flex-col">
@@ -39,6 +66,7 @@ function AgentSpaceContent() {
           agent={displayedAgent}
           dirty={config.dirty}
           active={conversation.active}
+          busy={conversation.pending || conversation.historyLoading || Boolean(conversation.historyError)}
           onToggle={chat.toggle}
           onClear={() => {
             chat.clear();
@@ -47,6 +75,7 @@ function AgentSpaceContent() {
           onConfigure={() => setConfigOpen(true)}
         />
         <ChatPanel
+          agentId={config.agentId}
           agent={displayedAgent}
           active={conversation.active}
           messages={conversation.messages}
@@ -54,10 +83,18 @@ function AgentSpaceContent() {
           pending={conversation.pending}
           error={conversation.error}
           retryable={conversation.retryable}
+          historyLoading={conversation.historyLoading}
+          historyError={conversation.historyError}
+          syncNotice={conversation.notice.includes("another tab") ? conversation.notice : ""}
+          onReloadHistory={() => { void chat.loadHistory(); }}
           dirty={config.dirty}
           capacityReached={conversation.capacityReached}
-          draft={messageDraft}
-          onDraft={setMessageDraft}
+          draft={composerDraft}
+          editRoutineId={conversation.editRoutineId}
+          onExitRoutineEdit={exitRoutineEdit}
+          waitingForTools={conversation.waitingForTools}
+          onCancelWaiting={chat.cancelWaiting}
+          onDraft={updateMessageDraft}
           onSend={chat.send}
           onRetry={chat.retry}
           onExample={chat.example}
@@ -77,6 +114,7 @@ function AgentSpaceContent() {
         <AgentConfiguration
           prefix="desktop-agent"
           active={conversation.active}
+          pending={conversation.pending}
           onToggle={chat.toggle}
         />
       </aside>
@@ -94,6 +132,7 @@ function AgentSpaceContent() {
           <AgentConfiguration
             prefix="drawer-agent"
             active={conversation.active}
+            pending={conversation.pending}
             onToggle={chat.toggle}
           />
         </SheetContent>

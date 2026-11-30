@@ -1,0 +1,74 @@
+"use client";
+
+import { useState } from "react";
+import { CircleCheck, CircleX, Clock3, History, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useRoutineRuns } from "@/hooks/use-routine-runs";
+import { isPendingRoutineRun } from "@/lib/routine-runs-client";
+import { ROUTINE_RUN_LABELS, type RoutineRunSummary } from "@/lib/routine-run-validation";
+import { AgentMarkdown } from "./agent-markdown";
+
+type Filter = "all" | "completed" | "attention" | "pending" | "cancelled";
+const time = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+const summary = (run: RoutineRunSummary) => (run.response || run.error || (run.status === "queued" ? "Waiting for the background worker." : run.status === "running" ? "Your agent is working. You can leave this page." : "This occurrence ended without a result."))
+  .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[#*`_]/g, "").replace(/\s+/g, " ").trim().slice(0, 180);
+const matches = (run: RoutineRunSummary, filter: Filter) => filter === "all" || filter === "completed" && run.status === "succeeded" ||
+  filter === "attention" && ["blocked", "failed", "uncertain"].includes(run.status) || filter === "pending" && isPendingRoutineRun(run.status) || filter === "cancelled" && run.status === "cancelled";
+
+export function RoutineHistoryList({ runs }: { runs: RoutineRunSummary[] }) {
+  return <ol className="mt-4 divide-y divide-border" aria-label="Routine executions">
+    {runs.map((run) => {
+      const pending = isPendingRoutineRun(run.status);
+      const Icon = pending ? LoaderCircle : run.status === "succeeded" ? CircleCheck : run.status === "failed" || run.status === "cancelled" ? CircleX : TriangleAlert;
+      const duration = run.startedAt && run.finishedAt ? Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)) : null;
+      return <li key={run.runId} data-routine-run-id={run.runId} className="py-4">
+        <div className="flex items-start justify-between gap-3">
+          <h4 className="min-w-0 text-[13px] font-semibold wrap-anywhere">{run.name || "Routine"}</h4>
+          <span className="shrink-0 text-[11px] text-muted-foreground">{run.trigger === "manual" ? "Run now" : "Scheduled"}</span>
+        </div>
+        <p className="mt-2 flex items-center gap-2 text-xs font-medium"><Icon size={14} aria-hidden="true" className={pending ? "animate-spin motion-reduce:animate-none" : run.status === "failed" ? "text-destructive" : "text-muted-foreground"} />{ROUTINE_RUN_LABELS[run.status]}</p>
+        <p className="mt-1.5 flex items-center gap-2 text-[11px] leading-5 text-muted-foreground"><Clock3 size={12} aria-hidden="true" /><time dateTime={run.finishedAt || run.createdAt}>{time(run.finishedAt || run.createdAt)}</time>{duration !== null && <span>· {duration < 60 ? `${duration}s` : `${Math.floor(duration / 60)}m ${duration % 60}s`}</span>}</p>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground wrap-anywhere">{summary(run)}{(run.response || run.error || "").length > 180 ? "…" : ""}</p>
+        <details className="mt-1 text-xs leading-5">
+          <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2">View execution details</summary>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 border-y border-border py-3 text-[11px] text-muted-foreground">
+            <dt>Queued</dt><dd><time dateTime={run.createdAt}>{time(run.createdAt)}</time></dd>
+            <dt>Scheduled for</dt><dd><time dateTime={run.scheduledFor}>{time(run.scheduledFor)}</time></dd>
+            <dt>Started</dt><dd>{run.startedAt ? <time dateTime={run.startedAt}>{time(run.startedAt)}</time> : "Not started"}</dd>
+            <dt>Finished</dt><dd>{run.finishedAt ? <time dateTime={run.finishedAt}>{time(run.finishedAt)}</time> : "Not finished"}</dd>
+          </dl>
+          {run.error && <p className="mt-3 leading-5 wrap-anywhere">{run.error}</p>}
+          {run.response && <div className="mt-3"><AgentMarkdown text={run.response} /></div>}
+          {run.status === "uncertain" && <p className="mt-3 text-muted-foreground">Check the connected service before repeating this task.</p>}
+        </details>
+      </li>;
+    })}
+  </ol>;
+}
+
+export function HistoryTab({ agentId, prefix }: { agentId?: string; prefix: string }) {
+  const history = useRoutineRuns(agentId);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const filtered = history.runs.filter((run) => matches(run, filter) && (!query.trim() || `${run.name || "Routine"} ${run.response || ""} ${run.error || ""}`.toLowerCase().includes(query.trim().toLowerCase())));
+  return <div>
+    <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Routine history</h3><Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh routine history" disabled={history.loading || history.loadingMore || Boolean(history.busy) || !agentId} onClick={() => void history.refresh()}><RefreshCw size={15} aria-hidden="true" /></Button></div>
+    <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Completed history is kept for three days. Queued and running executions stay visible. Results also appear in your agent conversation.</p>
+    {!!history.runs.length && <div className="mt-4 flex flex-col gap-2">
+      <label htmlFor={`${prefix}-history-search`} className="text-xs font-medium">Find an execution</label>
+      <Input id={`${prefix}-history-search`} type="search" placeholder="Search routine names or results" value={query} onChange={(event) => setQuery(event.target.value)} className="h-11 bg-background text-xs" />
+      <label htmlFor={`${prefix}-history-status`} className="sr-only">Filter execution status</label>
+      <select id={`${prefix}-history-status`} value={filter} onChange={(event) => setFilter(event.target.value as Filter)} className="h-11 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2">
+        <option value="all">All statuses</option><option value="completed">Completed</option><option value="attention">Needs attention</option><option value="pending">Queued or running</option><option value="cancelled">Cancelled</option>
+      </select>
+      <p className="text-[11px] text-muted-foreground">{filtered.length} of {history.runs.length} loaded executions</p>
+    </div>}
+    {history.loading && <p role="status" className="flex items-center gap-2 py-5 text-xs text-muted-foreground"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />Loading routine history…</p>}
+    {history.error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{history.error}</p>}
+    <RoutineHistoryList runs={filtered} />
+    {!history.loading && !history.error && !history.runs.length && <div className="py-7 text-center"><History size={28} className="mx-auto text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><h4 className="mt-4 text-sm font-medium">No recent executions</h4><p className="mx-auto mt-2 max-w-60 text-xs leading-5 text-muted-foreground">Run a saved routine or let its active schedule run. Its status and result will appear here.</p></div>}
+    {!!history.runs.length && !filtered.length && <p role="status" className="py-5 text-xs leading-5 text-muted-foreground">No loaded executions match. Try another search or status{history.nextCursor ? ", or load more history." : "."}</p>}
+    {history.nextCursor && <Button type="button" variant="outline" className="mt-3 min-h-11 w-full text-xs" disabled={history.loadingMore || Boolean(history.busy)} onClick={() => void history.loadMore()}>{history.loadingMore ? "Loading more…" : "Load more history"}</Button>}
+  </div>;
+}

@@ -10,8 +10,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AgentDraft, PreviewMessage } from "@/lib/agent-preview";
+import type { AgentContinuation } from "@/lib/agent-continuation-client";
+import { INITIAL_TOOL_CATALOG } from "@/lib/tool-catalog";
 import { AgentAvatar } from "./agent-avatar";
-import { AgentQuestionCard } from "./agent-question-card";
+import { AgentResponseView } from "./agent-response-view";
+import { AgentMarkdown } from "./agent-markdown";
 import { ChatComposer } from "./chat-composer";
 import styles from "./agent-space.module.css";
 const starters = [
@@ -32,6 +35,7 @@ const starters = [
   },
 ];
 export function ChatPanel({
+  agentId,
   agent,
   active,
   messages,
@@ -42,12 +46,21 @@ export function ChatPanel({
   dirty,
   capacityReached,
   draft,
+  editRoutineId,
+  onExitRoutineEdit,
+  waitingForTools,
+  onCancelWaiting,
   onDraft,
   onSend,
   onExample,
   onRetry,
   onNewConversation,
+  historyLoading = false,
+  historyError = "",
+  onReloadHistory,
+  syncNotice = "",
 }: {
+  agentId: string;
   agent: AgentDraft;
   active: boolean;
   messages: PreviewMessage[];
@@ -58,25 +71,49 @@ export function ChatPanel({
   dirty: boolean;
   capacityReached: boolean;
   draft: string;
+  editRoutineId?: string;
+  onExitRoutineEdit?: () => void;
+  waitingForTools?: AgentContinuation;
+  onCancelWaiting?: () => void;
   onDraft: (text: string) => void;
   onSend: (text: string) => boolean;
   onExample: () => void;
   onRetry: () => boolean;
   onNewConversation: () => void;
+  historyLoading?: boolean;
+  historyError?: string;
+  onReloadHistory?: () => void;
+  syncNotice?: string;
 }) {
   const scrollRegion = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const empty = messages.length === 0;
+  useEffect(() => {
+    const region = scrollRegion.current;
+    const content = region?.firstElementChild;
+    if (!region || !content || example) return;
+    const track = () => { followLatest.current = region.scrollHeight - region.scrollTop - region.clientHeight < 80; };
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) region.scrollTo({ top: region.scrollHeight, behavior: "instant" });
+    });
+    region.addEventListener("scroll", track, { passive: true });
+    observer.observe(content);
+    return () => { observer.disconnect(); region.removeEventListener("scroll", track); };
+  }, [empty, example]);
   useEffect(() => {
     const region = scrollRegion.current;
     if (!region || example) return;
     const latest = messages.at(-1);
-    const questions = latest?.role === "assistant" && latest.interaction && !latest.example
-      ? region.querySelector<HTMLElement>("[data-agent-question-id]")
+    if (latest?.role === "assistant" && !followLatest.current) return;
+    const card = latest?.role === "assistant" && !latest.example
+      ? region.querySelector<HTMLElement>("ol > li:last-child [data-agent-question-id], ol > li:last-child [data-agent-routine-id], ol > li:last-child [data-agent-tool-slug]")
       : null;
-    // Tall question forms should open with their heading and first question visible.
-    const top = questions
-      ? region.scrollTop + questions.getBoundingClientRect().top - region.getBoundingClientRect().top - 20
+    // Reveal the beginning of tall structured replies instead of their final line.
+    const top = card
+      ? region.scrollTop + card.getBoundingClientRect().top - region.getBoundingClientRect().top - 20
       : region.scrollHeight;
     region.scrollTo({ top, behavior: "instant" });
+    followLatest.current = !card;
   }, [messages, example, pending, error]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -86,7 +123,12 @@ export function ChatPanel({
         aria-label="Conversation messages"
         tabIndex={0}
       >
-        {messages.length === 0 ? (
+        {historyLoading && messages.length === 0 ? (
+          <div role="status" className="m-auto flex items-center gap-2 px-5 py-8 text-sm text-muted-foreground">
+            <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            Loading your saved conversation…
+          </div>
+        ) : messages.length === 0 ? (
           <div className="m-auto w-full max-w-lg px-5 py-8 sm:px-8">
             <AgentAvatar
               src={agent.agentImage}
@@ -106,7 +148,7 @@ export function ChatPanel({
                 <button
                   key={title}
                   type="button"
-                  disabled={!active}
+                  disabled={!active || historyLoading || Boolean(historyError)}
                   onClick={() => onDraft(prompt)}
                   className="group flex items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                 >
@@ -128,6 +170,7 @@ export function ChatPanel({
               variant="ghost"
               size="sm"
               onClick={onExample}
+              disabled={historyLoading || Boolean(historyError)}
               className="mt-5 gap-2 text-xs text-muted-foreground"
             >
               <RotateCcw size={13} />
@@ -139,12 +182,12 @@ export function ChatPanel({
             <div className="mb-7 flex items-center justify-center gap-3 text-[11px] text-muted-foreground">
               <span className="h-px w-9 bg-border" aria-hidden="true" />
               <span>
-                {example ? "Example conversation" : "Conversation"}
+                {example ? "Example conversation" : "Conversation · Last 3 days"}
               </span>
               <span className="h-px w-9 bg-border" aria-hidden="true" />
             </div>
             <ol
-              className="space-y-6"
+              className={`${styles.messageList} space-y-6`}
               aria-label={
                 example ? "Illustrative messages" : "Your conversation messages"
               }
@@ -153,11 +196,14 @@ export function ChatPanel({
                 <li
                   key={message.id}
                   className={
-                    message.role === "user"
+                    message.automatic ? "flex justify-center" : message.role === "user"
                       ? "flex justify-end"
                       : "flex items-start gap-3"
                   }
                 >
+                  {message.automatic ? <p className="whitespace-pre-wrap text-center text-xs leading-5 text-muted-foreground" data-agent-auto-continuation={message.routineEditFeedback ? undefined : true} data-agent-routine-feedback={message.routineEditFeedback ? true : undefined}>
+                    {message.routineEditFeedback ? message.text : "Tools connected. Continuing your request."}
+                  </p> : <>
                   {message.role === "assistant" && (
                     <AgentAvatar
                       src={agent.agentImage}
@@ -173,13 +219,14 @@ export function ChatPanel({
                     }
                   >
                     {message.role === "assistant" && (
-                      <div className="mb-2 flex min-w-0 items-center gap-2 text-xs">
+                      <div className="mb-2 flex min-w-0 items-center gap-2 text-sm">
                         <span className="truncate font-semibold">
                           {agent.name}
                         </span>
                         {message.example && <span className="shrink-0 text-muted-foreground">Example</span>}
                       </div>
                     )}
+                    {message.source && <p className="mb-2 text-xs leading-5 text-muted-foreground" data-routine-chat-result={message.source.runId}>Routine: {message.source.name}</p>}
                     {message.role === "user" && (
                       <span className="sr-only">You: </span>
                     )}
@@ -190,17 +237,23 @@ export function ChatPanel({
                           : styles.assistantMessage
                       }
                     >
-                      {message.text}
+                      {message.source ? <AgentMarkdown text={message.text} /> : message.role === "assistant" && !message.example ? (
+                        <AgentResponseView
+                          agentId={agentId}
+                          animate={!message.createdAt && messageIndex === messages.length - 1}
+                          response={{ response: message.text, interaction: message.interaction, routine: message.routine, suggestedTools: message.suggestedTools }}
+                          answered={messages.slice(messageIndex + 1).some((next) => next.role === "user" && !next.example)}
+                          routineSuperseded={messages.slice(messageIndex + 1).some((next) => next.role === "assistant" && !next.example && Boolean(next.routine))}
+                          disabled={!active || pending || Boolean(error) || capacityReached || historyLoading || Boolean(historyError)}
+                          onSubmit={onSend}
+                        />
+                      ) : message.role === "assistant" ? <AgentMarkdown text={message.text} /> : message.text}
                     </div>
-                    {message.role === "assistant" && message.interaction && !message.example && (
-                      <AgentQuestionCard
-                        interaction={message.interaction}
-                        answered={messages.slice(messageIndex + 1).some((next) => next.role === "user" && !next.example)}
-                        disabled={!active || pending || Boolean(error) || capacityReached}
-                        onSubmit={onSend}
-                      />
-                    )}
+                    {message.createdAt && <time dateTime={message.createdAt} className="mt-2 block text-[11px] leading-5 text-muted-foreground">
+                      {new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(message.createdAt))}
+                    </time>}
                   </div>
+                  </>}
                 </li>
               ))}
             </ol>
@@ -245,6 +298,19 @@ export function ChatPanel({
           </div>
         )}
       </div>
+      {syncNotice && <p role="status" className="shrink-0 border-t border-border px-5 py-3 text-xs leading-5 text-muted-foreground sm:px-7">{syncNotice}</p>}
+      {historyError && <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3 sm:px-7">
+        <p role="alert" className="min-w-0 flex-1 text-xs leading-5">{historyError}</p>
+        {onReloadHistory && <Button type="button" variant="outline" disabled={historyLoading} onClick={onReloadHistory} className="min-h-11 text-xs">Reload history</Button>}
+      </div>}
+      {waitingForTools && <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3 sm:px-7" data-agent-waiting-tools>
+        <p role="status" className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
+          {active ? "I’ll continue this request automatically when " : "This request is paused while waiting for "}
+          {waitingForTools.requiredTools.map((slug) => INITIAL_TOOL_CATALOG.find((tool) => tool.slug === slug)?.name ?? slug).join(" and ")}
+          {active ? waitingForTools.requiredTools.length === 1 ? " is ready." : " are ready." : "."}
+        </p>
+        {onCancelWaiting && <Button type="button" variant="outline" className="min-h-11 text-xs" onClick={onCancelWaiting}>Cancel waiting task</Button>}
+      </div>}
       {capacityReached && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-5 pt-3 sm:px-7">
           <p className="text-xs leading-5 text-muted-foreground">
@@ -255,12 +321,18 @@ export function ChatPanel({
           </Button>
         </div>
       )}
+      {editRoutineId && <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-5 pt-3 sm:px-7">
+        <p role="status" className="text-xs leading-5 text-muted-foreground">Editing a saved routine</p>
+        {onExitRoutineEdit && <Button type="button" variant="outline" className="min-h-11 text-xs" disabled={pending} onClick={onExitRoutineEdit}>Exit edit</Button>}
+      </div>}
       <ChatComposer
         active={active}
         pending={pending}
         failed={Boolean(error)}
         dirty={dirty}
         capacityReached={capacityReached}
+        historyLoading={historyLoading}
+        historyUnavailable={Boolean(historyError)}
         draft={draft}
         onDraft={onDraft}
         onSend={onSend}

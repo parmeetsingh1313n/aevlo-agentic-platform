@@ -7,6 +7,7 @@ import { loadModule } from "./helpers/load-ts-module.mjs";
 const { createAgentPreview, agentPreviewReducer } = loadModule(
   "lib/agent-preview.ts",
 );
+const { validTimezone } = loadModule("lib/agent-routine.ts");
 
 test("invalid and paused sends do nothing; sending replaces examples and awaits a real response", () => {
   const state = createAgentPreview();
@@ -66,6 +67,43 @@ function deferredFetch() {
 }
 function reply(request, body, status = 200) { request.resolve(Response.json(body, { status })); }
 
+test("editing carries only a selected saved identity and clearing removes it from later chat", async () => {
+  const { fetcher, requests } = deferredFetch();
+  const session = createAgentChatSession(agentId, fetcher);
+  const routineId = "72f67639-88b3-4dc9-96bf-25c57243e163";
+  assert.equal(session.editRoutine(routineId), true);
+  assert.equal(JSON.parse(requests[0].init.body).editRoutineId, routineId);
+  reply(requests[0], { response: "What would you like to change?" });
+  await setImmediate();
+  assert.equal(session.getSnapshot().editRoutineId, routineId);
+  session.send("Change the time to 9 am.");
+  assert.equal(JSON.parse(requests[1].init.body).editRoutineId, routineId);
+  session.clear();
+  session.send("A separate task.");
+  assert.equal(JSON.parse(requests[2].init.body).editRoutineId, undefined);
+  reply(requests[1], { response: "A stale edit draft." });
+  reply(requests[2], { response: "The separate answer." });
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages.at(-1).text, "The separate answer.");
+  assert.equal(session.getSnapshot().editRoutineId, undefined);
+  session.toggle();
+  assert.equal(session.editRoutine(routineId), false);
+});
+
+test("ending a confirmed routine edit preserves chat and removes the update target from the next request", async () => {
+  const { fetcher, requests } = deferredFetch(); const session = createAgentChatSession(agentId, fetcher);
+  const routineId = "72f67639-88b3-4dc9-96bf-25c57243e163";
+  session.editRoutine(routineId);
+  assert.equal(session.exitRoutineEdit(), false, "A pending edit reply cannot silently change request context.");
+  reply(requests[0], { response: "Review the saved routine." }); await setImmediate();
+  const count = session.getSnapshot().messages.length;
+  assert.equal(session.exitRoutineEdit(), true);
+  assert.equal(session.getSnapshot().messages.length, count);
+  session.send("Prepare another routine.");
+  assert.equal(JSON.parse(requests[1].init.body).editRoutineId, undefined);
+  session.cancel();
+});
+
 const interaction = {
   id: "scope-fixture",
   questions: [{
@@ -73,6 +111,125 @@ const interaction = {
     options: [{ id: "team", label: "My team" }, { id: "customer", label: "A customer" }],
   }],
 };
+const routine = {
+  id: "draft-fixture", name: "Morning brief", goal: "Review team updates.", instructions: "Read the updates and prepare a short brief.",
+  schedule: { frequency: "weekly", startDate: "2026-11-30", time: "08:00", timezone: "Asia/Kolkata", days: [1, 2, 3, 4, 5], monthDay: null },
+  tools: [{ slug: "slack", name: "Slack", description: "Work with messages and channels", reason: "Read team updates." }],
+};
+
+test("routine drafts and tool suggestions stay in readable outbound history and clear with the conversation", async () => {
+  const { fetcher, requests } = deferredFetch();
+  const session = createAgentChatSession(agentId, fetcher);
+  session.send("Prepare a weekday brief");
+  reply(requests[0], { response: "Here is a routine draft.", routine });
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages[1].routine.id, routine.id);
+  session.send("Which integration is needed?");
+  const history = JSON.parse(requests[1].init.body).messages[1].content;
+  for (const text of ["not saved or scheduled", "Morning brief", "Review team updates.", "Read the updates", "08:00", "Asia/Kolkata", "Monday", "Slack"]) assert.ok(history.includes(text));
+  assert.doesNotMatch(history, /draft-fixture/);
+  reply(requests[1], { response: "Enable Slack to grant this agent access.", suggestedTools: routine.tools });
+  await setImmediate();
+  session.send("Explain the access requirements");
+  assert.match(JSON.parse(requests[2].init.body).messages[3].content, /connection status must be checked/);
+  assert.match(JSON.parse(requests[2].init.body).messages[3].content, /Slack: Read team updates/);
+  session.clear();
+  reply(requests[2], { response: "A stale draft.", routine });
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages.length, 0);
+});
+
+test("invalid or conflicting draft metadata cannot create actionable cards or offer an uncertain replay", async () => {
+  const bodies = [
+    { routine: { ...routine, schedule: { ...routine.schedule, startDate: "2026-02-30" } } },
+    { routine: { ...routine, isActive: true } },
+    { suggestedTools: [{ ...routine.tools[0], connected: true }] },
+    { interaction, routine },
+    { interaction, suggestedTools: routine.tools },
+  ];
+  for (const body of bodies) {
+    const { fetcher, requests } = deferredFetch();
+    const session = createAgentChatSession(agentId, fetcher);
+    session.send("Plan recurring work");
+    reply(requests[0], { response: "Review this proposal.", ...body });
+    await setImmediate();
+    assert.equal(session.getSnapshot().messages.length, 1);
+    assert.ok(session.getSnapshot().error);
+    assert.equal(session.getSnapshot().retryable, false);
+    assert.equal(session.retry(), false);
+  }
+});
+
+test("lost and malformed routine edit replies preserve the edit target and retry the same turn", async () => {
+  const routineId = "72f67639-88b3-4dc9-96bf-25c57243e163";
+  for (const failure of ["network", "html", "empty", "metadata"]) {
+    const { fetcher, requests } = deferredFetch();
+    const session = createAgentChatSession(agentId, fetcher);
+    session.editRoutine(routineId);
+    if (failure === "network") requests[0].reject(new TypeError("Connection lost"));
+    else if (failure === "html") requests[0].resolve(new Response("<html>Unavailable</html>", { status: 502 }));
+    else reply(requests[0], failure === "empty" ? { response: null } : { response: "Choose changes.", interaction: { id: "invalid", questions: [] } });
+    await setImmediate();
+    const failed = session.getSnapshot();
+    assert.equal(failed.editRoutineId, routineId);
+    assert.equal(failed.messages.length, 1);
+    assert.equal(failed.retryable, true);
+    assert.match(failed.error, /routine edit reply.*Retry/);
+    assert.doesNotMatch(failed.error, /connected service|start a new conversation/i);
+    assert.equal(session.retry(), true);
+    assert.equal(session.retry(), false);
+    assert.equal(requests[1].init.body, requests[0].init.body);
+    reply(requests[1], { response: "Choose the changes.", interaction });
+    await setImmediate();
+    assert.equal(session.getSnapshot().messages.length, 2);
+    assert.equal(session.getSnapshot().error, "");
+    session.cancel();
+  }
+});
+
+test("an interrupted routine edit retains its inline answer for a deliberate retry", async () => {
+  const { fetcher, requests } = deferredFetch();
+  const session = createAgentChatSession(agentId, fetcher);
+  const routineId = "72f67639-88b3-4dc9-96bf-25c57243e163";
+  session.editRoutine(routineId);
+  reply(requests[0], { response: "What would you like to change?", interaction });
+  await setImmediate();
+  session.send("Change only the name to Garvit.");
+  session.cancel();
+  assert.equal(requests[1].init.signal.aborted, true);
+  assert.equal(session.getSnapshot().retryable, true);
+  assert.match(session.getSnapshot().error, /editing paused/);
+  assert.equal(session.getSnapshot().messages.at(-1).text, "Change only the name to Garvit.");
+  assert.equal(session.retry(), true);
+  assert.equal(requests[2].init.body, requests[1].init.body);
+  reply(requests[1], { response: "Discarded late reply." });
+  reply(requests[2], { response: "Review the update.", routine: { ...routine, name: "Garvit", edit: { routineId, expectedVersion: "321" } } });
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages.length, 4);
+  assert.equal(session.getSnapshot().messages.at(-1).routine.name, "Garvit");
+  session.cancel();
+});
+
+test("routine edit replies cannot replace the selected update target or arm a task continuation", async () => {
+  const routineId = "72f67639-88b3-4dc9-96bf-25c57243e163";
+  const otherId = "22222222-2222-4222-8222-222222222222";
+  for (const metadata of [
+    { routine },
+    { routine: { ...routine, edit: { routineId: otherId, expectedVersion: "321" } } },
+    { suggestedTools: routine.tools, continuation: { id: otherId, requiredTools: ["slack"] } },
+  ]) {
+    const { fetcher, requests } = deferredFetch();
+    const session = createAgentChatSession(agentId, fetcher);
+    session.editRoutine(routineId);
+    reply(requests[0], { response: "Review this change.", ...metadata });
+    await setImmediate();
+    assert.equal(session.getSnapshot().messages.length, 1);
+    assert.equal(session.getSnapshot().waitingForTools, undefined);
+    assert.equal(session.getSnapshot().retryable, true);
+    assert.equal(session.getSnapshot().editRoutineId, routineId);
+    session.cancel();
+  }
+});
 
 test("failed replies retain the user turn and retry never appends another user message", () => {
   const sent = agentPreviewReducer(createAgentPreview(), { type: "send", text: "Hello" });
@@ -133,7 +290,11 @@ test("a synchronous lock sends no examples, rejects duplicate sends, and preserv
   assert.equal(session.send("First"), true);
   assert.equal(session.send("Duplicate"), false);
   assert.equal(requests.length, 1);
-  assert.deepEqual(JSON.parse(requests[0].init.body), { agentId, messages: [{ role: "user", content: "First" }] });
+  const firstBody = JSON.parse(requests[0].init.body);
+  assert.deepEqual(firstBody.messages, [{ role: "user", content: "First" }]);
+  assert.equal(firstBody.agentId, agentId);
+  assert.ok(validTimezone(firstBody.timezone));
+  assert.equal(firstBody.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.equal(requests[0].url, "/api/agent/chat");
   reply(requests[0], { response: "First reply" });
   await setImmediate();
@@ -320,7 +481,7 @@ test("chat renders pending and failure states without labeling real replies as e
   const complete = renderToStaticMarkup(React.createElement(ChatPanel, {
     ...props, pending: false, messages: [...props.messages, { id: 2, role: "assistant", text: "Live answer", example: false }],
   }));
-  assert.match(complete, /Live answer/);
+  assert.match(complete.replace(/<[^>]*>/g, ""), /Live answer/);
   assert.doesNotMatch(complete, /Example|Thinking/);
   const failed = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, pending: false, error: "Unable to reply.", dirty: true }));
   assert.match(failed, /role="alert"/);

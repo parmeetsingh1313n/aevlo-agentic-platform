@@ -1,4 +1,11 @@
-import { boolean, integer, jsonb, pgTable, serial, text, timestamp, varchar } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import type { RoutineSchedule } from "@/lib/agent-routine";
+import type { RoutineFields } from "@/lib/agent-routines-validation";
+import type { ChatMessage } from "@/lib/agent-chat-validation";
+import type { SavedChatMessage } from "@/lib/agent-chat-history";
+import type { AgentReply } from "@/lib/agent-response";
+import type { AgentContinuation } from "@/lib/agent-continuation-client";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
@@ -18,7 +25,7 @@ export const agentConfig = pgTable("agentConfig", {
   userEmail: text("userEmail").notNull().references(() => users.email),
   tools: jsonb("tools").$type<string[]>().default([]).notNull(),
   composioSessionId: text("composioSessionId"),
-});
+}, (table) => [uniqueIndex("agent_config_agent_owner_unique").on(table.agentId, table.userEmail)]);
 
 export const tools = pgTable("tools", {
   id: serial("id").primaryKey(),
@@ -29,6 +36,96 @@ export const tools = pgTable("tools", {
   isActive: boolean("isActive").default(true).notNull(),
 });
 
+// Routine CRUD stores reviewed proposals and next-run previews. Background
+// execution is configured separately; saving never executes the routine.
+export const routines = pgTable("routines", {
+  id: serial("id").primaryKey(),
+  routineId: varchar("routineId", { length: 36 }).notNull().unique(),
+  agentId: varchar("agentId", { length: 36 }).notNull().references(() => agentConfig.agentId),
+  userEmail: text("userEmail").notNull().references(() => users.email),
+  name: varchar("name", { length: 120 }).notNull(),
+  goal: text("goal").notNull(),
+  instructions: text("instructions").notNull(),
+  schedule: jsonb("schedule").$type<RoutineSchedule>().notNull(),
+  tools: jsonb("tools").$type<string[]>().default([]).notNull(),
+  isActive: boolean("isActive").default(false).notNull(),
+  nextRunAt: timestamp("nextRunAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, (table) => [
+  index("routines_owner_agent_idx").on(table.userEmail, table.agentId),
+  index("routines_agent_idx").on(table.agentId),
+  index("routines_active_next_run_idx").on(table.isActive, table.nextRunAt),
+]);
+
+// Each reviewed scheduled occurrence is also a durable publication outbox.
+// The routine ID intentionally has no FK so deleting a definition preserves
+// its execution receipt. Deleting its owner/agent removes private receipts.
+export const routineRuns = pgTable("routineRuns", {
+  runId: varchar("runId", { length: 36 }).primaryKey(),
+  routineId: varchar("routineId", { length: 36 }).notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  scheduledFor: timestamp("scheduledFor", { withTimezone: true }).notNull(),
+  trigger: varchar("trigger", { length: 16 }).$type<"scheduled" | "manual">().default("scheduled").notNull(),
+  schedule: jsonb("schedule").$type<RoutineSchedule>().notNull(),
+  status: varchar("status", { length: 16 }).$type<"queued" | "running" | "succeeded" | "blocked" | "failed" | "cancelled" | "uncertain">().default("queued").notNull(),
+  definition: jsonb("definition").$type<RoutineFields>(),
+  response: text("response"),
+  error: text("error"),
+  code: varchar("code", { length: 64 }),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  startedAt: timestamp("startedAt", { withTimezone: true }),
+  actionStartedAt: timestamp("actionStartedAt", { withTimezone: true }),
+  cancelRequested: boolean("cancelRequested").default(false).notNull(),
+  finishedAt: timestamp("finishedAt", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("routine_runs_occurrence_unique").on(table.routineId, table.scheduledFor).where(sql`${table.trigger} = 'scheduled'`),
+  index("routine_runs_status_created_idx").on(table.status, table.createdAt),
+  index("routine_runs_owner_agent_idx").on(table.userEmail, table.agentId, table.createdAt),
+  index("routine_runs_routine_idx").on(table.routineId),
+  foreignKey({ name: "routine_runs_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+// Short-lived immediate tasks waiting for account access. Taking a receipt
+// deletes its context atomically; this is not conversation or job storage.
+export const agentContinuations = pgTable("agentContinuations", {
+  id: varchar("id", { length: 36 }).primaryKey(),
+  agentId: varchar("agentId", { length: 36 }).notNull().references(() => agentConfig.agentId),
+  userEmail: text("userEmail").notNull().references(() => users.email),
+  messages: jsonb("messages").$type<ChatMessage[]>().notNull(),
+  requiredTools: jsonb("requiredTools").$type<string[]>().notNull(),
+  timezone: varchar("timezone", { length: 80 }).notNull(),
+  expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("agent_continuations_owner_agent_unique").on(table.userEmail, table.agentId),
+]);
+
+// One owner-scoped document; revisions survive clearing to reject stale tabs.
+export const agentChatHistory = pgTable("agentChatHistory", {
+  agentId: varchar("agentId", { length: 36 }).primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  revision: varchar("revision", { length: 36 }).notNull(),
+  messages: jsonb("messages").$type<SavedChatMessage[]>().default([]).notNull(),
+  pendingRequestId: varchar("pendingRequestId", { length: 36 }),
+  pendingStartedAt: timestamp("pendingStartedAt", { withTimezone: true }),
+  lastRequestId: varchar("lastRequestId", { length: 36 }),
+  lastReply: jsonb("lastReply").$type<AgentReply>(),
+  lastReplyAt: timestamp("lastReplyAt", { withTimezone: true }),
+  editRoutineId: varchar("editRoutineId", { length: 36 }),
+  waitingForTools: jsonb("waitingForTools").$type<AgentContinuation>(),
+  error: text("error").default("").notNull(),
+  retryable: boolean("retryable").default(true).notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("agent_chat_history_updated_idx").on(table.updatedAt),
+  foreignKey({ name: "agent_chat_history_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type AgentConfig = typeof agentConfig.$inferSelect;
+export type RoutineRecord = typeof routines.$inferSelect;
+export type NewRoutineRecord = typeof routines.$inferInsert;
+export type RoutineRunRecord = typeof routineRuns.$inferSelect;
+export type AgentChatHistoryRecord = typeof agentChatHistory.$inferSelect;

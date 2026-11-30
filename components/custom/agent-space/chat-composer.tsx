@@ -10,6 +10,8 @@ export function ChatComposer({
   failed,
   dirty,
   capacityReached,
+  historyLoading = false,
+  historyUnavailable = false,
   draft,
   onDraft,
   onSend,
@@ -19,13 +21,15 @@ export function ChatComposer({
   failed: boolean;
   dirty: boolean;
   capacityReached: boolean;
+  historyLoading?: boolean;
+  historyUnavailable?: boolean;
   draft: string;
   onDraft: (value: string) => void;
   onSend: (text: string) => boolean;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   function submit() {
-    if (!active || pending || failed || capacityReached || !draft.trim()) return;
+    if (!active || pending || failed || capacityReached || historyLoading || historyUnavailable || !draft.trim()) return;
     if (!onSend(draft)) return;
     onDraft("");
     if (textarea.current) textarea.current.style.height = "auto";
@@ -71,12 +75,12 @@ export function ChatComposer({
               submit();
             }
           }}
-          className="max-h-36 min-h-12 w-full resize-none bg-transparent px-4 pt-3 text-sm leading-6 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          className="max-h-36 min-h-12 w-full resize-none bg-transparent px-4 pt-3 text-base leading-7 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
         />
         <div className="flex items-center justify-between gap-3 px-3 pt-1 pb-3">
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <LockKeyhole size={13} aria-hidden="true" />
-            {pending ? "Awaiting reply" : "Messages are not saved"}
+            {historyLoading ? "Loading saved history" : historyUnavailable ? "History needs a reload" : pending ? "Awaiting reply" : "Saved for 3 days"}
           </span>
           <div className="flex items-center gap-3">
             {draft.length > 3200 && (
@@ -87,7 +91,7 @@ export function ChatComposer({
             <Button
               type="submit"
               size="icon-lg"
-              disabled={!active || pending || failed || capacityReached || !draft.trim()}
+              disabled={!active || pending || failed || capacityReached || historyLoading || historyUnavailable || !draft.trim()}
               aria-label="Send message"
               className="rounded-xl motion-reduce:transition-none"
             >
@@ -103,7 +107,7 @@ export function ChatComposer({
         <span>
           {dirty
             ? "Save your configuration changes to use them in replies."
-            : "Replies use your saved instructions. Chat clears when you leave."}
+            : "Replies use your saved instructions. Recent chat restores when you return."}
         </span>
         <span className="hidden shrink-0 items-center gap-1.5 md:flex">
           <CornerDownLeft size={12} aria-hidden="true" />

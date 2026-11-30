@@ -1,0 +1,44 @@
+.card {
+  min-width: 0;
+  margin-top: 16px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--foreground);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.heading { display: flex; align-items: flex-start; gap: 11px; }
+.heading > svg { flex-shrink: 0; margin-top: 3px; color: var(--muted-foreground); }
+.heading > div { min-width: 0; }
+.heading h3 { margin: 0; font-family: var(--font-heading), sans-serif; font-size: 18px; font-weight: 600; line-height: 1.4; }
+.state { margin: 5px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.6; }
+.goal { margin: 17px 0 0; font-size: 13px; line-height: 1.8; white-space: pre-wrap; }
+
+.schedule { display: grid; gap: 10px; margin: 20px 0 0; padding: 17px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.schedule > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; }
+.schedule dt { color: var(--muted-foreground); font-size: 12px; line-height: 1.7; }
+.schedule dd { margin: 0; font-size: 12px; font-weight: 500; line-height: 1.7; font-variant-numeric: tabular-nums; }
+.instructions { margin-top: 20px; }
+.instructions h4 { margin: 0 0 7px; font-size: 12px; font-weight: 650; line-height: 1.6; }
+.instructions p { margin: 0; font-size: 13px; line-height: 1.8; white-space: pre-wrap; }
+.notice { margin: 20px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.7; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+.actions .notice { margin: 0; flex-basis: 100%; }
+.save { min-height: 44px; font-size: 12px; }
+.saved { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; font-weight: 600; }
+.error { margin: 12px 0 0; color: var(--destructive); font-size: 12px; line-height: 1.7; }
+.spinner { animation: routine-spin 1s linear infinite; }
+@keyframes routine-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+@media (max-width: 480px) {
+  .card { padding: 16px; }
+  .heading h3 { font-size: 18px; }
+  .goal, .instructions p { font-size: 14px; }
+  .schedule > div { grid-template-columns: 80px minmax(0, 1fr); gap: 10px; }
+  .schedule dd { font-size: 13px; }
+}

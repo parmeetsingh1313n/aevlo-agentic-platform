@@ -1,11 +1,15 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { Composio, OpenAIProvider } from "@composio/core";
+import { Validator, type Schema } from "@cfworker/json-schema";
 import { tool, type FunctionTool } from "@openai/agents";
 import { saveAgentToolSession } from "@/db/tools";
+import { agentToolConnectionState, type AgentToolConnection } from "./agent-tool-readiness";
 
 export const COMPOSIO_TIMEOUT_MS = 60_000;
 export const MAX_TOOL_OUTPUT_LENGTH = 48_000;
+// The live Tool Router endpoint rejects page sizes above 50.
+export const COMPOSIO_TOOLKIT_PAGE_SIZE = 50;
 type BaseSession = Awaited<ReturnType<Composio<OpenAIProvider>["use"]>>;
 // The installed Session interface omits the trailing cancellation arguments
 // supported by ToolRouterSession's implementation. Keep that runtime contract.
@@ -18,8 +22,32 @@ export type ComposioSession = Omit<BaseSession, "tools" | "execute" | "toolkits"
 export type AgentToolConfiguration = { agentId: string; tools: string[]; composioSessionId: string | null };
 type SaveSession = (email: string, agentId: string, expectedTools: string[], sessionId: string) => Promise<boolean>;
 type SessionClient = Pick<Composio<OpenAIProvider>, "create" | "use">;
+type ConnectionClient = Pick<Composio<OpenAIProvider>, "connectedAccounts">;
 type ToolSchema = { type: "object"; properties: Record<string, Record<string, unknown>>; required: string[]; additionalProperties: true };
-export type ComposioFunctionTool = FunctionTool<unknown, ToolSchema, unknown>;
+export type ComposioFunctionTool = FunctionTool<unknown, ToolSchema, unknown> & { executionState: { dispatched: boolean } };
+export type ToolExecutionPolicy = { allowedToolkits: string[]; beforeDispatch?: (discoveryOnly: boolean) => Promise<void> };
+const discoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
+const executionWrappers = new Set(["COMPOSIO_EXECUTE_TOOL", "COMPOSIO_MULTI_EXECUTE_TOOL"]);
+
+function allowedToolName(name: string, allowed: string[]) {
+  return allowed.some((slug) => name.toLowerCase().startsWith(`${slug.toLowerCase()}_`));
+}
+
+/** A routine can use only its reviewed integrations, including calls inside meta wrappers. */
+function assertRoutineToolPolicy(name: string, input: Record<string, unknown>, policy: ToolExecutionPolicy) {
+  if (discoveryTools.has(name)) return;
+  if (!executionWrappers.has(name)) {
+    if (allowedToolName(name, policy.allowedToolkits)) return;
+    throw new ComposioError("This tool is not required by the saved routine.", 403);
+  }
+  const entries = name === "COMPOSIO_MULTI_EXECUTE_TOOL" ? input.tools : [input];
+  if (!Array.isArray(entries) || !entries.length || entries.some((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
+    const call = entry as Record<string, unknown>;
+    const nested = call.tool_slug ?? call.tool_name ?? call.name;
+    return typeof nested !== "string" || !allowedToolName(nested, policy.allowedToolkits);
+  })) throw new ComposioError("Every tool call must use an integration required by the saved routine.", 403);
+}
 
 export class ComposioError extends Error {
   constructor(message: string, readonly status: number) {
@@ -140,6 +168,103 @@ export async function getAgentToolSession(
   }
 }
 
+/** Use one provider status interpretation for chat and account controls. */
+export async function readAgentToolConnections(
+  session: ComposioSession, selected: string[], signal: AbortSignal,
+): Promise<AgentToolConnection[]> {
+  stopped(signal);
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(COMPOSIO_TIMEOUT_MS)]);
+  try {
+    const items: Awaited<ReturnType<ComposioSession["toolkits"]>>["items"] = [];
+    let cursor: string | undefined;
+    const cursors = new Set<string>();
+    for (let page = 0; page < 10; page++) {
+      const states = await session.toolkits({ toolkits: selected, limit: COMPOSIO_TOOLKIT_PAGE_SIZE,
+        ...(cursor ? { cursor } : {}) }, { signal: requestSignal });
+      stopped(requestSignal);
+      items.push(...states.items);
+      if (!states.cursor) break;
+      if (cursors.has(states.cursor) || page === 9) {
+        throw new ComposioError("The service’s connection list could not be verified. Refresh before trying again.", 502);
+      }
+      cursors.add(states.cursor);
+      cursor = states.cursor;
+    }
+    return items.filter((item) => selected.includes(item.slug)).map((item) => {
+      const state = {
+        slug: item.slug,
+        connected: item.isNoAuth === true || item.connection?.isActive === true,
+        status: item.isNoAuth === true ? "NO_AUTH" : item.connection?.connectedAccount?.status ??
+          (item.connection?.isActive === true ? "UNKNOWN" : "NOT_CONNECTED"),
+      };
+      return agentToolConnectionState(state) === "unavailable" ? { slug: item.slug, connected: false, status: "UNKNOWN" } : state;
+    });
+  } catch (error) {
+    if (signal.aborted) throw new ComposioError("The tool request was stopped.", 499);
+    throw safeError(error, requestSignal);
+  }
+}
+
+/** Delete the effective private account only after a provider-side owner lookup. */
+export async function disconnectAgentToolAccount(
+  session: ComposioSession,
+  email: string,
+  slug: string,
+  signal: AbortSignal,
+  connectionClient?: ConnectionClient,
+): Promise<{ connected: boolean; status: string }> {
+  stopped(signal);
+  const userId = composioUserId(email);
+  const policy = session.config.toolkits;
+  if (session.config.user_id !== userId || !policy || !("enabled" in policy) || !policy.enabled?.includes(slug)) {
+    throw new ComposioError("This tool connection is unavailable for your account.", 403);
+  }
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(COMPOSIO_TIMEOUT_MS)]);
+  let deletionSent = false;
+  try {
+    const readToolkit = async () => {
+      const states = await session.toolkits({ toolkits: [slug], limit: 1 }, { signal: requestSignal });
+      const toolkit = states.items.find((item) => item.slug === slug);
+      if (!toolkit) throw new ComposioError("The service did not return this connection’s status. Refresh before trying again.", 502);
+      return toolkit;
+    };
+    const toolkit = await readToolkit();
+    if (toolkit.isNoAuth) throw new ComposioError("This tool does not use an account connection.", 400);
+    const accountId = toolkit.connection?.connectedAccount?.id;
+    if (!accountId) {
+      if (toolkit.connection?.isActive) throw new ComposioError("The service did not identify the connected account. Refresh before trying again.", 502);
+      return { connected: false, status: toolkit.connection?.connectedAccount?.status ?? "NOT_CONNECTED" };
+    }
+    const composio = connectionClient ?? getComposioClient();
+    // PRIVATE means an account owned by this user, as opposed to a Composio
+    // shared connection whose ACL merely lets this session use it.
+    let cursor: string | undefined;
+    const cursors = new Set<string>();
+    let owned = false;
+    for (let page = 0; page < 10; page++) {
+      const accounts = await composio.connectedAccounts.list({ userIds: [userId], toolkitSlugs: [slug], accountType: "PRIVATE", limit: 100,
+        ...(cursor ? { cursor } : {}) }, { signal: requestSignal });
+      owned = accounts.items.some((account) => account.id === accountId && account.toolkit.slug === slug);
+      if (owned || !accounts.nextCursor) break;
+      if (cursors.has(accounts.nextCursor)) throw new ComposioError("The provider’s account list could not be verified. Refresh before trying again.", 502);
+      cursors.add(accounts.nextCursor);
+      cursor = accounts.nextCursor;
+    }
+    if (!owned) throw new ComposioError("This connected account could not be verified as yours. Refresh before trying again.", 403);
+    stopped(requestSignal);
+    // This is one deliberate deletion. A lost response is never retried here.
+    deletionSent = true;
+    await composio.connectedAccounts.delete(accountId, { signal: requestSignal });
+    const current = await readToolkit();
+    return { connected: current.isNoAuth || Boolean(current.connection?.isActive),
+      status: current.isNoAuth ? "NO_AUTH" : current.connection?.connectedAccount?.status ?? "NOT_CONNECTED" };
+  } catch (error) {
+    if (deletionSent) throw new ComposioError("The disconnect request was sent, but its current status could not be verified. Refresh the connections before trying again.", 502);
+    if (signal.aborted) throw new ComposioError("The tool request was stopped.", 499);
+    throw safeError(error, requestSignal);
+  }
+}
+
 const credentialField = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|auth[_-]?token|authorization|password|client[_-]?secret|private[_-]?key|credentials)|^(?:token|secret)$/i;
 
 function redactText(value: string): string {
@@ -190,7 +315,7 @@ function serializeResult(result: Awaited<ReturnType<ComposioSession["execute"]>>
 }
 
 /** Convert only server-returned OpenAI schemas; the adapter never invents executable tools. */
-export async function adaptSessionTools(session: ComposioSession, signal: AbortSignal): Promise<ComposioFunctionTool[]> {
+export async function adaptSessionTools(session: ComposioSession, signal: AbortSignal, policy?: ToolExecutionPolicy): Promise<ComposioFunctionTool[]> {
   stopped(signal);
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(COMPOSIO_TIMEOUT_MS)]);
   let definitions: Awaited<ReturnType<ComposioSession["tools"]>>;
@@ -209,7 +334,14 @@ export async function adaptSessionTools(session: ComposioSession, signal: AbortS
       throw new ComposioError("The provider returned an invalid tool definition.", 502);
     }
     names.add(name);
-    return tool({
+    let validator: Validator;
+    try { validator = new Validator(schema as Schema); }
+    catch { throw new ComposioError("The provider returned an unusable tool schema.", 502); }
+    // The Agents SDK only JSON-parses plain JSON Schema inputs. Validate here
+    // before sending anything, and let the run distinguish that failure from
+    // a provider request whose action result is unknown.
+    const executionState = { dispatched: false };
+    return Object.assign(tool({
       name,
       description: definition.function.description ?? `Execute ${name} through the connected service.`,
       parameters: schema as ToolSchema,
@@ -219,10 +351,19 @@ export async function adaptSessionTools(session: ComposioSession, signal: AbortS
         stopped(signal);
         if (details?.signal) stopped(details.signal);
         if (!arguments_ || typeof arguments_ !== "object" || Array.isArray(arguments_)) {
-          return JSON.stringify({ resultType: "failed", error: "Send a valid object of tool arguments." });
+          throw new ComposioError("Provide the required tool details before trying again.", 400);
         }
+        let valid = false;
+        try { valid = validator.validate(arguments_).valid; }
+        catch { throw new ComposioError("The provider returned an unusable tool schema.", 502); }
+        if (!valid) throw new ComposioError("The tool arguments do not match its required fields. Provide the missing details before trying again.", 400);
+        if (policy) assertRoutineToolPolicy(name, arguments_ as Record<string, unknown>, policy);
         const executionSignal = AbortSignal.any([signal, ...(details?.signal ? [details.signal] : []), AbortSignal.timeout(COMPOSIO_TIMEOUT_MS)]);
         try {
+          stopped(executionSignal);
+          if (policy?.beforeDispatch) await policy.beforeDispatch(discoveryTools.has(name));
+          stopped(executionSignal);
+          executionState.dispatched = true;
           const result = await session.execute(name, arguments_ as Record<string, unknown>, undefined, { signal: executionSignal });
           return serializeResult(result);
         } catch (error) {
@@ -232,6 +373,6 @@ export async function adaptSessionTools(session: ComposioSession, signal: AbortS
           throw safeError(error, executionSignal);
         }
       },
-    });
-  });
+    }), { executionState });
+  }).filter((entry) => !policy || discoveryTools.has(entry.name) || executionWrappers.has(entry.name) || allowedToolName(entry.name, policy.allowedToolkits));
 }

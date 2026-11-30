@@ -7,6 +7,8 @@
   version?: string;
 };
 import { formatInteractionPrompt, type AgentInteraction } from "./agent-interaction";
+import { formatRoutinePrompt, formatSuggestionPrompt, type RoutineProposal, type ToolSuggestion } from "./agent-routine";
+import type { RoutineEditFeedback } from "./agent-routine-feedback";
 
 export type AgentDraft = {
   name: string;
@@ -18,7 +20,13 @@ export type PreviewMessage = {
   role: "user" | "assistant";
   text: string;
   example: boolean;
+  automatic?: boolean;
+  routineEditFeedback?: RoutineEditFeedback;
   interaction?: AgentInteraction;
+  routine?: RoutineProposal;
+  suggestedTools?: ToolSuggestion[];
+  createdAt?: string;
+  source?: { type: "routine"; runId: string; name: string };
 };
 export type AgentPreviewState = {
   active: boolean;
@@ -32,8 +40,8 @@ export type AgentPreviewState = {
 };
 export type AgentPreviewAction =
   | { type: "toggle" | "clear" | "example" | "retry" }
-  | { type: "send"; text: string }
-  | { type: "reply"; text: string; interaction?: AgentInteraction }
+  | { type: "send"; text: string; automatic?: boolean; routineEditFeedback?: RoutineEditFeedback }
+  | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[] }
   | { type: "fail"; error: string; retryable?: boolean };
 export const MAX_PREVIEW_MESSAGE_LENGTH = 4000;
 export const MAX_PREVIEW_MESSAGES = 100;
@@ -41,10 +49,10 @@ export const MAX_ASSISTANT_MESSAGE_LENGTH = 16000;
 export const MAX_CHAT_HISTORY_LENGTH = 64000;
 
 /** Questions remain part of model history while the interface renders their controls separately. */
-export function getPreviewMessageContent(message: Pick<PreviewMessage, "role" | "text" | "interaction">): string {
-  return message.role === "assistant" && message.interaction
-    ? `${message.text}\n\n${formatInteractionPrompt(message.interaction.questions)}`
-    : message.text;
+export function getPreviewMessageContent(message: Pick<PreviewMessage, "role" | "text" | "interaction" | "routine" | "suggestedTools">): string {
+  if (message.role !== "assistant") return message.text;
+  return [message.text, message.interaction ? formatInteractionPrompt(message.interaction.questions) : "",
+    message.routine ? formatRoutinePrompt(message.routine) : "", message.suggestedTools ? formatSuggestionPrompt(message.suggestedTools) : ""].filter(Boolean).join("\n\n");
 }
 export const exampleMessages: PreviewMessage[] = [
   {
@@ -107,7 +115,7 @@ export function agentPreviewReducer(
         error: "",
         retryable: true,
         capacityReached: false,
-        notice: "New conversation. Messages are not saved.",
+        notice: "New conversation. Messages are saved for three days.",
       };
     case "example":
       if (state.pending) return state;
@@ -125,10 +133,11 @@ export function agentPreviewReducer(
       if (!state.active || state.pending || state.error || state.capacityReached || !text || text.length > MAX_PREVIEW_MESSAGE_LENGTH)
         return state;
       const messages = state.example ? [] : state.messages;
-      if (messages.at(-1)?.role === "user") return state;
+      const chatMessages = messages.filter((message) => !message.source);
+      if (chatMessages.at(-1)?.role === "user") return state;
       // Reserve space for the assistant response so a completed turn remains bounded.
-      if (messages.length > MAX_PREVIEW_MESSAGES - 2 ||
-        messages.reduce((total, message) => total + getPreviewMessageContent(message).length, 0) + text.length + MAX_ASSISTANT_MESSAGE_LENGTH > MAX_CHAT_HISTORY_LENGTH)
+      if (chatMessages.length > MAX_PREVIEW_MESSAGES - 2 ||
+        chatMessages.reduce((total, message) => total + getPreviewMessageContent(message).length, 0) + text.length + MAX_ASSISTANT_MESSAGE_LENGTH > MAX_CHAT_HISTORY_LENGTH)
         return {
           ...state,
           capacityReached: true,
@@ -147,15 +156,17 @@ export function agentPreviewReducer(
             role: "user",
             text,
             example: false,
+            ...(action.automatic ? { automatic: true } : {}),
+            ...(action.routineEditFeedback ? { routineEditFeedback: action.routineEditFeedback } : {}),
           },
         ],
-        notice: "Your agent is thinking.",
+        notice: action.routineEditFeedback ? "Your agent is reviewing the routine issue." : action.automatic ? "Tools connected. Your agent is continuing your request." : "Your agent is thinking.",
       };
     }
     case "reply": {
       if (!state.pending) return state;
       const text = action.text.trim();
-      if (!text || getPreviewMessageContent({ role: "assistant", text, interaction: action.interaction }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
+      if (!text || getPreviewMessageContent({ role: "assistant", text, interaction: action.interaction, routine: action.routine, suggestedTools: action.suggestedTools }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
         return agentPreviewReducer(state, { type: "fail", error: "We couldn’t read the reply. Please retry your message." });
       return {
         ...state,
@@ -168,6 +179,8 @@ export function agentPreviewReducer(
           text,
           example: false,
           ...(action.interaction ? { interaction: action.interaction } : {}),
+          ...(action.routine ? { routine: action.routine } : {}),
+          ...(action.suggestedTools ? { suggestedTools: action.suggestedTools } : {}),
         }],
         notice: "Your agent replied.",
       };
@@ -176,7 +189,7 @@ export function agentPreviewReducer(
       if (!state.pending) return state;
       return { ...state, pending: false, error: action.error, retryable: action.retryable !== false, notice: action.error };
     case "retry":
-      if (!state.active || state.pending || !state.error || !state.retryable || state.messages.at(-1)?.role !== "user") return state;
+      if (!state.active || state.pending || !state.error || !state.retryable || state.messages.filter((message) => !message.source).at(-1)?.role !== "user") return state;
       return { ...state, pending: true, error: "", notice: "Retrying your message." };
   }
 }

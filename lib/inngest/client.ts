@@ -1,7 +1,7 @@
-import { Inngest } from 'inngest';
+import { Inngest } from "inngest";
 
-// Create an Inngest client to send and receive events
 export const inngest = new Inngest({
-  id: 'fastnext-app',
+  id: "aevlo",
   eventKey: process.env.INNGEST_EVENT_KEY,
+  ...(process.env.NODE_ENV === "development" ? { isDev: true } : {}),
 });
