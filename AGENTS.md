@@ -8,6 +8,16 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
+## Impeccable diagnostics in this app
+
+`/impeccable` is not a registered slash command in this Codex app. If the installed skill's generated reminder says to run `/impeccable doctor`, use its PowerShell launcher from this project instead:
+
+```powershell
+& 'C:\Users\HP\.agents\skills\impeccable\scripts\impeccable.cmd' doctor --json
+```
+
+Read the installed Impeccable skill and doctor reference before repairs. Findings can be advisory; apply only the repairs authorized by the current request. DESIGN.md compaction requires explicit agreement and must preserve the complete original.
+
 ## Reference evidence and storage
 
 Use a storage-efficient workflow for reference reviews.

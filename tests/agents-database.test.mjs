@@ -15,7 +15,7 @@ test("agent persistence enforces ownership and replay safety without changing ex
   const { createAgent, getAgentForUser, listAgentsForUser, updateAgentForUser } = loadModule("db/agents.ts");
   const { AgentConflictError, AgentNotFoundError, AgentUpdateConflictError, isAgentVersion } = loadModule("lib/agent-validation.ts");
   const { getAgentAvatarUrl } = loadModule("lib/workspace-ui.ts");
-  t.after(() => db.$client.end({ timeout: 3 }));
+  t.after(() => db.$client.end());
 
   const runId = randomUUID();
   const ownerEmail = `agent-owner-${runId}@example.invalid`;

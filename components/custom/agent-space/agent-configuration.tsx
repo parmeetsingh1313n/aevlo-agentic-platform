@@ -14,10 +14,12 @@ import styles from "./agent-space.module.css";
 export function AgentConfiguration({
   prefix,
   active,
+  pending = false,
   onToggle,
 }: {
   prefix: string;
   active: boolean;
+  pending?: boolean;
   onToggle: () => void;
 }) {
   const { draft, edit, errors, dirty, agentId } = useAgentConfig();
@@ -99,6 +101,7 @@ export function AgentConfiguration({
         <ConfigurationTabs
           agentId={agentId}
           active={active}
+          pending={pending}
           onToggle={onToggle}
           prefix={prefix}
         />

@@ -1,15 +1,16 @@
 import { serve } from 'inngest/next';
 import { inngest } from '@/lib/inngest/client';
-import {
-  processTaskBackgroundJob,
-  dailySyncScheduledJob,
-} from '@/lib/inngest/functions';
+import { scheduleRoutineRuns, executeRoutineRun, cleanupAgentHistory } from '@/lib/inngest/functions';
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 // Create an API route that serves Inngest functions
 export const { GET, POST, PUT } = serve({
   client: inngest,
   functions: [
-    processTaskBackgroundJob,
-    dailySyncScheduledJob,
+    scheduleRoutineRuns,
+    executeRoutineRun,
+    cleanupAgentHistory,
   ],
 });

@@ -16,6 +16,12 @@
   scrollbar-color: var(--border) transparent;
   outline-offset: -3px;
 }
+.messageList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.messageList > li::marker { content: ""; }
 .configScroll {
   flex: 1;
   min-height: 0;
@@ -48,15 +54,14 @@
   border-radius: 16px 16px 4px 16px;
   background: var(--secondary);
   color: var(--foreground);
-  font-size: 13px;
+  font-size: 0.9375rem;
   line-height: 1.75;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .assistantMessage {
-  font-size: 13px;
-  line-height: 1.85;
-  white-space: pre-wrap;
+  font-size: 0.9375rem;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 

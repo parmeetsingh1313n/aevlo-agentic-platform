@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, resolve } from "node:path";
@@ -55,7 +56,7 @@ function load(filename) {
   runInNewContext(compiled.outputText, {
     module: targetModule, exports: targetModule.exports, require: projectRequire,
     process, console, URL, URLSearchParams, Request, Response, Headers, Buffer, setTimeout, clearTimeout,
-    AbortController, AbortSignal, TextDecoder, TextEncoder, Uint8Array, structuredClone,
+    AbortController, AbortSignal, TextDecoder, TextEncoder, Uint8Array, structuredClone, crypto: webcrypto,
   }, { filename });
   return targetModule.exports;
 }

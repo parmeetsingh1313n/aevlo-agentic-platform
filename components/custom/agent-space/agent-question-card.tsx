@@ -1,11 +1,14 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   formatInteractionAnswers,
-  MAX_AGENT_ANSWER_CUSTOM_LENGTH,
+  getAgentQuestionInputError,
+  getAgentQuestionInputHint,
+  getInteractionAnswerTextLimit,
+  isAgentQuestionAnswered,
   type AgentInteraction,
   type AgentInteractionAnswer,
 } from "@/lib/agent-interaction";
@@ -32,8 +35,19 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
     customText: "",
   })));
   const [error, setError] = useState("");
+  const [openAnswers, setOpenAnswers] = useState<string[]>([]);
+  const focusQuestion = useRef<string | null>(null);
+  const selectionKey = useRef("");
+  const answerInputs = useRef(new Map<string, HTMLTextAreaElement | HTMLInputElement>());
   const complete = answered || submitted;
   const message = formatInteractionAnswers(interaction, answers);
+  const answeredCount = interaction.questions.filter((question) => isAgentQuestionAnswered(question, answers.find((answer) => answer.questionId === question.id))).length;
+  const overBudget = answeredCount === interaction.questions.length && !message;
+
+  useEffect(() => {
+    if (focusQuestion.current && !disabled && !complete) answerInputs.current.get(focusQuestion.current)?.focus();
+    focusQuestion.current = null;
+  }, [answers, openAnswers, disabled, complete]);
 
   function updateAnswer(questionId: string, update: (answer: AgentInteractionAnswer) => AgentInteractionAnswer) {
     if (disabled || complete || submittedRef.current) return;
@@ -45,7 +59,7 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
     if (disabled || complete || submittedRef.current) return;
     const formatted = formatInteractionAnswers(interaction, answers);
     if (!formatted) {
-      setError("Choose an option or write an answer for each question.");
+      setError("Answer each question and add any required details.");
       return;
     }
     submittedRef.current = true;
@@ -76,7 +90,6 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
     <form className={styles.form} data-agent-question-id={interaction.id} aria-label="Answer your agent’s questions" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <div className={styles.heading}>
         <h3>A few details to continue</h3>
-        <p className={styles.hint}>Choose an answer, write your own, or add context to your selection.</p>
       </div>
       <div className={styles.questions}>
         {interaction.questions.map((question, questionIndex) => {
@@ -84,56 +97,104 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
           const optionIds = answer?.optionIds ?? [];
           const questionId = `${formId}-question-${questionIndex}`;
           const helpId = `${questionId}-help`;
+          const inputId = `${questionId}-custom`;
+          const textOnly = !question.options.length;
+          const needsDetails = question.options.some((option) => option.requiresText && optionIds.includes(option.id));
+          const customText = answer?.customText ?? "";
+          const showCustom = textOnly || needsDetails || openAnswers.includes(question.id) || Boolean(customText);
+          const requiredText = textOnly || needsDetails || !optionIds.length;
+          const textLimit = getInteractionAnswerTextLimit(interaction, answers, question.id);
+          const inputType = question.inputType ?? "textarea";
+          const fieldError = customText.trim() ? getAgentQuestionInputError(question, customText) : null;
+          const inputHelp = getAgentQuestionInputHint(question);
+          const inputProps = {
+            ref: (element: HTMLTextAreaElement | HTMLInputElement | null) => {
+              if (element) answerInputs.current.set(question.id, element);
+              else answerInputs.current.delete(question.id);
+            },
+            id: inputId,
+            "aria-labelledby": textOnly ? `${questionId}-legend` : `${questionId}-legend ${inputId}-label`,
+            "aria-describedby": [`${inputId}-limit`, inputHelp ? `${inputId}-help` : "", fieldError ? `${inputId}-error` : ""].filter(Boolean).join(" "),
+            "aria-invalid": Boolean(fieldError),
+            required: requiredText,
+            maxLength: textLimit,
+            value: customText,
+            placeholder: question.inputPlaceholder ?? (inputType === "email" ? "name@example.com" : inputType === "url" ? "https://…" : needsDetails ? "Add the details the agent needs…" : "Write your answer…"),
+            onChange: (event: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => updateAnswer(question.id, (current) => ({ ...current, customText: event.target.value })),
+          };
           return (
             <fieldset key={question.id} className={styles.question} disabled={disabled}>
-              <legend>{question.prompt}</legend>
-              <p id={helpId} className={styles.hint}>{question.mode === "multiple" ? "Choose any that apply, or write your own answer." : "Choose one, or write your own answer."}</p>
-              <div className={styles.options}>
+              <legend id={`${questionId}-legend`}>{question.prompt}</legend>
+              {!textOnly && <p id={helpId} className={styles.hint}>{question.mode === "multiple" ? "Choose any that apply." : "Choose one."}</p>}
+              {!textOnly && <div className={styles.options}>
                 {question.options.map((option, optionIndex) => {
                   const id = `${questionId}-option-${optionIndex}`;
                   const selected = optionIds.includes(option.id);
                   return (
-                    <label key={option.id} htmlFor={id} className={styles.option} data-selected={selected}>
+                    <label key={option.id} htmlFor={id} className={styles.option} data-selected={selected} onPointerDown={() => { selectionKey.current = ""; }}>
                       <input
                         id={id}
                         type={question.mode === "multiple" ? "checkbox" : "radio"}
                         name={questionId}
                         checked={selected}
                         aria-describedby={option.description ? `${id}-description` : helpId}
-                        onChange={() => updateAnswer(question.id, (current) => ({
-                          ...current,
-                          optionIds: question.mode === "single" ? [option.id] : current.optionIds.includes(option.id)
-                            ? current.optionIds.filter((item) => item !== option.id)
-                            : [...current.optionIds, option.id],
-                        }))}
+                        onKeyDown={(event) => { selectionKey.current = event.key; }}
+                        onChange={() => {
+                          // Arrow keys stay in the native radio group. Pointer
+                          // and Space activation can move into the revealed field.
+                          if (option.requiresText && !selected && !selectionKey.current.startsWith("Arrow")) focusQuestion.current = question.id;
+                          updateAnswer(question.id, (current) => ({
+                            ...current,
+                            optionIds: question.mode === "single" ? [option.id] : current.optionIds.includes(option.id)
+                              ? current.optionIds.filter((item) => item !== option.id)
+                              : [...current.optionIds, option.id],
+                          }));
+                        }}
                       />
                       <span className={styles.optionCopy}>
                         <span className={styles.optionLabel}>{option.label}</span>
                         {option.description && <span id={`${id}-description`} className={styles.optionDescription}>{option.description}</span>}
+                        {option.requiresText && !option.description && <span className={styles.optionDescription}>Add details after selecting.</span>}
                       </span>
                     </label>
                   );
                 })}
-              </div>
-              <div className={styles.customHeading}>
-                <label htmlFor={`${questionId}-custom`}>Your answer or extra context</label>
+              </div>}
+              {!textOnly && <div className={styles.answerActions}>
+                {!showCustom && <button type="button" className={styles.writeAnswer} aria-expanded={false} onClick={() => {
+                  focusQuestion.current = question.id;
+                  setOpenAnswers((previous) => [...previous, question.id]);
+                }}>{optionIds.length ? "Add context" : "Write my own answer"}</button>}
                 {optionIds.length > 0 && <button type="button" className={styles.clear} onClick={() => updateAnswer(question.id, (current) => ({ ...current, optionIds: [] }))}>Clear selection</button>}
-              </div>
-              <textarea
-                id={`${questionId}-custom`}
-                rows={2}
-                maxLength={MAX_AGENT_ANSWER_CUSTOM_LENGTH}
-                value={answer?.customText ?? ""}
-                placeholder="Write what fits your task…"
-                onChange={(event) => updateAnswer(question.id, (current) => ({ ...current, customText: event.target.value }))}
-              />
+              </div>}
+              {showCustom && <div className={styles.customAnswer}>
+                <div className={textOnly ? styles.srOnly : styles.customHeading}>
+                  <label id={`${inputId}-label`} htmlFor={inputId}>{needsDetails ? "Your details" : requiredText ? "Your answer" : "Extra context"}</label>
+                  {!textOnly && <span className={styles.hint}>{requiredText ? "Required" : "Optional"}</span>}
+                </div>
+                {inputType === "textarea" ? <textarea {...inputProps} rows={needsDetails ? 3 : 2} /> : <input
+                  {...inputProps}
+                  type={inputType}
+                  className={styles.textInput}
+                  autoComplete="off"
+                  autoCapitalize={inputType === "email" || inputType === "url" ? "none" : undefined}
+                  spellCheck={inputType === "email" || inputType === "url" ? false : undefined}
+                  step={inputType === "time" || inputType === "datetime-local" ? 60 : undefined}
+                />}
+                {inputHelp && <p id={`${inputId}-help`} className={styles.inputHelp}>{inputHelp}</p>}
+                {fieldError && <p id={`${inputId}-error`} className={styles.fieldError} role="alert">{fieldError}</p>}
+                <p id={`${inputId}-limit`} className={customText.length > textLimit ? styles.error : styles.inputLimit}>
+                  {textLimit ? `${Math.max(0, textLimit - customText.length)} characters available` : "Shorten another answer to make room here."}
+                </p>
+              </div>}
             </fieldset>
           );
         })}
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
+      {overBudget && <p className={styles.error} role="alert">These answers are too long for one message. Shorten an answer to continue.</p>}
       <div className={styles.footer}>
-        <p className={styles.hint}>{disabled ? "Continue when the conversation is ready." : "Your answers help the agent choose the next step."}</p>
+        <p className={styles.hint} role="status">{disabled ? "Continue when the conversation is ready." : `${answeredCount} of ${interaction.questions.length} answered`}</p>
         <Button type="submit" disabled={disabled || !message} size="lg" className={styles.submit}>
           Continue <ArrowUp size={14} aria-hidden="true" />
         </Button>

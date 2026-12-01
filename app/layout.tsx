@@ -17,7 +17,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning className={`${manrope.variable} ${bricolage.variable} ${ibmPlexMono.variable}`}>
-      <body>
+      {/* Browser extensions can add body attributes before React hydrates. */}
+      <body suppressHydrationWarning>
         <ThemeProvider><AuthProvider>{children}</AuthProvider></ThemeProvider>
       </body>
     </html>

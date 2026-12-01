@@ -119,6 +119,54 @@
   line-height: 1.6;
 }
 
+.answerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 12px;
+}
+
+.answerActions:empty { display: none; }
+
+.writeAnswer {
+  padding-block: 5px;
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.writeAnswer:hover { color: var(--primary); }
+
+.writeAnswer:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.customAnswer { min-width: 0; }
+
+.inputLimit {
+  margin: 5px 0 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: right;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .clear {
   color: var(--muted-foreground);
   font-size: 11px;
@@ -137,13 +185,11 @@
   outline-offset: 3px;
 }
 
-.question textarea {
+.question textarea,
+.textInput {
   display: block;
   width: 100%;
   min-width: 0;
-  min-height: 66px;
-  max-height: 180px;
-  resize: vertical;
   padding: 10px 11px;
   border: 1px solid var(--input);
   border-radius: 8px;
@@ -155,18 +201,48 @@
   line-height: 1.6;
 }
 
-.question textarea::placeholder {
+.question textarea {
+  min-height: 66px;
+  max-height: 260px;
+  resize: vertical;
+}
+
+.textInput {
+  min-height: 44px;
+  color-scheme: inherit;
+}
+
+.question textarea::placeholder,
+.textInput::placeholder {
   color: var(--muted-foreground);
 }
 
-.question textarea:focus-visible {
+.question textarea:focus-visible,
+.textInput:focus-visible {
   border-color: var(--ring);
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
+.question textarea[aria-invalid="true"],
+.textInput[aria-invalid="true"] {
+  border-color: var(--destructive);
+}
+
+.inputHelp,
+.fieldError {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.inputHelp { color: var(--muted-foreground); }
+.fieldError { color: var(--destructive); }
+
 .question:disabled .option,
-.question:disabled .clear {
+.question:disabled .clear,
+.question:disabled .writeAnswer {
   cursor: default;
 }
 
@@ -225,8 +301,9 @@
   .heading h3 { font-size: 16px; }
   .hint, .optionDescription { font-size: 12px; }
   .question legend, .optionLabel { font-size: 14px; }
-  .question textarea { font-size: 16px; }
+  .question textarea, .textInput { font-size: 16px; }
   .option { min-height: 44px; }
+  .writeAnswer, .clear { min-height: 44px; }
   .footer { flex-direction: column; align-items: stretch; gap: 12px; }
   .submit { min-height: 44px; }
 }

@@ -12,7 +12,7 @@ test("OAuth profiles persist once and preserve their identity on repeat sign-in"
   assert.ok(process.env.DATABASE_URL, "Configure DATABASE_URL before the database check.");
   const { db, users } = loadModule("db/index.ts");
   const { saveOAuthUser } = loadModule("db/users.ts");
-  t.after(() => db.$client.end({ timeout: 3 }));
+  t.after(() => db.$client.end());
 
   const email = `oauth-test-${randomUUID()}@example.invalid`;
   const rollback = new Error("Roll back the temporary OAuth profile.");

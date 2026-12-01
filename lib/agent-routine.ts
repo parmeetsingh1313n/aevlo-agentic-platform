@@ -1,0 +1,130 @@
+import { z } from "zod";
+import type { ToolCatalogItem } from "./tool-catalog";
+
+export function validTimezone(value: string): boolean {
+  if (!value || value.length > 100) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(); return true; }
+  catch { return false; }
+}
+
+function validDate(value: string): boolean {
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function validateScheduleFields(schedule: { frequency: string; days: number[]; monthDay: number | null }, context: z.RefinementCtx) {
+  if (new Set(schedule.days).size !== schedule.days.length) context.addIssue({ code: "custom", message: "Use each weekday once." });
+  if (["daily", "weekly"].includes(schedule.frequency) && !schedule.days.length) context.addIssue({ code: "custom", message: "Choose the days for this routine." });
+  if (["once", "monthly"].includes(schedule.frequency) && schedule.days.length) context.addIssue({ code: "custom", message: "This frequency does not use weekdays." });
+  if ((schedule.frequency === "monthly") !== (schedule.monthDay !== null)) context.addIssue({ code: "custom", message: "Only monthly routines use a day of the month." });
+}
+
+export const routineScheduleSchema = z.object({
+  frequency: z.enum(["once", "daily", "weekly", "monthly"]),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(validDate),
+  time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  timezone: z.string().min(1).max(100).refine(validTimezone),
+  days: z.array(z.number().int().min(0).max(6)).max(7),
+  monthDay: z.number().int().min(1).max(31).nullable().describe("Always include: day 1–31 for monthly; null for every other frequency."),
+}).strict().superRefine(validateScheduleFields);
+
+export const toolSuggestionInputSchema = z.object({
+  slug: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
+  reason: z.string().trim().min(1).max(500),
+}).strict();
+export const routineDraftSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  goal: z.string().trim().min(1).max(1000),
+  instructions: z.string().trim().min(1).max(4000),
+  schedule: routineScheduleSchema,
+  tools: z.array(toolSuggestionInputSchema).max(7).describe("Always include the required catalog integrations with reasons; use [] when this routine needs none."),
+}).strict();
+// Some compatible providers omit semantically empty required arguments. Only
+// native tool parsing supplies these empty values; display/text envelopes remain
+// strict, and schedule refinements still reject missing meaningful choices.
+export const nativeRoutineDraftSchema = routineDraftSchema.extend({
+  schedule: z.object({
+    ...routineScheduleSchema.shape,
+    days: routineScheduleSchema.shape.days.default([]),
+    monthDay: routineScheduleSchema.shape.monthDay.default(null),
+  }).strict().superRefine(validateScheduleFields),
+  tools: routineDraftSchema.shape.tools.default([]),
+});
+export const routineToolInputSchema = z.object({
+  response: z.string().trim().min(1).max(2000),
+  routine: routineDraftSchema,
+}).strict();
+export const suggestionToolInputSchema = z.object({
+  response: z.string().trim().min(1).max(2000),
+  suggestedTools: z.array(toolSuggestionInputSchema).min(1).max(7),
+  resumeAfterConnection: z.boolean().optional().describe("True only for an immediate user task waiting for these integrations before any external action; false for connection-only requests or routine drafts."),
+}).strict();
+export const nativeSuggestionToolInputSchema = suggestionToolInputSchema.omit({ response: true }).extend({
+  resumeAfterConnection: suggestionToolInputSchema.shape.resumeAfterConnection.default(false),
+});
+
+export type AgentContinuation = { id: string; requiredTools: string[] };
+const continuationSchema = z.object({
+  id: z.string().uuid(),
+  requiredTools: z.array(toolSuggestionInputSchema.shape.slug).min(1).max(7),
+}).strict().refine(({ requiredTools }) => new Set(requiredTools).size === requiredTools.length);
+/** Continuations are supplied by the authenticated server, never the model. */
+export function parseAgentContinuation(value: unknown): AgentContinuation | null {
+  const parsed = continuationSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export type RoutineSchedule = z.infer<typeof routineScheduleSchema>;
+export type RoutineDraft = z.infer<typeof routineDraftSchema>;
+export type ToolSuggestion = z.infer<typeof toolSuggestionInputSchema> & { name: string; description: string };
+export type RoutineEditTarget = { routineId: string; expectedVersion: string };
+export type RoutineProposal = Omit<RoutineDraft, "tools"> & { id: string; tools: ToolSuggestion[]; edit?: RoutineEditTarget };
+
+/** A model chooses slugs; the server supplies all integration identity metadata. */
+export function resolveToolSuggestions(value: unknown, catalog: ToolCatalogItem[]): ToolSuggestion[] | null {
+  const parsed = z.array(toolSuggestionInputSchema).max(7).safeParse(value);
+  if (!parsed.success || new Set(parsed.data.map((tool) => tool.slug)).size !== parsed.data.length) return null;
+  const result: ToolSuggestion[] = [];
+  for (const suggestion of parsed.data) {
+    const item = catalog.find((tool) => tool.slug === suggestion.slug && tool.isActive);
+    if (!item) return null;
+    result.push({ ...suggestion, name: item.name, description: item.description });
+  }
+  return result;
+}
+
+const displayToolSchema = toolSuggestionInputSchema.extend({ name: z.string().min(1).max(80), description: z.string().max(1000) }).strict();
+export function parseDisplaySuggestions(value: unknown): ToolSuggestion[] | null {
+  const parsed = z.array(displayToolSchema).max(7).safeParse(value);
+  return parsed.success && new Set(parsed.data.map((tool) => tool.slug)).size === parsed.data.length ? parsed.data : null;
+}
+export function parseRoutineProposal(value: unknown): RoutineProposal | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).some((key) => !["id", "name", "goal", "instructions", "schedule", "tools", "edit"].includes(key))) return null;
+  if (typeof record.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(record.id)) return null;
+  const tools = parseDisplaySuggestions(record.tools);
+  const parsed = routineDraftSchema.safeParse({ name: record.name, goal: record.goal, instructions: record.instructions, schedule: record.schedule,
+    tools: tools?.map(({ slug, reason }) => ({ slug, reason })) });
+  let edit: RoutineEditTarget | undefined;
+  if (record.edit !== undefined) {
+    const target = z.object({ routineId: z.string().uuid(), expectedVersion: z.string().regex(/^\d{1,20}$/) }).strict().safeParse(record.edit);
+    if (!target.success) return null;
+    edit = target.data;
+  }
+  return parsed.success && tools ? { id: record.id, ...parsed.data, tools, ...(edit ? { edit } : {}) } : null;
+}
+
+/** The schedule is a local-time definition; no UTC execution time is promised. */
+export function describeRoutineSchedule(schedule: RoutineSchedule): string {
+  const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const frequency = schedule.frequency === "monthly" ? `Monthly, day ${schedule.monthDay}`
+    : schedule.frequency === "once" ? "Once" : `${schedule.frequency === "daily" ? "Daily" : "Weekly"}: ${schedule.days.map((day) => weekdays[day]).join(", ")}`;
+  return `${frequency}; starts ${schedule.startDate} at ${schedule.time}, ${schedule.timezone}`;
+}
+export function formatRoutinePrompt(routine: RoutineProposal): string {
+  return `Routine draft (not saved or scheduled): ${routine.name}\nGoal: ${routine.goal}\nInstructions: ${routine.instructions}\nSchedule: ${describeRoutineSchedule(routine.schedule)}\nRequired tools: ${routine.tools.map((tool) => `${tool.name}: ${tool.reason}`).join("; ") || "None"}`;
+}
+export function formatSuggestionPrompt(tools: ToolSuggestion[]): string {
+  return `Suggested integrations (connection status must be checked):\n${tools.map((tool) => `- ${tool.name}: ${tool.reason}`).join("\n")}`;
+}

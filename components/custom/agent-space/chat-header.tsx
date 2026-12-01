@@ -11,6 +11,7 @@ export function ChatHeader({
   onToggle,
   onClear,
   onConfigure,
+  busy = false,
 }: {
   agent: AgentDraft;
   dirty: boolean;
@@ -18,6 +19,7 @@ export function ChatHeader({
   onToggle: () => void;
   onClear: () => void;
   onConfigure: () => void;
+  busy?: boolean;
 }) {
   return (
     <header className="flex min-h-20 shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4 sm:px-7">
@@ -53,8 +55,9 @@ export function ChatHeader({
           variant="ghost"
           size="icon-lg"
           onClick={onClear}
+          disabled={busy}
           aria-label="New conversation"
-          title="New conversation"
+          title="New conversation — clears this agent’s saved chat"
         >
           <Plus />
         </Button>

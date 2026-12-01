@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { getTableConfig } from "drizzle-orm/pg-core";
+import { loadModule } from "./helpers/load-ts-module.mjs";
+
+const { parseChatHistorySnapshot, retainChatMessages, HISTORY_RETENTION_MS } = loadModule("lib/agent-chat-history.ts");
+const { createAgentChatHistoryHandlers } = loadModule("lib/agent-chat-history-api.ts");
+const { createAgentChatHandler } = loadModule("lib/agent-chat-api.ts");
+const { AgentChatError, validateAgentChatInput } = loadModule("lib/agent-chat-validation.ts");
+const { createAgentExecutor } = loadModule("lib/agent-sdk.ts");
+const { agentChatHistory } = loadModule("db/schema.ts");
+const require = createRequire(import.meta.url);
+const { tool } = require("@openai/agents");
+const { z } = require("zod");
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const now = new Date("2030-01-10T12:00:00.000Z"), agentId = randomUUID();
+const user = (id, text = "Question", createdAt = now.toISOString()) => ({ id, role: "user", text, example: false, createdAt });
+const assistant = (id, text = "Reply", createdAt = now.toISOString()) => ({ id, role: "assistant", text, example: false, createdAt });
+const snapshot = (changes = {}) => ({ revision: randomUUID(), messages: [], pending: false, error: "", retryable: true, ...changes });
+const incoming = (method, body) => new Request("http://localhost/api/agent/chat/history?agentId=" + agentId, { method,
+  ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+
+test("history schema has exactly one document per agent, an owner-composite cascade, and durable revision state", () => {
+  const config = getTableConfig(agentChatHistory);
+  assert.equal(agentChatHistory.agentId.primary, true);
+  assert.equal(agentChatHistory.revision.notNull, true);
+  assert.equal(agentChatHistory.messages.getSQLType(), "jsonb");
+  assert.equal(agentChatHistory.pendingStartedAt.getSQLType(), "timestamp with time zone");
+  assert.deepEqual(Array.from(config.foreignKeys[0].reference().columns, (c) => c.name), ["agentId", "userEmail"]);
+  assert.equal(config.foreignKeys[0].onDelete, "cascade");
+});
+
+test("restoration preserves safe question metadata and standalone routine output without breaking turn ordering", () => {
+  const interaction = { id: randomUUID(), questions: [{ id: "detail", prompt: "What should I summarize?", mode: "single",
+    options: [{ id: "notes", label: "Notes" }, { id: "report", label: "Report" }] }] };
+  const source = { type: "routine", runId: randomUUID(), name: "Morning brief" };
+  const history = snapshot({ messages: [user(1), { ...assistant(2), source }, { ...assistant(3), interaction }] });
+  assert.deepEqual(plain(parseChatHistorySnapshot(history)), history);
+  assert.equal(parseChatHistorySnapshot({ ...history, messages: [assistant(1)] }), null);
+  assert.equal(parseChatHistorySnapshot({ ...history, messages: [{ ...user(1), example: true }] }), null);
+  assert.equal(parseChatHistorySnapshot({ ...history, messages: [{ ...user(1), role: "system" }] }), null);
+  assert.equal(parseChatHistorySnapshot({ ...history, messages: [user(1), { ...assistant(2), source: { ...source, runId: "spoof" } }] }), null);
+});
+
+test("three-day retention removes complete old turns and retains an active turn plus recent routine results", () => {
+  const old = new Date(now.getTime() - HISTORY_RETENTION_MS - 1).toISOString();
+  const source = { type: "routine", runId: randomUUID(), name: "Brief" };
+  const messages = [user(1, "Old", old), assistant(2, "Old reply", old), user(3, "Recent"), { ...assistant(4, "Routine result"), source }, assistant(5), user(6)];
+  assert.deepEqual(plain(retainChatMessages(messages, now)).map((m) => m.id), [3, 4, 5, 6]);
+  const crossing = [user(1, "Started before cutoff", old), assistant(2)];
+  assert.equal(retainChatMessages(crossing, now).length, 2, "A retained reply must keep its matching user message.");
+});
+
+test("history request identity is paired, validates UUIDs, and is accepted on continuation and cancellation", () => {
+  const base = { agentId, messages: [{ role: "user", content: "Hello" }] }, historyRevision = randomUUID(), requestId = randomUUID();
+  assert.ok(validateAgentChatInput({ ...base, historyRevision, requestId }));
+  for (const changes of [{ historyRevision }, { requestId }, { historyRevision: "bad", requestId }, { historyRevision, requestId: "bad" }]) assert.equal(validateAgentChatInput({ ...base, ...changes }), null);
+  for (const key of ["continuationId", "cancelContinuationId"]) assert.ok(validateAgentChatInput({ agentId, [key]: randomUUID(), historyRevision, requestId }));
+});
+
+test("history API authenticates and checks agent ownership before every load or mutation", async () => {
+  let calls = 0;
+  const unavailable = () => { calls++; assert.fail("Unowned history was accessed"); };
+  const dependencies = { getSession: async () => null, get: unavailable, load: unavailable, clear: unavailable, update: unavailable };
+  for (const method of ["GET", "DELETE", "PATCH"]) {
+    const handler = createAgentChatHistoryHandlers(dependencies)[method];
+    const response = await handler(incoming(method, method === "GET" ? undefined : { agentId, expectedRevision: randomUUID(), exitRoutineEdit: true }));
+    assert.equal(response.status, 401); assert.equal(response.headers.get("Cache-Control"), "no-store");
+  }
+  const owned = createAgentChatHistoryHandlers({ ...dependencies, getSession: async () => ({ user: { email: " Owner@Example.test " } }), get: async () => null });
+  assert.equal((await owned.GET(incoming("GET"))).status, 404); assert.equal(calls, 0);
+});
+
+test("history API restores snapshots, version-checks clearing and exits editing with a persisted context change", async () => {
+  const history = snapshot(), calls = [];
+  const handlers = createAgentChatHistoryHandlers({ getSession: async () => ({ user: { email: " Owner@Example.test " } }), get: async () => ({ agentId }),
+    load: async (...args) => { calls.push(["load", ...args]); return history; },
+    clear: async (...args) => { calls.push(["clear", ...args]); return history; },
+    update: async (...args) => { calls.push(["update", ...args]); return history; },
+    revokeContinuations: async (...args) => calls.push(["revoke", ...args]) });
+  assert.deepEqual(await (await handlers.GET(incoming("GET"))).json(), { history });
+  assert.equal((await handlers.DELETE(incoming("DELETE", { agentId }))).status, 400);
+  assert.equal((await handlers.DELETE(incoming("DELETE", { agentId, expectedRevision: history.revision }))).status, 200);
+  assert.equal((await handlers.PATCH(incoming("PATCH", { agentId, expectedRevision: history.revision, exitRoutineEdit: true }))).status, 200);
+  assert.deepEqual(calls.map((c) => c[0]), ["load", "clear", "update"], "History mutations own revocation; no later handler revoke may race a new conversation.");
+  assert.ok(calls.every((c) => c[1] === "owner@example.test" && c[2] === agentId));
+});
+
+test("a stale revision stops chat before model/tools and returns the authoritative saved snapshot", async () => {
+  const history = snapshot({ messages: [user(1), assistant(2)] });
+  const error = new AgentChatError("Conversation changed", 409, false); error.history = history;
+  let dispatches = 0;
+  const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }), get: async () => ({ agentId, name: "Agent", description: null }),
+    reserveHistory: async () => { throw error; }, getTools: async () => { dispatches++; }, execute: async () => { dispatches++; } });
+  const response = await handler(new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify({ agentId, messages: [{ role: "user", content: "New request" }], historyRevision: randomUUID(), requestId: randomUUID() }) }));
+  assert.equal(response.status, 409); const body = await response.json();
+  assert.equal(body.code, "CHAT_HISTORY_CONFLICT"); assert.deepEqual(body.history, history); assert.equal(dispatches, 0);
+});
+
+test("server reserves first, persists display metadata and replays a completed request without duplicate execution", async () => {
+  const requestId = randomUUID(), history = snapshot({ messages: [user(1), assistant(2)] }), calls = [];
+  const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }), get: async () => ({ agentId, name: "Agent", description: null }),
+    reserveHistory: async () => { calls.push("reserve"); return { requestId, history }; },
+    execute: async () => { calls.push("execute"); return "Saved reply"; },
+    finishHistory: async (_email, _agentId, id, reply) => { calls.push("finish"); assert.equal(id, requestId); assert.equal(reply.response, "Saved reply"); return history; } });
+  const body = { agentId, messages: [{ role: "user", content: "Question" }], historyRevision: randomUUID(), requestId };
+  const request = () => new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify(body) });
+  assert.deepEqual(await (await handler(request())).json(), { response: "Saved reply", history });
+  assert.deepEqual(calls, ["reserve", "execute", "finish"]);
+  const replay = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }), get: async () => ({ agentId }),
+    reserveHistory: async () => ({ requestId, history, replay: { response: "Saved reply" } }), execute: async () => assert.fail("A replay must not execute") });
+  assert.deepEqual(await (await replay(request())).json(), { response: "Saved reply", history });
+});
+
+test("persistent model failures allow retry only before a connected action has actually run", async () => {
+  for (const runAction of [false, true]) {
+    let actions = 0, providerCalls = 0, finalized;
+    const action = tool({ name: "external_fixture_action", description: "Run a fixture action.", parameters: z.object({}),
+      execute: async () => { actions++; return "Fixture action completed."; } });
+    const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key", fetch: async () => {
+      providerCalls++;
+      if (runAction && providerCalls === 1) return Response.json({ id: "chatcmpl-fixture", object: "chat.completion", created: 1,
+        model: "hy4", choices: [{ index: 0, message: { role: "assistant", content: null,
+          tool_calls: [{ id: "call-fixture", type: "function", function: { name: action.name, arguments: "{}" } }] }, finish_reason: "tool_calls" }],
+        usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 } });
+      return Response.json({ error: { message: "private upstream details" } }, { status: 502 });
+    } });
+    const requestId = randomUUID(), pending = snapshot({ messages: [user(1, "Prepare a daily routine named Mentor Progress Mail.")], pending: true });
+    const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }),
+      get: async () => ({ agentId, name: "Agent", description: null }), getCatalog: async () => [], getTools: async () => [action], execute,
+      reserveHistory: async () => ({ requestId, history: pending }),
+      finishHistory: async () => assert.fail("A failed reply cannot create a routine draft or complete history."),
+      failHistory: async (_email, _agentId, id, error, retryable) => {
+        assert.equal(id, requestId); finalized = snapshot({ messages: pending.messages, error, retryable }); return finalized;
+      } });
+    const response = await handler(new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify({ agentId,
+      messages: [{ role: "user", content: pending.messages[0].text }], historyRevision: pending.revision, requestId }) }));
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(actions, runAction ? 1 : 0); assert.equal(providerCalls, runAction ? 2 : 1);
+    assert.equal(finalized.retryable, !runAction); assert.equal(body.history.retryable, !runAction);
+    assert.equal(body.retryable, runAction ? false : undefined);
+    assert.match(body.error, runAction ? /connected tool may have run/ : /model provider/);
+    assert.ok(!JSON.stringify(body).includes("private upstream"));
+  }
+});
+
+test("persistent unknown executor failures stay nonretryable without claiming a draft was created", async () => {
+  const requestId = randomUUID(); let savedFailure;
+  const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }),
+    get: async () => ({ agentId, name: "Agent" }), reserveHistory: async () => ({ requestId, history: snapshot({ pending: true }) }),
+    execute: async () => { throw new Error("private uncertain execution"); },
+    failHistory: async (_email, _agentId, _id, error, retryable) => { savedFailure = snapshot({ messages: [user(1)], error, retryable }); return savedFailure; } });
+  const response = await handler(new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify({ agentId,
+    messages: [{ role: "user", content: "Prepare a routine" }], historyRevision: randomUUID(), requestId }) }));
+  const body = await response.json();
+  assert.equal(response.status, 500); assert.equal(body.retryable, false); assert.equal(savedFailure.retryable, false);
+  assert.ok(!JSON.stringify(body).includes("private uncertain"));
+});
+
+test("reply persistence failures are caught and finalize as nonretryable when external effects may have occurred", async () => {
+  for (const failure of [new Error("private connection failure"), new AgentChatError("The saved reply could not be confirmed.", 503)]) {
+    let finalized = false;
+    const history = snapshot({ messages: [user(1)], error: "Unconfirmed", retryable: false });
+    const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }), get: async () => ({ agentId, name: "Agent" }),
+      reserveHistory: async () => ({ history, requestId: randomUUID() }), execute: async () => "Dispatched reply",
+      finishHistory: async () => { throw failure; },
+      failHistory: async (_email, _agentId, _id, _error, retryable) => { finalized = true; assert.equal(retryable, false); return history; } });
+    const response = await handler(new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify({ agentId, messages: [{ role: "user", content: "Run task" }] }) }));
+    assert.equal(response.status, failure instanceof AgentChatError ? 503 : 500); assert.equal(finalized, true); const body = await response.json();
+    assert.equal(body.retryable, false); assert.equal(body.history.error, "Unconfirmed"); assert.ok(!JSON.stringify(body).includes("private"));
+  }
+});
+
+test("persistent access replies pass context to the atomic finisher without saving or revoking outside its lock", async () => {
+  const requestId = randomUUID(), continuationId = randomUUID();
+  const suggestion = { slug: "gmail", name: "Gmail", description: "Email", reason: "Send the requested draft." };
+  const saved = snapshot({ messages: [user(1, "Send the supplied draft."), { ...assistant(2, "Connect Gmail to continue."), suggestedTools: [suggestion] }],
+    waitingForTools: { id: continuationId, requiredTools: ["gmail"] } });
+  let completed = 0;
+  const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }), get: async () => ({ agentId, name: "Agent" }),
+    reserveHistory: async () => ({ requestId, history: snapshot({ messages: [user(1)], pending: true }) }),
+    revokeContinuations: async () => assert.fail("Revocation must remain inside the reservation transaction."),
+    saveContinuation: async () => assert.fail("A late reply must not write continuation context before its request is fenced."),
+    getCatalog: async () => [{ slug: "gmail", name: "Gmail", description: "Email", category: "Communication", isActive: true }],
+    getTools: async () => ({ tools: [], readiness: [{ slug: "gmail", enabled: true, connection: "not-connected" }] }),
+    execute: async () => ({ response: "Connect Gmail to continue.", suggestedTools: [suggestion], resumeAfterConnection: true }),
+    finishHistory: async (_email, _agentId, id, reply, _now, _database, context) => {
+      completed++; assert.equal(id, requestId); assert.equal(reply.continuation, undefined);
+      assert.deepEqual(plain(context), { messages: [{ role: "user", content: "Send the supplied draft." }], timezone: "UTC", requiredTools: ["gmail"] });
+      return saved;
+    } });
+  const response = await handler(new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify({ agentId,
+    messages: [{ role: "user", content: "Send the supplied draft." }], historyRevision: randomUUID(), requestId }) }));
+  assert.equal(response.status, 200); assert.equal(completed, 1);
+  const body = await response.json(); assert.deepEqual(body.continuation, saved.waitingForTools); assert.deepEqual(body.history, saved);
+});
+
+test("persistent cancellation updates its context under the history lock without a second handler mutation", async () => {
+  const continuationId = randomUUID(), revision = randomUUID(), saved = snapshot(); let changes = 0;
+  const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }), get: async () => ({ agentId, name: "Agent" }),
+    execute: async () => assert.fail("Cancelling must not execute work."),
+    discardContinuation: async () => assert.fail("The history mutation owns cancellation of the selected context."),
+    updateHistory: async (_email, _agentId, expectedRevision, change) => {
+      changes++; assert.equal(expectedRevision, revision); assert.deepEqual(plain(change), { cancelContinuationId: continuationId }); return saved;
+    } });
+  const response = await handler(new Request("http://localhost/api/agent/chat", { method: "POST", body: JSON.stringify({ agentId,
+    cancelContinuationId: continuationId, historyRevision: revision, requestId: randomUUID() }) }));
+  assert.equal(response.status, 200); assert.equal(changes, 1); assert.deepEqual(await response.json(), { cancelled: true, history: saved });
+});

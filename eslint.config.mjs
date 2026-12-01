@@ -20,5 +20,7 @@ export default defineConfig([
     ".superpowers/**",
     ".playwright-mcp/**",
     ".firecrawl/**",
+    ".impeccable/**",
+    "output/**",
   ]),
 ]);

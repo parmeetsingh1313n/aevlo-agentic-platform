@@ -8,6 +8,34 @@
       "when": 1795709405081,
       "tag": "0000_create_agent_config",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795944857087,
+      "tag": "0001_agent_tools_and_routines",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795949293251,
+      "tag": "0002_agent_task_continuations",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795959133057,
+      "tag": "0003_scheduled_routine_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795963170991,
+      "tag": "0004_agent_chat_history",
+      "breakpoints": true
     }
   ]
 }

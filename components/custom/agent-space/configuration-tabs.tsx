@@ -2,6 +2,7 @@
 
 import {
   CalendarClock,
+  History,
   Settings2,
   SlidersHorizontal,
   Wrench,
@@ -11,21 +12,25 @@ import { GeneralConfigTab } from "./general-config-tab";
 import { ScheduleTab } from "./schedule-tab";
 import { SettingsTab } from "./settings-tab";
 import { ToolsTab } from "./tools-tab";
+import { HistoryTab } from "./history-tab";
 
 const sections = [
   { value: "general", label: "General", icon: SlidersHorizontal },
   { value: "tools", label: "Tools", icon: Wrench },
   { value: "schedule", label: "Schedule", icon: CalendarClock },
+  { value: "history", label: "History", icon: History },
   { value: "settings", label: "Settings", icon: Settings2 },
 ];
 
 export function ConfigurationTabs({
   active,
+  pending = false,
   onToggle,
   prefix,
   agentId,
 }: {
   active: boolean;
+  pending?: boolean;
   onToggle: () => void;
   prefix: string;
   agentId?: string;
@@ -35,13 +40,13 @@ export function ConfigurationTabs({
       <TabsList
         activateOnFocus
         aria-label="Agent configuration sections"
-        className="grid h-11! w-full grid-cols-4 rounded-none bg-transparent p-0"
+        className="grid h-14! w-full grid-cols-5 rounded-none bg-transparent p-0"
       >
         {sections.map(({ value, label, icon: Icon }) => (
           <TabsTrigger
             key={value}
             value={value}
-            className="h-10 gap-1.5 rounded-lg px-1 text-[11px] shadow-none! data-active:bg-muted! data-active:text-foreground"
+            className="h-12 flex-col gap-1 rounded-lg px-1 text-[11px] shadow-none! data-active:bg-muted! data-active:text-foreground"
           >
             <Icon className="size-3.5" aria-hidden="true" />
             {label}
@@ -55,10 +60,13 @@ export function ConfigurationTabs({
         <ToolsTab prefix={prefix} agentId={agentId} />
       </TabsContent>
       <TabsContent value="schedule" className="pt-5">
-        <ScheduleTab />
+        <ScheduleTab agentId={agentId} editDisabled={!active || pending} editDisabledReason={pending ? "Wait for the reply before editing a routine." : !active ? "Resume the conversation to edit a routine." : ""} />
       </TabsContent>
       <TabsContent value="settings" className="pt-5">
         <SettingsTab active={active} onToggle={onToggle} prefix={prefix} />
+      </TabsContent>
+      <TabsContent value="history" className="pt-5">
+        <HistoryTab agentId={agentId} prefix={prefix} />
       </TabsContent>
     </Tabs>
   );
