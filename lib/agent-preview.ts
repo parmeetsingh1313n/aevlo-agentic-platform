@@ -9,6 +9,8 @@
 import { formatInteractionPrompt, type AgentInteraction } from "./agent-interaction";
 import { formatRoutinePrompt, formatSuggestionPrompt, type RoutineProposal, type ToolSuggestion } from "./agent-routine";
 import type { RoutineEditFeedback } from "./agent-routine-feedback";
+import { executionLabels, formatExecutionChoicePrompt, type ExecutionChoice, type ExecutionMode, type ExecutionTask } from "./agent-execution-choice";
+import type { BrowserLoginChallenge } from "./browser-login-types";
 
 export type AgentDraft = {
   name: string;
@@ -25,6 +27,9 @@ export type PreviewMessage = {
   interaction?: AgentInteraction;
   routine?: RoutineProposal;
   suggestedTools?: ToolSuggestion[];
+  executionChoice?: ExecutionChoice;
+  executionTask?: ExecutionTask;
+  browserLogin?: BrowserLoginChallenge;
   createdAt?: string;
   source?: { type: "routine"; runId: string; name: string };
 };
@@ -40,8 +45,8 @@ export type AgentPreviewState = {
 };
 export type AgentPreviewAction =
   | { type: "toggle" | "clear" | "example" | "retry" }
-  | { type: "send"; text: string; automatic?: boolean; routineEditFeedback?: RoutineEditFeedback }
-  | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[] }
+  | { type: "send"; text: string; automatic?: boolean; executionMode?: ExecutionMode; routineEditFeedback?: RoutineEditFeedback }
+  | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge }
   | { type: "fail"; error: string; retryable?: boolean };
 export const MAX_PREVIEW_MESSAGE_LENGTH = 4000;
 export const MAX_PREVIEW_MESSAGES = 100;
@@ -49,10 +54,11 @@ export const MAX_ASSISTANT_MESSAGE_LENGTH = 16000;
 export const MAX_CHAT_HISTORY_LENGTH = 64000;
 
 /** Questions remain part of model history while the interface renders their controls separately. */
-export function getPreviewMessageContent(message: Pick<PreviewMessage, "role" | "text" | "interaction" | "routine" | "suggestedTools">): string {
+export function getPreviewMessageContent(message: Pick<PreviewMessage, "role" | "text" | "interaction" | "routine" | "suggestedTools" | "executionChoice">): string {
   if (message.role !== "assistant") return message.text;
   return [message.text, message.interaction ? formatInteractionPrompt(message.interaction.questions) : "",
-    message.routine ? formatRoutinePrompt(message.routine) : "", message.suggestedTools ? formatSuggestionPrompt(message.suggestedTools) : ""].filter(Boolean).join("\n\n");
+    message.routine ? formatRoutinePrompt(message.routine) : "", message.suggestedTools ? formatSuggestionPrompt(message.suggestedTools) : "",
+    message.executionChoice ? formatExecutionChoicePrompt(message.executionChoice) : ""].filter(Boolean).join("\n\n");
 }
 export const exampleMessages: PreviewMessage[] = [
   {
@@ -130,11 +136,11 @@ export function agentPreviewReducer(
       };
     case "send": {
       const text = action.text.trim();
-      if (!state.active || state.pending || state.error || state.capacityReached || !text || text.length > MAX_PREVIEW_MESSAGE_LENGTH)
+      if (!state.active || state.pending || state.capacityReached || !text || text.length > MAX_PREVIEW_MESSAGE_LENGTH)
         return state;
       const messages = state.example ? [] : state.messages;
       const chatMessages = messages.filter((message) => !message.source);
-      if (chatMessages.at(-1)?.role === "user") return state;
+      if (chatMessages.at(-1)?.role === "user" && !state.error) return state;
       // Reserve space for the assistant response so a completed turn remains bounded.
       if (chatMessages.length > MAX_PREVIEW_MESSAGES - 2 ||
         chatMessages.reduce((total, message) => total + getPreviewMessageContent(message).length, 0) + text.length + MAX_ASSISTANT_MESSAGE_LENGTH > MAX_CHAT_HISTORY_LENGTH)
@@ -160,13 +166,15 @@ export function agentPreviewReducer(
             ...(action.routineEditFeedback ? { routineEditFeedback: action.routineEditFeedback } : {}),
           },
         ],
-        notice: action.routineEditFeedback ? "Your agent is reviewing the routine issue." : action.automatic ? "Tools connected. Your agent is continuing your request." : "Your agent is thinking.",
+        notice: action.routineEditFeedback ? "Your agent is reviewing the routine issue." : action.executionMode
+          ? `${executionLabels[action.executionMode]} selected. Your agent is continuing your task.`
+          : action.automatic ? "Tools connected. Your agent is continuing your request." : "Your agent is thinking.",
       };
     }
     case "reply": {
       if (!state.pending) return state;
       const text = action.text.trim();
-      if (!text || getPreviewMessageContent({ role: "assistant", text, interaction: action.interaction, routine: action.routine, suggestedTools: action.suggestedTools }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
+      if (!text || getPreviewMessageContent({ role: "assistant", text, interaction: action.interaction, routine: action.routine, suggestedTools: action.suggestedTools, executionChoice: action.executionChoice }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
         return agentPreviewReducer(state, { type: "fail", error: "We couldn’t read the reply. Please retry your message." });
       return {
         ...state,
@@ -181,6 +189,8 @@ export function agentPreviewReducer(
           ...(action.interaction ? { interaction: action.interaction } : {}),
           ...(action.routine ? { routine: action.routine } : {}),
           ...(action.suggestedTools ? { suggestedTools: action.suggestedTools } : {}),
+          ...(action.executionChoice ? { executionChoice: action.executionChoice } : {}),
+          ...(action.browserLogin ? { browserLogin: action.browserLogin } : {}),
         }],
         notice: "Your agent replied.",
       };

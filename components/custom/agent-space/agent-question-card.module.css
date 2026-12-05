@@ -19,6 +19,27 @@
   line-height: 1.5;
 }
 
+.heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.stepActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.dismiss { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 6px; color: var(--muted-foreground); cursor: pointer; }
+.dismiss:hover { color: var(--foreground); background: var(--muted); }
+.dismiss:focus-visible, .questionTab:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.questionNav { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.questionTab { display: inline-flex; align-items: center; gap: 4px; padding: 6px 9px; border-radius: 6px; font-size: 11px; color: var(--muted-foreground); cursor: pointer; }
+.questionTab:hover { background: var(--muted); color: var(--foreground); }
+.questionTab[aria-current="step"] { color: var(--foreground); background: var(--secondary); font-weight: 600; }
+.docked { margin: 0; padding: 10px 16px 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+.docked .heading h3 { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+.docked .questions { max-height: min(38dvh, 300px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; gap: 0; margin-top: 8px; padding: 3px; }
+.docked .question[hidden] { display: none; }
+.docked .question legend { font-size: 14px; line-height: 1.5; }
+.docked .optionLabel { font-size: 13px; }
+.docked .options { margin-top: 5px; }
+.docked .option { min-height: 40px; padding-block: 7px; }
+.docked .answerActions { margin-top: 6px; }
+.docked .footer { margin-top: 10px; }
+.docked .question textarea { min-height: 58px; max-height: 120px; }
+
 .hint {
   margin: 0;
   color: var(--muted-foreground);
@@ -306,6 +327,11 @@
   .writeAnswer, .clear { min-height: 44px; }
   .footer { flex-direction: column; align-items: stretch; gap: 12px; }
   .submit { min-height: 44px; }
+  .docked { padding: 10px 12px; }
+  .docked .footer { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .docked .option { min-height: 44px; }
+  .docked .dismiss, .docked .questionTab { min-height: 44px; }
+  .docked .dismiss { width: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

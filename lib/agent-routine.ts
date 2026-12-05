@@ -12,11 +12,13 @@ function validDate(value: string): boolean {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function validateScheduleFields(schedule: { frequency: string; days: number[]; monthDay: number | null }, context: z.RefinementCtx) {
+function validateScheduleFields(schedule: { frequency: string; startDate: string; days: number[]; monthDay: number | null; repeatEvery?: number | null; endDate?: string | null }, context: z.RefinementCtx) {
   if (new Set(schedule.days).size !== schedule.days.length) context.addIssue({ code: "custom", message: "Use each weekday once." });
   if (["daily", "weekly"].includes(schedule.frequency) && !schedule.days.length) context.addIssue({ code: "custom", message: "Choose the days for this routine." });
   if (["once", "monthly"].includes(schedule.frequency) && schedule.days.length) context.addIssue({ code: "custom", message: "This frequency does not use weekdays." });
   if ((schedule.frequency === "monthly") !== (schedule.monthDay !== null)) context.addIssue({ code: "custom", message: "Only monthly routines use a day of the month." });
+  if (schedule.frequency === "once" && (schedule.repeatEvery ?? 1) !== 1) context.addIssue({ code: "custom", path: ["repeatEvery"], message: "A one-time routine does not repeat." });
+  if (schedule.endDate && schedule.endDate < schedule.startDate) context.addIssue({ code: "custom", path: ["endDate"], message: "The end date must be on or after the start date." });
 }
 
 export const routineScheduleSchema = z.object({
@@ -26,6 +28,8 @@ export const routineScheduleSchema = z.object({
   timezone: z.string().min(1).max(100).refine(validTimezone),
   days: z.array(z.number().int().min(0).max(6)).max(7),
   monthDay: z.number().int().min(1).max(31).nullable().describe("Always include: day 1–31 for monthly; null for every other frequency."),
+  repeatEvery: z.number().int().min(1).max(52).optional().describe("Repeat every N days, calendar weeks, or months, anchored to startDate. Omit for every 1; once uses 1."),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(validDate).optional().describe("Optional inclusive final date in this schedule's timezone; omit when there is no end date."),
 }).strict().superRefine(validateScheduleFields);
 
 export const toolSuggestionInputSchema = z.object({
@@ -47,6 +51,11 @@ export const nativeRoutineDraftSchema = routineDraftSchema.extend({
     ...routineScheduleSchema.shape,
     days: routineScheduleSchema.shape.days.default([]),
     monthDay: routineScheduleSchema.shape.monthDay.default(null),
+    // Strict native JSON schemas make optional fields required and nullable.
+    // Keep the exposed schema representable as JSON Schema. The native tool
+    // removes null before validating the saved/text draft representation.
+    repeatEvery: routineScheduleSchema.shape.repeatEvery.nullable(),
+    endDate: routineScheduleSchema.shape.endDate.nullable(),
   }).strict().superRefine(validateScheduleFields),
   tools: routineDraftSchema.shape.tools.default([]),
 });
@@ -120,7 +129,8 @@ export function describeRoutineSchedule(schedule: RoutineSchedule): string {
   const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const frequency = schedule.frequency === "monthly" ? `Monthly, day ${schedule.monthDay}`
     : schedule.frequency === "once" ? "Once" : `${schedule.frequency === "daily" ? "Daily" : "Weekly"}: ${schedule.days.map((day) => weekdays[day]).join(", ")}`;
-  return `${frequency}; starts ${schedule.startDate} at ${schedule.time}, ${schedule.timezone}`;
+  const repeat = (schedule.repeatEvery ?? 1) > 1 ? `; repeats every ${schedule.repeatEvery} ${schedule.frequency === "daily" ? "days" : schedule.frequency === "weekly" ? "weeks" : "months"}` : "";
+  return `${frequency}${repeat}; starts ${schedule.startDate} at ${schedule.time}, ${schedule.timezone}${schedule.endDate ? `; ends ${schedule.endDate} (inclusive)` : ""}`;
 }
 export function formatRoutinePrompt(routine: RoutineProposal): string {
   return `Routine draft (not saved or scheduled): ${routine.name}\nGoal: ${routine.goal}\nInstructions: ${routine.instructions}\nSchedule: ${describeRoutineSchedule(routine.schedule)}\nRequired tools: ${routine.tools.map((tool) => `${tool.name}: ${tool.reason}`).join("; ") || "None"}`;

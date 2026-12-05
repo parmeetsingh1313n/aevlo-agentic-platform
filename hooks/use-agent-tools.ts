@@ -2,14 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { createAgentToolsController, INITIAL_TOOLS_SNAPSHOT, type ToolAction } from "@/lib/agent-tools-client";
+import { createAgentToolsRegistry } from "@/lib/agent-tools-registry";
 
 type Controller = ReturnType<typeof createAgentToolsController>;
-const active = new Map<string, { controller: Controller; users: number; stop: () => void }>();
-
-function acquire(agentId: string) {
-  let entry = active.get(agentId);
-  if (!entry) {
+const registry = createAgentToolsRegistry((agentId) => {
     const controller = createAgentToolsController(agentId, fetch, {
       openAuthorizationWindow: () => {
         const tab = window.open("about:blank", "_blank");
@@ -26,46 +24,55 @@ function acquire(agentId: string) {
         };
       },
     });
-    const refreshVisible = () => { if (document.visibilityState === "visible") void controller.refresh(); };
-    window.addEventListener("focus", refreshVisible);
-    window.addEventListener("pageshow", refreshVisible);
-    document.addEventListener("visibilitychange", refreshVisible);
+    let lastRefreshAt = 0;
+    const refreshVisible = () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastRefreshAt < 1_500) return;
+      lastRefreshAt = Date.now();
+      void controller.refresh();
+    };
     let pendingUrl = "";
     let pendingSince = 0;
-    // OAuth completion never proves readiness. Read the authenticated provider status.
-    const timer = window.setInterval(() => {
+    let timer: number | null = null;
+    const poll = () => {
       const url = controller.getSnapshot().authorization?.url ?? "";
       if (url !== pendingUrl) { pendingUrl = url; pendingSince = Date.now(); }
-      if (url && Date.now() - pendingSince < 120_000) refreshVisible();
-    }, 3_000);
-    entry = { controller, users: 0, stop: () => {
+      // OAuth completion never proves readiness. Revalidate quietly while
+      // consent is pending, and once a minute while this agent is visible.
+      if ((url && Date.now() - pendingSince < 120_000) || Date.now() - lastRefreshAt >= 60_000) refreshVisible();
+    };
+    return { controller, start: () => {
+      window.addEventListener("focus", refreshVisible);
+      window.addEventListener("pageshow", refreshVisible);
+      document.addEventListener("visibilitychange", refreshVisible);
+      timer = window.setInterval(poll, 3_000);
+      lastRefreshAt = Date.now();
+      void controller.refresh();
+    }, stop: () => {
       window.removeEventListener("focus", refreshVisible);
       window.removeEventListener("pageshow", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
-      window.clearInterval(timer);
-      controller.dispose();
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
     } };
-    active.set(agentId, entry);
-    void controller.refresh();
-  }
-  entry.users++;
-  return { controller: entry.controller, release: () => {
-    if (--entry.users === 0) { entry.stop(); active.delete(agentId); }
-  } };
-}
+});
 
 export function useAgentTools(agentId?: string) {
   const router = useRouter();
-  const [observed, setObserved] = useState({ agentId, snapshot: INITIAL_TOOLS_SNAPSHOT });
-  const snapshot = observed.agentId === agentId ? observed.snapshot : INITIAL_TOOLS_SNAPSHOT;
+  const { data: session, status } = useSession();
+  const owner = status === "authenticated" ? session.user?.email?.trim().toLowerCase() ?? "" : "";
+  const [observed, setObserved] = useState(() => ({ agentId, owner, snapshot: registry.peek(owner, agentId)?.getSnapshot() ?? INITIAL_TOOLS_SNAPSHOT }));
+  const snapshot = observed.agentId === agentId && observed.owner === owner ? observed.snapshot : registry.peek(owner, agentId)?.getSnapshot() ?? INITIAL_TOOLS_SNAPSHOT;
   const current = useRef<Controller | null>(null);
   useEffect(() => {
-    if (!agentId) return;
-    const handle = acquire(agentId);
+    if (!agentId || !owner) {
+      if (status === "unauthenticated") registry.clear();
+      return;
+    }
+    const handle = registry.acquire(owner, agentId);
     current.current = handle.controller;
-    const unsubscribe = handle.controller.subscribe((next) => setObserved({ agentId, snapshot: next }));
+    const unsubscribe = handle.controller.subscribe((next) => setObserved({ agentId, owner, snapshot: next }));
     return () => { current.current = null; unsubscribe(); handle.release(); };
-  }, [agentId]);
+  }, [agentId, owner, status]);
   const refresh = useCallback(() => current.current?.refresh(), []);
   const change = useCallback(async (slug: string, action: ToolAction, enabled = true) => {
     const controller = current.current;

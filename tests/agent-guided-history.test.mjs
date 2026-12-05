@@ -49,7 +49,11 @@ for (const scenario of [
     await setImmediate();
     assert.equal(session.getSnapshot().retryable, true);
     assert.equal(session.retry(), true);
-    assert.equal(requests[3].options.body, sentBody);
+    const { requestId: originalRequestId, ...originalContext } = JSON.parse(sentBody);
+    const { requestId: retryRequestId, ...retryContext } = JSON.parse(requests[3].options.body);
+    assert.deepEqual(retryContext, originalContext, "A retry must preserve every guided answer and destination.");
+    assert.match(retryRequestId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+    assert.notEqual(retryRequestId, originalRequestId, "Each cancellable attempt needs its own request ID.");
     requests[3].resolve(Response.json({ response: "The supplied details are ready." }));
     await setImmediate();
     assert.equal(session.getSnapshot().error, "");

@@ -4,16 +4,16 @@ import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const require = createRequire(import.meta.url);
-const { tool } = require("@openai/agents"); const { z } = require("zod");
+const { tool, Runner } = require("@openai/agents"); const { z } = require("zod");
 const { createAgentExecutor } = loadModule("lib/agent-sdk.ts");
-const { hasFailedScheduledToolResult, scheduledToolkitsForCall, scheduledAgentResultSchema } = loadModule("lib/scheduled-agent.ts");
+const { hasFailedScheduledToolResult, scheduledToolEvidence, scheduledToolkitsForCall, scheduledAgentResultSchema } = loadModule("lib/scheduled-agent.ts");
 const saved = { name: "Saved worker", description: "Follow the saved task." };
 const messages = [{ role: "user", content: "Send the saved note to general." }];
 const scheduled = (requiredToolkits = ["slack"]) => ({ routineName: "Daily note", goal: "Deliver the note", scheduledFor: "2026-11-29T03:30:00.000Z",
   timezone: "Asia/Kolkata", requiredToolkits, beforeExternalAction: async () => {} });
 const signal = () => new AbortController().signal;
 function completion(content) {
-  return { id: "chatcmpl-scheduled", object: "chat.completion", created: 1, model: "hy4",
+  return { id: "chatcmpl-scheduled", object: "chat.completion", created: 1, model: "MiniMax-M4",
     choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } };
 }
 function call(name, args, id = "call-scheduled") {
@@ -22,8 +22,13 @@ function call(name, args, id = "call-scheduled") {
 }
 function fixture(replies) {
   const requests = [];
-  const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key", now: () => new Date("2026-11-29T03:30:00.000Z"), fetch: async (input, init) => {
+  const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
+    getModelConfig: () => ({ model: "MiniMax-M4", baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+    now: () => new Date("2026-11-29T03:30:00.000Z"), fetch: async (input, init) => {
     const request = new Request(input, init); requests.push(JSON.parse(await request.text()));
+    assert.equal(request.url, "https://api.hcnsec.cn/v1/chat/completions");
+    assert.equal(request.headers.get("authorization"), "Bearer fixture-server-key");
+    assert.equal(requests.at(-1).model, "MiniMax-M4");
     assert.ok(replies.length, "An unfinished routine must not make extra model calls."); return Response.json(replies.shift());
   } }); return { execute, requests };
 }
@@ -33,7 +38,7 @@ test("background SDK exposes completion and reviewed external tools, with no int
   const f = fixture([completionCall("blocked", "The saved destination is missing.")]);
   const result = await f.execute(saved, messages, signal(), [], undefined, scheduled([]));
   assert.equal(result.executionStatus, "blocked");
-  assert.equal(f.requests[0].model, "hy4");
+  assert.equal(f.requests[0].model, "MiniMax-M4");
   assert.deepEqual(f.requests[0].tools.map(({ function: fn }) => fn.name), ["complete_routine"]);
   assert.match(f.requests[0].messages[0].content, /cannot ask the user questions/);
   assert.match(f.requests[0].messages[0].content, /every required integration/);
@@ -54,10 +59,10 @@ test("claiming integration success without a called tool is blocked", async () =
   assert.equal(result.executionStatus, "blocked"); assert.equal(result.executionCode, "ROUTINE_ACTION_UNCONFIRMED");
 });
 
-test("a successful actual action supports completion and a failed nested action prevents a success claim", async () => {
-  for (const output of [{ resultType: "completed", data: { message_ts: "fixture-ts" }, error: null },
-    { resultType: "completed", data: { tools: [{ successful: false, error: "missing message_ts" }] }, error: null },
-    { resultType: "completed", data: { status: "error", error: "Tool failed" }, error: null }]) {
+test("provider envelope verdicts control completion while domain status and error fields remain task data", async () => {
+  for (const [output, expected] of [[{ resultType: "completed", data: { message_ts: "fixture-ts", status: "error", error: "A discussed incident" }, error: null }, "succeeded"],
+    [{ resultType: "failed", data: {}, error: null }, "failed"], [{ resultType: "blocked", data: {}, error: "Hook blocked execution" }, "blocked"],
+    [{ resultType: "uncertain", data: {}, error: null }, "uncertain"]]) {
     let dispatches = 0; let authorizations = 0;
     const external = tool({ name: "SLACK_SEND_MESSAGE", description: "Send saved message", parameters: z.object({ text: z.string() }), errorFunction: null,
       execute: async () => { dispatches++; return JSON.stringify(output); } });
@@ -65,7 +70,7 @@ test("a successful actual action supports completion and a failed nested action 
     const f = fixture([call("SLACK_SEND_MESSAGE", { text: "Good morning" }), completionCall()]);
     const result = await f.execute(saved, messages, signal(), [external], undefined, context);
     assert.equal(dispatches, 1); assert.equal(authorizations, 1); assert.equal(f.requests.length, 2);
-    assert.equal(result.executionStatus, output.data.message_ts ? "succeeded" : "failed");
+    assert.equal(result.executionStatus, expected);
   }
 });
 
@@ -79,7 +84,10 @@ test("every saved required integration needs actual successful call evidence", a
 test("a successful provider batch can confirm every reviewed integration", async () => {
   let batches = 0;
   const external = tool({ name: "COMPOSIO_MULTI_EXECUTE_TOOL", parameters: z.object({ tools: z.array(z.object({ tool_slug: z.string(), arguments: z.object({}).passthrough() })) }),
-    execute: async () => { batches++; return JSON.stringify({ resultType: "completed", data: { tools: [{ successful: true }, { successful: true }] }, error: null }); }, errorFunction: null });
+    execute: async () => { batches++; return JSON.stringify({ resultType: "completed", data: { results: [
+      { tool_slug: "GOOGLECALENDAR_LIST_EVENTS", response: { successful: true, data: { events: [] } } },
+      { tool_slug: "SLACK_SEND_MESSAGE", response: { successful: true, data: { message_ts: "fixture-ts" } } },
+    ] }, error: null }); }, errorFunction: null });
   const f = fixture([call("COMPOSIO_MULTI_EXECUTE_TOOL", { tools: [{ tool_slug: "SLACK_SEND_MESSAGE", arguments: { text: "Good morning" } },
     { tool_slug: "GOOGLECALENDAR_LIST_EVENTS", arguments: {} }] }), completionCall()]);
   const result = await f.execute(saved, messages, signal(), [external], undefined, scheduled(["slack", "googlecalendar"]));
@@ -113,15 +121,115 @@ test("an external transport error stops the SDK without another model turn or re
   const external = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
     execute: async () => { dispatches++; throw new Error("lost provider result with private details"); } });
   const f = fixture([call("SLACK_SEND_MESSAGE", { text: "Good morning" })]);
-  await assert.rejects(() => f.execute(saved, messages, signal(), [external], undefined, scheduled()), /may have run before this reply stopped/);
+  const result = await f.execute(saved, messages, signal(), [external], undefined, scheduled());
+  assert.equal(result.executionStatus, "uncertain"); assert.equal(result.executionCode, "ROUTINE_ACTION_UNCERTAIN");
+  assert.ok(!result.response.includes("private details"));
   assert.equal(dispatches, 1); assert.equal(f.requests.length, 1);
 });
 
-test("unattended completion accepts uncertainty and error detection includes nested provider envelopes", () => {
+test("cancellation after scheduled completion preserves a dispatched action's uncertain outcome", async (t) => {
+  const controller = new AbortController();
+  const run = Runner.prototype.run;
+  t.mock.method(Runner.prototype, "run", async function (...args) {
+    const result = await run.apply(this, args);
+    controller.abort();
+    return result;
+  });
+  let dispatches = 0;
+  const external = tool({ name: "SLACK_SEND_MESSAGE", description: "Fixture saved message", parameters: z.object({ text: z.string() }), errorFunction: null,
+    execute: async () => { dispatches++; return JSON.stringify({ resultType: "completed", data: { message_ts: "fixture-ts" }, error: null }); },
+  });
+  const f = fixture([call(external.name, { text: "Good morning" }), completionCall()]);
+  const result = await f.execute(saved, messages, controller.signal, [external], undefined, scheduled());
+  assert.equal(result.executionStatus, "uncertain"); assert.equal(result.executionCode, "ROUTINE_ACTION_UNCERTAIN");
+  assert.equal(dispatches, 1); assert.equal(f.requests.length, 2);
+});
+
+test("execution evidence distinguishes failure, blocking and uncertainty without scanning arbitrary domain records", () => {
   assert.equal(scheduledAgentResultSchema.safeParse({ status: "uncertain", response: "The result could not be confirmed." }).success, true);
-  for (const value of [{ resultType: "blocked" }, { status: "FAILED" }, { error: "provider error" }, { successful: false },
-    JSON.stringify({ resultType: "completed", data: [{ success: false }] })]) assert.equal(hasFailedScheduledToolResult(value), true);
+  for (const value of [{ resultType: "failed", error: null }, { result_type: "failed" }, { successful: false }]) assert.equal(hasFailedScheduledToolResult(value), true);
+  for (const value of [{ resultType: "blocked" }, { resultType: "uncertain" }, { status: "FAILED", error: "Incident text" },
+    { resultType: "completed", data: [{ success: false, status: "failed" }], error: null }]) assert.equal(hasFailedScheduledToolResult(value), false);
   assert.equal(hasFailedScheduledToolResult({ resultType: "completed", data: { message_ts: "fixture" }, error: null }), false);
+  const raw = JSON.stringify({ tools: [{ tool_slug: "SLACK_SEND_MESSAGE", arguments: {} }, { tool_slug: "GMAIL_LIST_MESSAGES", arguments: {} }] });
+  const evidence = scheduledToolEvidence("COMPOSIO_MULTI_EXECUTE_TOOL", raw, { resultType: "completed", data: { results: [
+    { tool_slug: "GMAIL_LIST_MESSAGES", response: { successful: false, error: "read failed" } },
+    { tool_slug: "SLACK_SEND_MESSAGE", response: { successful: true, data: { status: "failed", error: "Text describing an incident" } } },
+  ] }, error: null }, ["slack", "gmail"]);
+  assert.equal(evidence.status, "failed"); assert.deepEqual(Array.from(evidence.confirmedToolkits), ["slack"]);
+  const missing = scheduledToolEvidence("COMPOSIO_MULTI_EXECUTE_TOOL", raw, { resultType: "completed", data: { results: [
+    { tool_slug: "NOTION_GET_PAGE", response: { successful: true } },
+  ] } }, ["slack", "gmail"]);
+  assert.equal(missing.status, "uncertain"); assert.equal(missing.confirmedToolkits.length, 0);
+});
+
+test("a partial provider batch preserves confirmed work and the specific unfinished step", async () => {
+  const external = tool({ name: "COMPOSIO_MULTI_EXECUTE_TOOL", parameters: z.object({ tools: z.array(z.object({ tool_slug: z.string(), arguments: z.object({}).passthrough() })) }),
+    execute: async () => JSON.stringify({ resultType: "completed", data: { results: [
+      { tool_slug: "GOOGLECALENDAR_LIST_EVENTS", response: { successful: true, data: { events: [{ summary: "Planning", id: "event-real" }] } } },
+      { tool_slug: "SLACK_SEND_MESSAGE", response: { successful: false, error: "channel was archived" } },
+    ] }, error: null }), errorFunction: null });
+  const detail = "Calendar review found Planning. Slack delivery failed because the saved channel was archived; no message delivery is confirmed.";
+  const f = fixture([call(external.name, { tools: [{ tool_slug: "GOOGLECALENDAR_LIST_EVENTS", arguments: {} },
+    { tool_slug: "SLACK_SEND_MESSAGE", arguments: { text: "Planning" } }] }), completionCall("failed", detail)]);
+  const result = await f.execute(saved, messages, signal(), [external], undefined, scheduled(["googlecalendar", "slack"]));
+  assert.equal(result.executionStatus, "failed"); assert.match(result.response, /Calendar review found Planning/);
+  assert.match(result.response, /channel was archived/); assert.match(result.response, /Confirmed tool steps: GOOGLECALENDAR LIST EVENTS/);
+});
+
+test("uncertain receipts cannot be downgraded to failure or replayed by another model tool call", async () => {
+  for (const next of [completionCall("failed", "The result was not received."), call("SLACK_SEND_MESSAGE", { text: "Good morning" }, "call-repeat")]) {
+    let dispatches = 0;
+    const external = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
+      execute: async () => { dispatches++; return JSON.stringify({ resultType: "uncertain", data: {}, error: null }); } });
+    const f = fixture([call(external.name, { text: "Good morning" }), next]);
+    const result = await f.execute(saved, messages, signal(), [external], undefined, scheduled());
+    assert.equal(result.executionStatus, "uncertain"); assert.equal(dispatches, 1); assert.equal(f.requests.length, 2);
+    assert.match(result.response, /Check the connected service before repeating/);
+  }
+});
+
+test("a failed prerequisite blocks a later dependent write before dispatch", async () => {
+  let writes = 0;
+  const read = tool({ name: "GOOGLECALENDAR_LIST_EVENTS", parameters: z.object({}), errorFunction: null,
+    execute: async () => JSON.stringify({ resultType: "failed", data: {}, error: "calendar unavailable" }) });
+  const write = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
+    execute: async () => { writes++; return "Sent"; } });
+  const f = fixture([call(read.name, {}), call(write.name, { text: "Invented events" })]);
+  const result = await f.execute(saved, messages, signal(), [read, write], undefined, scheduled(["googlecalendar", "slack"]));
+  assert.equal(result.executionStatus, "failed"); assert.equal(writes, 0); assert.equal(f.requests.length, 2);
+});
+
+test("a seven-integration workflow feeds actual source results and a discovered destination into its dependent write", async () => {
+  const sources = [
+    ["GOOGLECALENDAR_LIST_EVENTS", { events: [{ id: "event-planning", summary: "Planning at 10:00" }] }],
+    ["GITHUB_LIST_ISSUES", { issues: [{ id: "issue-release", title: "Release checklist", status: "blocked" }] }],
+    ["NOTION_GET_PAGE", { id: "page-launch", content: "Launch approved" }],
+    ["GOOGLEDOCS_GET_DOCUMENT", { documentId: "doc-brief", content: "Brief: focus on onboarding" }],
+    ["REDDIT_GET_POST", { id: "post-feedback", title: "Users request clearer onboarding", error: "A field in the source discussion" }],
+    ["GMAIL_LIST_MESSAGES", { messages: [{ id: "mail-partner", subject: "Partner confirmed Tuesday" }] }],
+    ["SLACK_LIST_CHANNELS", { channels: [{ id: "channel-discovered", name: "general" }] }],
+  ];
+  const observed = [];
+  const reads = sources.map(([name, data]) => tool({ name, parameters: z.object({}), errorFunction: null,
+    execute: async () => { observed.push(name); return JSON.stringify({ resultType: "completed", data, error: null }); } }));
+  const digest = "Planning at 10:00; Release checklist is blocked; Launch approved; focus on onboarding; users request clearer onboarding; Partner confirmed Tuesday.";
+  const destination = sources.at(-1)[1].channels[0].id;
+  const write = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ channel_id: z.string(), text: z.string() }), errorFunction: null,
+    execute: async (args) => {
+      assert.deepEqual(observed, sources.map(([name]) => name), "Dependent delivery waits for every actual source read.");
+      assert.equal(args.channel_id, destination); assert.equal(args.text, digest);
+      observed.push("SLACK_SEND_MESSAGE"); return JSON.stringify({ resultType: "completed", data: { message_ts: "confirmed-delivery" }, error: null });
+    } });
+  const f = fixture([...sources.map(([name], index) => call(name, {}, `call-source-${index}`)),
+    call(write.name, { channel_id: destination, text: digest }, "call-destination"), completionCall("succeeded", digest)]);
+  const result = await f.execute(saved, [{ role: "user", content: "Read today's Calendar, GitHub, Notion, Docs, Reddit and Gmail updates. Compose a digest and post it in Slack general." }], signal(),
+    [...reads, write], undefined, scheduled(["googlecalendar", "github", "notion", "googledocs", "reddit", "gmail", "slack"]));
+  assert.equal(result.executionStatus, "succeeded"); assert.equal(result.response, digest); assert.equal(f.requests.length, 9);
+  for (const [, data] of sources) assert.ok(
+    f.requests[7].messages.some((message) => message.role === "tool" && JSON.stringify(JSON.parse(message.content).data) === JSON.stringify(data)),
+  "The model's dependent-write turn receives each actual source result.");
+  assert.match(f.requests[0].messages[0].content, /dependency-ordered plan/);
 });
 
 test("direct and batch toolkit call evidence is derived from exact runtime arguments", () => {

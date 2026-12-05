@@ -1,5 +1,6 @@
 "use client";
-import { PanelRight, Plus } from "lucide-react";
+import { Globe, PanelRight, Plus } from "lucide-react";
+import { useBrowser } from "./browser-provider";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { AgentDraft } from "@/lib/agent-preview";
@@ -21,6 +22,7 @@ export function ChatHeader({
   onConfigure: () => void;
   busy?: boolean;
 }) {
+  const browser = useBrowser();
   return (
     <header className="flex min-h-20 shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4 sm:px-7">
       <div className="flex min-w-0 items-center gap-3">
@@ -42,6 +44,7 @@ export function ChatHeader({
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        {browser && <Button variant="ghost" size="icon-lg" onClick={() => browser.setOpen(true)} aria-label="Open agent browser" title="Open agent browser"><Globe /></Button>}
         <label className="hidden cursor-pointer items-center gap-2 px-2 text-xs text-muted-foreground sm:flex">
           <span>{active ? "Chat active" : "Chat paused"}</span>
           <Switch

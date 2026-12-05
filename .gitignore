@@ -52,6 +52,9 @@ next-env.d.ts
 /tests/browser-check.js
 /playwright-report/
 /test-results/
+/.local-browser-profiles/
+/.playwright-cli/
+/output/
 
 # supplied HTML webpage, not a usable font
 /fonts/BricolageGrotesque-Italic.ttf

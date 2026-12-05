@@ -1,7 +1,7 @@
 import type { Session } from "next-auth";
 import { randomUUID } from "node:crypto";
 import type { getAgentForUser } from "@/db/agents";
-import type { ExecutableAgent, AgentPlanningContext } from "./agent-sdk";
+import type { ExecutableAgent, AgentPlanningContext, AgentExecutorReply } from "./agent-sdk";
 import type { ToolCatalogItem } from "./tool-catalog";
 import type { Tool } from "@openai/agents";
 import type { AgentReply } from "./agent-response";
@@ -12,13 +12,24 @@ import type { RoutineRecordSummary } from "./agent-routines-validation";
 import type { AgentContinuationContext, saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
 import { resolveToolSuggestions } from "./agent-routine";
 import type { AgentToolReadiness } from "./agent-tool-readiness";
-import type { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, updateAgentChatContext } from "@/db/agent-chat-history";
-import { parseChatHistorySnapshot, type ChatHistorySnapshot } from "./agent-chat-history";
+import type { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext } from "@/db/agent-chat-history";
+import { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, parseChatHistorySnapshot, type ChatHistorySnapshot } from "./agent-chat-history";
+import { executionSelectionText, type ExecutionMode, type ExecutionTask } from "./agent-execution-choice";
+import type { AssessmentContext, TaskAssessment } from "./agent-task-assessment";
+import type { getAgentExecutionChoice, getAgentActiveExecution } from "@/db/agent-chat-history";
+import type { BrowserProvider } from "./browser-types";
+import { createExecutionScope, continueExecutionScope, ExecutionScopeError } from "./agent-execution-scope";
+import { isBrowserResumeAcknowledgement } from "./agent-browser-resume";
 
 type Dependencies = {
   getSession: () => Promise<Session | null>;
   get: typeof getAgentForUser;
-  execute: (agent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, tools?: Tool[], planning?: AgentPlanningContext) => Promise<AgentReply | string>;
+  execute: (agent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, tools?: Tool[], planning?: AgentPlanningContext) => Promise<AgentExecutorReply | string>;
+  assessTask?: (messages: ChatMessage[], context: AssessmentContext, signal: AbortSignal) => Promise<TaskAssessment>;
+  getExecutionChoice?: typeof getAgentExecutionChoice;
+  getActiveExecution?: typeof getAgentActiveExecution;
+  browserConfigured?: (provider: BrowserProvider) => boolean;
+  getBrowserTools?: (email: string, agentId: string, mode: ExecutionMode, signal: AbortSignal) => Promise<Tool[]>;
   getTools?: (email: string, agentId: string, signal: AbortSignal) => Promise<Tool[] | AgentChatTools>;
   getCatalog?: () => Promise<ToolCatalogItem[]>;
   getRoutine?: (email: string, agentId: string, routineId: string) => Promise<RoutineRecordSummary | null>;
@@ -30,6 +41,7 @@ type Dependencies = {
   reserveHistory?: typeof reserveAgentChatTurn;
   finishHistory?: typeof finishAgentChatTurn;
   failHistory?: typeof failAgentChatTurn;
+  cancelHistory?: typeof cancelAgentChatTurn;
   updateHistory?: typeof updateAgentChatContext;
 };
 const headers = { "Cache-Control": "no-store" };
@@ -39,12 +51,28 @@ const ready = (slugs: string[], readiness: AgentToolReadiness[] | undefined, cat
 });
 
 export function createAgentChatHandler(dependencies: Dependencies) {
+  // Keep an aborted run registered until its executor exits. Database request
+  // fencing protects saved replies; this lock also prevents overlapping actions.
+  const active = new Map<string, { id: string; controller: AbortController; done: Promise<void> }>();
+  const stopped = new Map<string, number>();
+  const stopMessage = "Stopped. Any action already submitted may have completed. Check its result before repeating it.";
+  async function waitForExit(done: Promise<void>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([done.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 10_000); })]); }
+    finally { if (timer) clearTimeout(timer); }
+  }
   return async function POST(request: Request) {
     let consumed = false;
     let continuationRequest = false;
     let reserved: { email: string; agentId: string; requestId: string; editing: boolean } | undefined;
     let dispatched = false;
     let executionCompleted = false;
+    let signal = request.signal;
+    let runKey: string | undefined;
+    let run: { id: string; controller: AbortController; done: Promise<void> } | undefined;
+    let completeRun: (() => void) | undefined;
+    let detachAbort: (() => void) | undefined;
+    const checkStopped = () => { if (signal.aborted) throw new AgentChatError(stopMessage, 499, false); };
     try {
       const session = await dependencies.getSession();
       const email = session?.user?.email?.trim().toLowerCase();
@@ -53,6 +81,22 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       if (!input) return Response.json({ error: "Send a valid conversation ending with your message." }, { status: 400, headers });
       const savedAgent = await dependencies.get(email, input.agentId);
       if (!savedAgent) return Response.json({ error: "This agent is unavailable." }, { status: 404, headers });
+      const key = JSON.stringify([email, input.agentId]);
+      if (input.cancelRequestId) {
+        if (dependencies.reserveHistory && !dependencies.cancelHistory) throw new AgentChatError("Stopping saved requests is unavailable.", 503, false);
+        const now = Date.now();
+        for (const [id, expires] of stopped) if (expires <= now) stopped.delete(id);
+        // Also fence a Stop arriving before the original request's owner lookup.
+        stopped.set(JSON.stringify([key, input.cancelRequestId]), now + 23 * 60_000);
+        const current = active.get(key);
+        const matching = current?.id === input.cancelRequestId ? current : undefined;
+        matching?.controller.abort();
+        const exited = matching ? await waitForExit(matching.done) : true;
+        const history = await dependencies.cancelHistory?.(email, input.agentId, input.cancelRequestId);
+        return Response.json({ cancelled: true, stopped: exited && !history?.pending,
+          ...(!exited ? { error: "Stop was requested. The previous run is still shutting down; wait before sending another task." } : {}),
+          ...(history ? { history } : {}) }, { headers });
+      }
       if (input.cancelContinuationId) {
         if (!dependencies.discardContinuation) throw new AgentChatError("Waiting-task cancellation is unavailable.", 503, false);
         if (dependencies.updateHistory && !input.historyRevision) throw new AgentChatError("Reload the saved conversation before cancelling a waiting task.", 409, false);
@@ -60,6 +104,19 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         if (!dependencies.updateHistory) await dependencies.discardContinuation(email, input.agentId, input.cancelContinuationId);
         return Response.json({ cancelled: true, ...(history ? { history } : {}) }, { headers });
       }
+      if (active.has(key)) throw new AgentChatError("A previous request is still running or stopping. Wait for it to finish before sending another task.", 409, false);
+      if (input.requestId) {
+        runKey = key;
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        request.signal.addEventListener("abort", abort, { once: true });
+        detachAbort = () => request.signal.removeEventListener("abort", abort);
+        run = { id: input.requestId, controller, done: new Promise<void>(resolve => { completeRun = resolve; }) };
+        active.set(key, run);
+        signal = controller.signal;
+        if (request.signal.aborted || (stopped.get(JSON.stringify([key, input.requestId])) ?? 0) > Date.now()) controller.abort();
+      }
+      checkStopped();
       continuationRequest = Boolean(input.continuationId);
       let stored: AgentContinuationContext | null = null;
       if (input.continuationId) {
@@ -69,14 +126,22 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       const editingRoutine = input.editRoutineId && dependencies.getRoutine
         ? await dependencies.getRoutine(email, input.agentId, input.editRoutineId) : undefined;
       if (input.editRoutineId && !editingRoutine) throw new AgentChatError("This routine is unavailable. Reload Schedule before editing.", 404);
+      const selected = input.executionChoiceId && dependencies.getExecutionChoice
+        ? await dependencies.getExecutionChoice(email, input.agentId, input.executionChoiceId) : null;
+      const activeTask = !input.executionChoiceId && !editingRoutine && dependencies.getActiveExecution
+        ? await dependencies.getActiveExecution(email, input.agentId) : null;
+      let executionTask: ExecutionTask | undefined;
       async function reserveHistory() {
+        checkStopped();
         if (!dependencies.reserveHistory) return null;
         const result = await dependencies.reserveHistory(email!, input!);
         if (result.replay) return Response.json({ ...result.replay, history: result.history }, { headers });
         reserved = { email: email!, agentId: input!.agentId, requestId: result.requestId, editing: Boolean(editingRoutine) };
+        checkStopped();
         return null;
       }
       async function respond(reply: AgentReply, continuationContext?: AgentContinuationContext) {
+        checkStopped();
         const history = reserved && dependencies.finishHistory ? await dependencies.finishHistory(email!, input!.agentId, reserved.requestId, reply, undefined, undefined, continuationContext) : undefined;
         return Response.json({ ...reply, ...(continuationContext && history?.waitingForTools ? { continuation: history.waitingForTools } : {}), ...(history ? { history } : {}) }, { headers });
       }
@@ -84,6 +149,29 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         const replay = await reserveHistory(); if (replay) return replay;
         // Supersede waiting work only after the current revision is reserved.
         if (!dependencies.reserveHistory) await dependencies.revokeContinuations?.(email, input.agentId);
+      }
+      if (input.executionChoiceId) {
+        if (!selected || !input.executionMode || selected.retryMode && selected.retryMode !== input.executionMode || !selected.choice.options.some(option => option.id === input.executionMode && option.available))
+          throw Object.assign(new AgentChatError(EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, 409, false), { code: "EXECUTION_CHOICE_UNAVAILABLE" });
+        try {
+          const userInstructions = selected.userInstructions ?? selected.messages.filter(message => message.role === "user").map(message => message.content);
+          executionTask = { mode: input.executionMode, summary: selected.choice.summary, scope: createExecutionScope(userInstructions) };
+        } catch (error) {
+          if (!(error instanceof ExecutionScopeError)) throw error;
+          throw new AgentChatError("This task's complete instructions are unavailable or too long. Send its complete current requirements in a new conversation before choosing a method.", 409, false);
+        }
+      }
+      // A saved browser pause already has an owner-verified method and scope.
+      // Simple login/verification acknowledgements can return to that browser
+      // without waiting for task assessment or unrelated account discovery.
+      if (!selected && !editingRoutine && !stored && activeTask && activeTask.mode !== "automatic" &&
+        isBrowserResumeAcknowledgement(input.messages.at(-1)!.content)) {
+        try {
+          executionTask = { ...activeTask, scope: continueExecutionScope(activeTask.scope, input.messages.at(-1)!.content) };
+        } catch (error) {
+          if (!(error instanceof ExecutionScopeError)) throw error;
+          throw new AgentChatError("This task's complete instructions are unavailable or too long. Start a new conversation with its complete current requirements.", 409, false);
+        }
       }
       // The Edit button starts a local clarification, not an external task.
       // Return its owner-verified questions without depending on account access
@@ -104,36 +192,79 @@ export function createAgentChatHandler(dependencies: Dependencies) {
           }] },
         } satisfies AgentReply);
       }
-      const access = !editingRoutine && dependencies.getTools ? await dependencies.getTools(email, input.agentId, request.signal) : [];
+      // Explicit browser execution needs only that provider. Unrelated account
+      // discovery must not delay or prevent a selected browser from starting.
+      const browserSelected = executionTask && executionTask.mode !== "automatic";
+      const access = !editingRoutine && !browserSelected && dependencies.getTools ? await dependencies.getTools(email, input.agentId, signal) : [];
+      checkStopped();
       const tools = Array.isArray(access) ? access : access.tools;
       const readiness = Array.isArray(access) ? undefined : access.readiness;
-      const catalog = dependencies.getCatalog ? await dependencies.getCatalog() : undefined;
+      const catalog = !browserSelected && dependencies.getCatalog ? await dependencies.getCatalog() : undefined;
       if (stored && input.continuationId) {
         if (!ready(stored.requiredTools, readiness, catalog)) return Response.json({
           code: "CONNECTION_PENDING", continuation: { id: input.continuationId, requiredTools: stored.requiredTools },
           error: "Waiting for verified tool access.", retryable: false,
         }, { status: 409, headers });
-        if (request.signal.aborted) throw new AgentChatError("The waiting task was stopped.", 499, false);
+        checkStopped();
         const replay = await reserveHistory(); if (replay) return replay;
         const taken = dependencies.takeContinuation ? await dependencies.takeContinuation(email, input.agentId, input.continuationId) : null;
         if (!taken) throw new AgentChatError("This waiting task has expired or was already continued. Send the task again to continue.", 409, false);
         consumed = true;
         stored = taken;
       }
-      const messages = stored?.messages ?? input.messages;
+      const messages = selected ? [...selected.messages, { role: "assistant" as const, content: "Choose a method before this task starts." }, { role: "user" as const, content: executionSelectionText(input.executionMode!) }] : stored?.messages ?? input.messages;
       const connectionReply = !stored && !editingRoutine && catalog ? explicitConnectionReply(messages.at(-1)!.content, catalog, readiness) : null;
       if (connectionReply) return await respond(connectionReply);
+      if (dependencies.assessTask && !editingRoutine && !selected && !executionTask) {
+        const assessment = await dependencies.assessTask(messages, { tools, catalog, readiness, ...(activeTask ? { activeTask } : {}) }, signal);
+        checkStopped();
+        if (assessment.kind === "task") {
+          if (activeTask && (stored || assessment.continuesTask === true)) {
+            try {
+              executionTask = { ...activeTask, scope: continueExecutionScope(activeTask.scope, stored ? undefined : messages.at(-1)!.content) };
+            } catch (error) {
+              if (!(error instanceof ExecutionScopeError)) throw error;
+              throw new AgentChatError("This task's complete instructions are unavailable or too long. Start a new conversation with its complete current requirements.", 409, false);
+            }
+          }
+          else return await respond({ response: "How should I carry out this task? Choose a method before I start.", executionChoice: {
+            id: randomUUID(), summary: assessment.summary, timezone: stored?.timezone ?? input.timezone,
+            options: [
+              { id: "automatic", label: "Act automatically", description: "Let the agent choose suitable connected tools or an available browser and work autonomously.", available: true },
+              { id: "playwright", label: "Local Playwright", description: "Use a browser window on the computer running this app. You can take over there for website login.", available: dependencies.browserConfigured?.("playwright") ?? false,
+                ...(!dependencies.browserConfigured?.("playwright") ? { unavailableReason: "Local Playwright is not enabled on this app server. Enable it in local setup to use this option." } : {}) },
+              { id: "browserbase", label: "Cloud Browserbase", description: "Use a cloud browser with a live view. You can take over in the browser for website login.", available: dependencies.browserConfigured?.("browserbase") ?? false,
+                ...(!dependencies.browserConfigured?.("browserbase") ? { unavailableReason: "Cloud Browserbase needs its server API key and project ID before you can select it." } : {}) },
+            ],
+          } });
+        }
+      }
+      checkStopped();
+      const browserTools = executionTask && dependencies.getBrowserTools ? await dependencies.getBrowserTools(email, input.agentId, executionTask.mode, signal) : [];
+      const browserAvailability = dependencies.browserConfigured ? {
+        playwright: dependencies.browserConfigured("playwright"), browserbase: dependencies.browserConfigured("browserbase"),
+      } : undefined;
+      if (executionTask && executionTask.mode !== "automatic" && !browserTools.length)
+        throw new AgentChatError("The selected browser is unavailable. Check its setup in Browser, or send the task again to choose another method.", 503);
+      const authorizedTools = dependencies.assessTask ? executionTask ? [...(executionTask.mode === "automatic" ? tools : []), ...browserTools] : [] : tools;
+      checkStopped();
       dispatched = true;
-      const result = await dependencies.execute({ name: savedAgent.name, description: savedAgent.description }, messages, request.signal, tools,
-        catalog || editingRoutine ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone: stored?.timezone ?? input.timezone,
+      const result = await dependencies.execute({ name: savedAgent.name, description: savedAgent.description }, messages, signal, authorizedTools,
+        catalog || editingRoutine || executionTask || browserAvailability ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone: selected?.timezone ?? stored?.timezone ?? input.timezone,
+          ...(browserAvailability ? { browserAvailability } : {}),
+          ...(executionTask ? { executionTask } : {}),
           ...(readiness ? { toolReadiness: readiness } : {}), ...(editingRoutine ? { editingRoutine } : {}),
           ...(editingRoutine && input.routineEditFeedback ? { routineEditFeedback: input.routineEditFeedback } : {}),
           ...(stored ? { resumingTask: { requiredTools: stored.requiredTools } } : {}) } : undefined);
       executionCompleted = true;
+      checkStopped();
       const rawReply = typeof result === "string" ? { response: result } : result;
       // Neither the model nor a browser can author execution authority.
-      const { resumeAfterConnection, continuation: ignoredContinuation, ...reply } = rawReply;
+      const { resumeAfterConnection, continuation: ignoredContinuation, executionChoice: ignoredChoice, executionTask: ignoredTask, awaitingBrowserInput, executionStatus, executionCode, ...reply } = rawReply;
       void ignoredContinuation;
+      void ignoredChoice; void ignoredTask; void executionStatus; void executionCode;
+      const finalReply: AgentReply = reply;
+      if (executionTask && !reply.routine && (reply.interaction || reply.suggestedTools?.length || awaitingBrowserInput)) finalReply.executionTask = executionTask;
       let continuationContext: AgentContinuationContext | undefined;
       // Only an owner-scoped database read can attach a saved update target.
       if (reply.routine && editingRoutine) reply.routine = { ...reply.routine,
@@ -146,7 +277,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         // that initial task one continuation, but never loop on the same ready
         // cards returned by a resumed task.
         if (snapshotComplete && (!stored || !ready(slugs, readiness, catalog))) {
-          if (request.signal.aborted) throw new AgentChatError("The waiting task was stopped.", 499, false);
+          checkStopped();
           const context = { messages, timezone: stored?.timezone ?? input.timezone, requiredTools: slugs };
           reply.suggestedTools = suggestions!;
           if (reserved && dependencies.finishHistory) continuationContext = context;
@@ -158,8 +289,10 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       }
       return await respond(reply, continuationContext);
     } catch (error) {
+      if (signal.aborted) error = new AgentChatError(stopMessage, 499, false);
+      const choiceUnavailable = error instanceof AgentChatError && "code" in error && error.code === "EXECUTION_CHOICE_UNAVAILABLE";
       const conflict = error instanceof AgentChatError && "history" in error ? parseChatHistorySnapshot(error.history) : null;
-      if (conflict && error instanceof AgentChatError) return Response.json({ error: error.message, code: "CHAT_HISTORY_CONFLICT", history: conflict, retryable: false }, { status: error.status, headers });
+      if (conflict && error instanceof AgentChatError) return Response.json({ error: error.message, code: choiceUnavailable ? "EXECUTION_CHOICE_UNAVAILABLE" : "CHAT_HISTORY_CONFLICT", history: conflict, retryable: false }, { status: error.status, headers });
       let history: ChatHistorySnapshot | undefined;
       // The executor tracks actual connected actions and marks their failures
       // nonretryable. Starting a model request alone does not dispatch an action.
@@ -173,10 +306,15 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         catch { console.error("[agent-chat] Could not finalize the saved conversation."); }
       }
       if (error instanceof AgentChatError) return Response.json({ error: error.message,
+        ...(choiceUnavailable ? { code: "EXECUTION_CHOICE_UNAVAILABLE" } : {}),
         ...(!retryable ? { retryable: false } : {}), ...(history ? { history } : {}) }, { status: error.status, headers });
       console.error("[agent-chat] Could not complete the chat request.");
       return Response.json({ error: "We couldn’t complete this request. Please try again.",
         ...(!retryable ? { retryable: false } : {}), ...(history ? { history } : {}) }, { status: 500, headers });
+    } finally {
+      detachAbort?.();
+      if (runKey && active.get(runKey) === run) active.delete(runKey);
+      completeRun?.();
     }
   };
 }

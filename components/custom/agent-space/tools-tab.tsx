@@ -13,7 +13,7 @@ import { IntegrationBrandIcon } from "./integration-brand-icon";
 export function ToolsTab({ prefix, agentId }: { prefix: string; agentId?: string }) {
   const [search, setSearch] = useState("");
   const [manage, setManage] = useState(false);
-  const { state, loading, busy, error, authorization, refresh, change } = useAgentTools(agentId);
+  const { state, loading, refreshing, busy, error, authorization, refresh, change } = useAgentTools(agentId);
   const query = search.trim().toLowerCase();
   const ready = (tool: typeof state.tools[number]) => agentToolConnectionState({ slug: tool.slug, connected: tool.connected, status: tool.connectionStatus }) === "ready";
   const filtered = state.tools.filter((tool) => (manage ? tool.isActive || tool.enabled : tool.isActive && tool.enabled && ready(tool)) &&
@@ -23,7 +23,7 @@ export function ToolsTab({ prefix, agentId }: { prefix: string; agentId?: string
   return <div>
     <div className="flex items-center justify-between gap-3">
       <h3 className="text-sm font-semibold">{manage ? "Manage integrations" : "Connected tools"}</h3>
-      <Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh tool connections" disabled={disabled} onClick={() => void refresh()}><RefreshCw size={15} aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh tool connections" disabled={disabled || refreshing} onClick={() => void refresh()}><RefreshCw size={15} aria-hidden="true" /></Button>
     </div>
     <p className="mt-1 text-xs leading-5 text-muted-foreground">{manage ? "Choose the services this agent can use. Connect your account to give it access." : "Apps currently connected and enabled for this agent."}</p>
     <Button type="button" variant="outline" className="mt-4 min-h-11 text-xs" aria-expanded={manage} aria-controls={prefix + "-tool-inventory"} disabled={!agentId} onClick={() => { setManage(!manage); setSearch(""); }}>{manage ? "Back to connected tools" : "Manage integrations"}</Button>
@@ -32,7 +32,7 @@ export function ToolsTab({ prefix, agentId }: { prefix: string; agentId?: string
       <Search className="pointer-events-none absolute top-3 left-3 size-4 text-muted-foreground" aria-hidden="true" />
       <Input id={prefix + "-tool-search"} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a tool…" maxLength={100} className="h-10 pl-9" />
     </div>
-    {loading && <p role="status" className="flex items-center gap-2 py-5 text-xs text-muted-foreground"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />Checking your tools…</p>}
+    {loading && <p role="status" className="flex items-center gap-2 py-5 text-xs text-muted-foreground"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />Loading your tools…</p>}
     {error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{error}</p>}
     {state.connectionError && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{state.connectionError}</p>}
     {!loading && !error && !state.configured && agentId && <p className="mt-3 text-xs leading-5 text-muted-foreground">Connections need to be configured by your workspace administrator.</p>}
@@ -52,7 +52,7 @@ export function ToolsTab({ prefix, agentId }: { prefix: string; agentId?: string
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pl-12">
             {manage && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs"><input type="checkbox" checked={tool.enabled} disabled={disabled || (!tool.isActive && !tool.enabled)} onChange={() => void change(tool.slug, "enable", !tool.enabled)} className="size-4 accent-primary" aria-label={"Enable " + tool.name + " for this agent"} />{!tool.isActive ? "Unavailable · Disable" : tool.enabled ? "Enabled" : "Use this tool"}</label>}
-            {tool.enabled && <p role="status" className="text-xs text-muted-foreground">{busy?.slug === tool.slug ? "Working…" : loading ? "Checking…" : status}</p>}
+            {tool.enabled && <p role="status" className="text-xs text-muted-foreground">{busy?.slug === tool.slug ? "Working…" : status}</p>}
             {tool.connected ? tool.connectionStatus !== "NO_AUTH" && <DisconnectToolDialog name={tool.name} className="min-h-11 text-xs" disabled={disabled || !state.configured} onDisconnect={() => change(tool.slug, "disconnect")} /> : tool.enabled && tool.isActive && authorization?.slug !== tool.slug && <Button type="button" size="sm" variant="outline" disabled={disabled || !state.configured} onClick={() => void change(tool.slug, "connect")} className="min-h-11 text-xs">Connect {tool.name}</Button>}
           </div>
         </li>;

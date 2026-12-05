@@ -10,6 +10,10 @@ import { isPendingRoutineRun } from "@/lib/routine-runs-client";
 import type { RoutineRunStatus, RoutineRunSummary } from "@/lib/routine-run-validation";
 import type { RoutineSummary } from "@/lib/agent-routines-validation";
 import { formatRoutineSchedule } from "./agent-routine-card";
+import type { RoutineSchedule } from "@/lib/agent-routine";
+import { sameRoutineSchedule } from "@/lib/agent-routines-validation";
+import { routineScheduleIssues } from "@/lib/routine-schedule-editor";
+import { RoutineScheduleEditor, RoutineWeekdayBoxes } from "./routine-schedule-editor";
 
 type ConfirmAction = { routine: RoutineSummary; kind: "delete" | "activate" | "run" };
 
@@ -29,23 +33,44 @@ export function formatNextRoutineRun(routine: RoutineSummary): string {
   return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: routine.schedule.timezone }).format(new Date(routine.nextRunAt));
 }
 
-export function RoutineList({ routines, disabled, editDisabled = false, runs = [], accepted, onEdit, onConfirm }: { routines: RoutineSummary[]; disabled: boolean; editDisabled?: boolean;
+export function RoutineList({ routines, disabled, editDisabled = false, runs = [], accepted, onEdit, onConfirm, onScheduleSave }: { routines: RoutineSummary[]; disabled: boolean; editDisabled?: boolean;
   runs?: RoutineRunSummary[]; accepted?: { routineId: string; status: RoutineRunStatus } | null;
-  onEdit: (routine: RoutineSummary) => void; onConfirm: (value: ConfirmAction) => void }) {
+  onEdit: (routine: RoutineSummary) => void; onConfirm: (value: ConfirmAction) => void; onScheduleSave?: (routine: RoutineSummary, schedule: RoutineSchedule) => Promise<boolean> }) {
   return <ul className="mt-3 divide-y divide-border">
     {routines.map((routine) => { const run = accepted?.routineId === routine.routineId ? accepted : runs.find((run) => run.routineId === routine.routineId);
-      const pending = Boolean(run && isPendingRoutineRun(run.status));
-      return <li key={routine.routineId} data-saved-routine-id={routine.routineId} className="py-4">
+      return <RoutineListItem key={routine.routineId} routine={routine} run={run} disabled={disabled} editDisabled={editDisabled} onEdit={onEdit} onConfirm={onConfirm} onScheduleSave={onScheduleSave} />;
+    })}
+  </ul>;
+}
+
+function RoutineListItem({ routine, run, disabled, editDisabled, onEdit, onConfirm, onScheduleSave }: { routine: RoutineSummary; run?: Pick<RoutineRunSummary, "status"> & Partial<RoutineRunSummary>; disabled: boolean; editDisabled: boolean;
+  onEdit: (routine: RoutineSummary) => void; onConfirm: (value: ConfirmAction) => void; onScheduleSave?: (routine: RoutineSummary, schedule: RoutineSchedule) => Promise<boolean> }) {
+  const [local, setLocal] = useState<{ schedule: RoutineSchedule; edited: boolean }>({ schedule: routine.schedule, edited: false });
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const schedule = local.edited ? local.schedule : routine.schedule;
+  const changed = !sameRoutineSchedule(schedule, routine.schedule);
+  const pending = Boolean(run && isPendingRoutineRun(run.status));
+  const issues = changed ? routineScheduleIssues(schedule) : [];
+  const saveSchedule = async () => {
+    if (!onScheduleSave || issues.length) return;
+    setSavingSchedule(true);
+    try { if (await onScheduleSave(routine, schedule)) setLocal({ schedule, edited: false }); }
+    finally { setSavingSchedule(false); }
+  };
+  return <li data-saved-routine-id={routine.routineId} className="py-4">
       <div className="flex items-start justify-between gap-3"><h4 className="min-w-0 text-[13px] font-semibold wrap-anywhere">{routine.name}</h4><p className="shrink-0 text-xs text-muted-foreground">{routine.isActive ? "Active" : "Inactive"}</p></div>
       <p className="mt-2 text-xs leading-5 text-muted-foreground wrap-anywhere">{routine.goal}</p>
-      <p className="mt-3 text-xs leading-5">{formatRoutineSchedule(routine.schedule)} · {routine.schedule.time}</p>
+      <p className="mt-3 text-xs leading-5">{formatRoutineSchedule(schedule)} · {schedule.time}</p>
       <p className="mt-1 text-xs leading-5 text-muted-foreground">Next scheduled run: {formatNextRoutineRun(routine)}<br />{routine.schedule.timezone}</p>
+      {onScheduleSave ? <RoutineScheduleEditor schedule={schedule} showPreview={changed} disabled={disabled || savingSchedule || editDisabled} onChange={(value) => setLocal({ schedule: value, edited: true })} /> : <RoutineWeekdayBoxes schedule={schedule} />}
+      {changed && <div className="mt-3"><p className="text-xs leading-5 text-muted-foreground">Schedule changes are not saved yet.</p><div className="mt-2 flex flex-wrap gap-2"><Button type="button" className="min-h-11 text-xs" disabled={disabled || savingSchedule || Boolean(issues.length)} onClick={() => void saveSchedule()}>{savingSchedule ? "Saving…" : "Save schedule"}</Button><Button type="button" variant="ghost" className="min-h-11 text-xs" disabled={savingSchedule} onClick={() => setLocal({ schedule: routine.schedule, edited: false })}>Cancel changes</Button></div>{issues.filter((message) => message.startsWith("This schedule has no future run")).map((message) => <p key={message} role="alert" className="mt-2 text-xs leading-5 text-destructive">{message}</p>)}</div>}
       {run && <RoutineRunFeedback run={run} />}
       <details className="mt-3 text-xs leading-5">
         <summary className="min-h-11 cursor-pointer py-3 font-medium">View routine details</summary>
         <p className="mt-1 font-medium">Instructions</p><p className="mt-1 whitespace-pre-wrap wrap-anywhere">{routine.instructions}</p>
         <p className="mt-3 font-medium">Required tools</p><p className="mt-1 wrap-anywhere">{routine.tools.map((tool) => tool.name).join(", ") || "None"}</p>
         <p className="mt-3 text-muted-foreground">Starts {routine.schedule.startDate}</p>
+        {routine.schedule.endDate && <p className="mt-1 text-muted-foreground">Ends {routine.schedule.endDate}</p>}
       </details>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="button" variant="outline" className="min-h-11 text-xs" disabled={disabled || pending} aria-label={`Run ${routine.name} now`} onClick={() => onConfirm({ routine, kind: "run" })}><Play size={13} aria-hidden="true" />Run now</Button>
@@ -53,12 +78,11 @@ export function RoutineList({ routines, disabled, editDisabled = false, runs = [
         <Button type="button" variant="outline" className="min-h-11 text-xs" disabled={disabled} aria-label={`${routine.isActive ? "Deactivate" : "Activate"} ${routine.name}`} onClick={() => onConfirm({ routine, kind: "activate" })}><Power size={13} aria-hidden="true" />{routine.isActive ? "Deactivate" : "Activate"}</Button>
         <Button type="button" variant="ghost" className="min-h-11 text-xs text-destructive" disabled={disabled} aria-label={`Delete ${routine.name}`} onClick={() => onConfirm({ routine, kind: "delete" })}><Trash2 size={13} aria-hidden="true" />Delete</Button>
       </div>
-    </li>; })}
-  </ul>;
+    </li>;
 }
 
 export function ScheduleTab({ agentId, editDisabled = false, editDisabledReason = "" }: { agentId?: string; editDisabled?: boolean; editDisabledReason?: string }) {
-  const { routines, loading, busy, error, refresh, activate, remove } = useAgentRoutines(agentId);
+  const { routines, loading, busy, error, refresh, activate, remove, updateSchedule } = useAgentRoutines(agentId);
   const execution = useRoutineRuns(agentId);
   const [confirmation, setConfirmation] = useState<ConfirmAction | null>(null);
   const blocked = loading || Boolean(busy) || Boolean(execution.busy);
@@ -72,13 +96,13 @@ export function ScheduleTab({ agentId, editDisabled = false, editDisabledReason 
   };
   return <div>
     <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Recurring work</h3><Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh routines" disabled={blocked || !agentId} onClick={() => { void refresh(); void execution.refresh(); }}><RefreshCw size={15} aria-hidden="true" /></Button></div>
-    <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Create a routine in chat, then manage its instructions and schedule here.</p>
+    <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Create a routine in chat. Pick its days, time, repeat interval, and time zone here.</p>
     <p className="mt-3 text-xs leading-5 text-muted-foreground">Active routines run in the background at their saved schedule. Run now executes a saved routine once, including when it is inactive.</p>
     {loading && <p role="status" className="flex items-center gap-2 py-5 text-xs text-muted-foreground"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />Loading routines…</p>}
     {error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{error}</p>}
     {execution.error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{execution.error}</p>}
     {routines.length > 0 && editDisabled && editDisabledReason && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{editDisabledReason}</p>}
-    <RoutineList routines={routines} disabled={blocked} editDisabled={editDisabled} runs={execution.runs} accepted={execution.accepted} onConfirm={setConfirmation} onEdit={(routine) => window.dispatchEvent(new CustomEvent("aevlo:edit-routine", { detail: { agentId, routineId: routine.routineId } }))} />
+    <RoutineList routines={routines} disabled={blocked} editDisabled={editDisabled} runs={execution.runs} accepted={execution.accepted} onConfirm={setConfirmation} onScheduleSave={async (routine, schedule) => { const okay = await updateSchedule(routine, schedule); if (okay) void execution.refresh(); return okay; }} onEdit={(routine) => window.dispatchEvent(new CustomEvent("aevlo:edit-routine", { detail: { agentId, routineId: routine.routineId } }))} />
     {!loading && !error && !routines.length && <div className="py-8 text-center"><CalendarClock size={30} className="mx-auto text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><h4 className="mt-4 text-sm font-medium">No routines yet</h4><p className="mx-auto mt-2 max-w-60 text-xs leading-5 text-muted-foreground">Ask your agent to prepare a recurring task, review the draft, then choose Create routine.</p></div>}
     <AlertDialog open={Boolean(confirmation)} onOpenChange={(open) => { if (!open && !busy && !execution.busy) setConfirmation(null); }}>
       <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{verb} {confirmation?.routine.name}{runningNow ? " now" : ""}?</AlertDialogTitle><AlertDialogDescription>{runningNow ? "This executes the saved instructions once in the background and may take actions in connected services. Your regular schedule stays as saved." : deleting ? "This removes the saved routine and cancels pending work. This cannot be undone." : confirmation?.routine.isActive ? "This stops future scheduled actions. Actions already sent to a connected service cannot be undone here." : "This enables background execution at the saved schedule. Required tools must be enabled and connected."}</AlertDialogDescription></AlertDialogHeader>

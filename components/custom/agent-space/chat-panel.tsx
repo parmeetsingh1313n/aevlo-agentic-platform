@@ -11,11 +11,14 @@ import {
 import { Button } from "@/components/ui/button";
 import type { AgentDraft, PreviewMessage } from "@/lib/agent-preview";
 import type { AgentContinuation } from "@/lib/agent-continuation-client";
+import { executionLabels, type ExecutionMode } from "@/lib/agent-execution-choice";
+import type { SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { INITIAL_TOOL_CATALOG } from "@/lib/tool-catalog";
 import { AgentAvatar } from "./agent-avatar";
 import { AgentResponseView } from "./agent-response-view";
 import { AgentMarkdown } from "./agent-markdown";
 import { ChatComposer } from "./chat-composer";
+import { getExecutionChoiceHistoryState, getExecutionSelectionMode } from "./execution-choice-history";
 import styles from "./agent-space.module.css";
 const starters = [
   {
@@ -41,7 +44,11 @@ export function ChatPanel({
   messages,
   example,
   pending,
+  stopping = false,
+  correctionAllowed = false,
+  onStop,
   error,
+  errorReason,
   retryable = true,
   dirty,
   capacityReached,
@@ -52,6 +59,9 @@ export function ChatPanel({
   onCancelWaiting,
   onDraft,
   onSend,
+  onChooseExecution,
+  onSubmitBrowserLogin,
+  onContinueBrowserLogin,
   onExample,
   onRetry,
   onNewConversation,
@@ -66,7 +76,11 @@ export function ChatPanel({
   messages: PreviewMessage[];
   example: boolean;
   pending: boolean;
+  stopping?: boolean;
+  correctionAllowed?: boolean;
+  onStop?: () => void;
   error: string;
+  errorReason?: "execution-choice-unavailable";
   retryable?: boolean;
   dirty: boolean;
   capacityReached: boolean;
@@ -77,6 +91,9 @@ export function ChatPanel({
   onCancelWaiting?: () => void;
   onDraft: (text: string) => void;
   onSend: (text: string) => boolean;
+  onChooseExecution?: (choiceId: string, mode: ExecutionMode) => boolean;
+  onSubmitBrowserLogin?: SubmitBrowserLogin;
+  onContinueBrowserLogin?: (id: string) => boolean;
   onExample: () => void;
   onRetry: () => boolean;
   onNewConversation: () => void;
@@ -88,6 +105,10 @@ export function ChatPanel({
   const scrollRegion = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
   const empty = messages.length === 0;
+  // A later real user turn answers or supersedes the question. Automatic run
+  // results may arrive in between and must not remove the outstanding question.
+  const latestUserIndex = messages.findLastIndex((message) => message.role === "user" && !message.example);
+  const questionMessage = example ? undefined : messages.slice(latestUserIndex + 1).findLast((message) => message.role === "assistant" && !message.example && !message.source && message.interaction);
   useEffect(() => {
     const region = scrollRegion.current;
     const content = region?.firstElementChild;
@@ -106,7 +127,7 @@ export function ChatPanel({
     const latest = messages.at(-1);
     if (latest?.role === "assistant" && !followLatest.current) return;
     const card = latest?.role === "assistant" && !latest.example
-      ? region.querySelector<HTMLElement>("ol > li:last-child [data-agent-question-id], ol > li:last-child [data-agent-routine-id], ol > li:last-child [data-agent-tool-slug]")
+      ? region.querySelector<HTMLElement>("ol > li:last-child [data-agent-question-id], ol > li:last-child [data-agent-routine-id], ol > li:last-child [data-agent-tool-slug], ol > li:last-child [data-agent-execution-choice-id], ol > li:last-child [data-agent-browser-login-id]")
       : null;
     // Reveal the beginning of tall structured replies instead of their final line.
     const top = card
@@ -192,7 +213,11 @@ export function ChatPanel({
                 example ? "Illustrative messages" : "Your conversation messages"
               }
             >
-              {messages.map((message, messageIndex) => (
+              {messages.map((message, messageIndex) => {
+                const executionState = getExecutionChoiceHistoryState(messages, messageIndex);
+                const selectedMode = getExecutionSelectionMode(messages, messageIndex);
+                const toolContinuation = message.automatic && !message.routineEditFeedback && message.text === "Required tools are connected. Continue my previous request using the details already provided.";
+                return (
                 <li
                   key={message.id}
                   className={
@@ -201,8 +226,8 @@ export function ChatPanel({
                       : "flex items-start gap-3"
                   }
                 >
-                  {message.automatic ? <p className="whitespace-pre-wrap text-center text-xs leading-5 text-muted-foreground" data-agent-auto-continuation={message.routineEditFeedback ? undefined : true} data-agent-routine-feedback={message.routineEditFeedback ? true : undefined}>
-                    {message.routineEditFeedback ? message.text : "Tools connected. Continuing your request."}
+                  {message.automatic ? <p className="whitespace-pre-wrap text-center text-xs leading-5 text-muted-foreground" data-agent-execution-selection={selectedMode ?? undefined} data-agent-auto-continuation={toolContinuation ? true : undefined} data-agent-routine-feedback={message.routineEditFeedback ? true : undefined}>
+                    {selectedMode ? `${executionLabels[selectedMode]} selected.` : toolContinuation ? "Tools connected. Continuing your request." : message.text}
                   </p> : <>
                   {message.role === "assistant" && (
                     <AgentAvatar
@@ -241,11 +266,18 @@ export function ChatPanel({
                         <AgentResponseView
                           agentId={agentId}
                           animate={!message.createdAt && messageIndex === messages.length - 1}
-                          response={{ response: message.text, interaction: message.interaction, routine: message.routine, suggestedTools: message.suggestedTools }}
+                          response={{ response: message.text, interaction: message.interaction, routine: message.routine, suggestedTools: message.suggestedTools, executionChoice: message.executionChoice, browserLogin: message.browserLogin }}
                           answered={messages.slice(messageIndex + 1).some((next) => next.role === "user" && !next.example)}
+                          executionSelectedMode={executionState.selectedMode}
+                          executionSuperseded={executionState.superseded}
+                          browserLoginSuperseded={messages.slice(messageIndex + 1).some((next) => !next.source && !next.example)}
+                          questionInComposer={Boolean(questionMessage && message.id === questionMessage.id)}
                           routineSuperseded={messages.slice(messageIndex + 1).some((next) => next.role === "assistant" && !next.example && Boolean(next.routine))}
-                          disabled={!active || pending || Boolean(error) || capacityReached || historyLoading || Boolean(historyError)}
+                          disabled={!active || pending || stopping || Boolean(error) || capacityReached || historyLoading || Boolean(historyError)}
                           onSubmit={onSend}
+                          onChooseExecution={onChooseExecution}
+                          onSubmitBrowserLogin={onSubmitBrowserLogin}
+                          onContinueBrowserLogin={onContinueBrowserLogin}
                         />
                       ) : message.role === "assistant" ? <AgentMarkdown text={message.text} /> : message.text}
                     </div>
@@ -255,14 +287,15 @@ export function ChatPanel({
                   </div>
                   </>}
                 </li>
-              ))}
+                );
+              })}
             </ol>
             {example && (
               <p className="mt-7 text-center text-[11px] leading-5 text-muted-foreground">
                 Illustrative messages. Sending starts a fresh conversation with your agent.
               </p>
             )}
-            {pending && (
+            {(pending || stopping) && (
               <div className="mt-7 flex items-start gap-3 text-sm text-muted-foreground">
                 <AgentAvatar
                   src={agent.agentImage}
@@ -271,25 +304,27 @@ export function ChatPanel({
                 />
                 <p role="status" className="flex items-center gap-2 pt-1 leading-6">
                   <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  Thinking…
+                  {stopping ? "Stopping…" : "Thinking…"}
                 </p>
               </div>
             )}
             {error && (
               <div className="mt-6 rounded-xl border border-border px-4 py-3">
                 <p role="alert" className="text-sm leading-6">{error}</p>
-                <div className="mt-2 flex items-center gap-3">
+                <div className="mt-2 flex flex-wrap items-center gap-3">
                   {retryable ? (
                     <>
-                      <Button type="button" variant="outline" size="sm" disabled={!active || pending} onClick={onRetry} className="gap-2 text-xs">
+                      <Button type="button" variant="outline" size="sm" disabled={!active || pending || stopping} onClick={onRetry} className="gap-2 text-xs">
                         <RotateCcw size={13} aria-hidden="true" /> Retry message
                       </Button>
-                      <span className="text-[11px] leading-5 text-muted-foreground">Or start a new conversation.</span>
+                      <span className="text-xs leading-5 text-muted-foreground">You can also send a new message or correction.</span>
                     </>
                   ) : (
                     <div className="flex flex-col items-start gap-2">
-                      <p className="text-xs leading-5 text-muted-foreground">Check the connected app for completed actions, then start a new conversation.</p>
-                      <Button type="button" variant="outline" size="sm" onClick={onNewConversation} className="text-xs">New conversation</Button>
+                      <p className="text-xs leading-5 text-muted-foreground">{errorReason === "execution-choice-unavailable"
+                        ? "Resend your full task here, then choose an available method."
+                        : "Check the connected app for actions that may have completed before repeating. Send a new message or correction to continue."}</p>
+                      <Button type="button" variant="outline" size="sm" disabled={!active || pending || stopping} onClick={onNewConversation} className="text-xs">New conversation</Button>
                     </div>
                   )}
                 </div>
@@ -328,6 +363,9 @@ export function ChatPanel({
       <ChatComposer
         active={active}
         pending={pending}
+        stopping={stopping}
+        correctionAllowed={correctionAllowed}
+        onStop={onStop}
         failed={Boolean(error)}
         dirty={dirty}
         capacityReached={capacityReached}
@@ -336,6 +374,7 @@ export function ChatPanel({
         draft={draft}
         onDraft={onDraft}
         onSend={onSend}
+        interaction={questionMessage?.interaction}
       />
     </div>
   );

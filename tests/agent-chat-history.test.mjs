@@ -53,10 +53,11 @@ test("three-day retention removes complete old turns and retains an active turn 
   assert.equal(retainChatMessages(crossing, now).length, 2, "A retained reply must keep its matching user message.");
 });
 
-test("history request identity is paired, validates UUIDs, and is accepted on continuation and cancellation", () => {
+test("request identities validate UUIDs and are required whenever a history revision is supplied", () => {
   const base = { agentId, messages: [{ role: "user", content: "Hello" }] }, historyRevision = randomUUID(), requestId = randomUUID();
   assert.ok(validateAgentChatInput({ ...base, historyRevision, requestId }));
-  for (const changes of [{ historyRevision }, { requestId }, { historyRevision: "bad", requestId }, { historyRevision, requestId: "bad" }]) assert.equal(validateAgentChatInput({ ...base, ...changes }), null);
+  assert.ok(validateAgentChatInput({ ...base, requestId }), "Unsaved sessions still need a cancellable request identity.");
+  for (const changes of [{ historyRevision }, { requestId: "bad" }, { historyRevision: "bad", requestId }, { historyRevision, requestId: "bad" }]) assert.equal(validateAgentChatInput({ ...base, ...changes }), null);
   for (const key of ["continuationId", "cancelContinuationId"]) assert.ok(validateAgentChatInput({ agentId, [key]: randomUUID(), historyRevision, requestId }));
 });
 
@@ -115,12 +116,21 @@ test("server reserves first, persists display metadata and replays a completed r
 });
 
 test("persistent model failures allow retry only before a connected action has actually run", async () => {
-  for (const runAction of [false, true]) {
+  for (const api of ["chat_completions", "responses"]) for (const runAction of [false, true]) {
     let actions = 0, providerCalls = 0, finalized;
     const action = tool({ name: "external_fixture_action", description: "Run a fixture action.", parameters: z.object({}),
       execute: async () => { actions++; return "Fixture action completed."; } });
-    const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key", fetch: async () => {
+    const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
+      getModelConfig: () => ({ model: "fixture-model", baseURL: "https://provider.example.test/v1", api }), fetch: async (input) => {
+      assert.equal(new URL(input instanceof Request ? input.url : input).pathname,
+        api === "responses" ? "/v1/responses" : "/v1/chat/completions");
       providerCalls++;
+      if (api === "responses" && runAction && providerCalls === 1) return Response.json({
+        id: "resp-fixture", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null,
+        model: "fixture-model", output: [{ id: "fc-fixture", type: "function_call", call_id: "call-fixture",
+          name: action.name, arguments: "{}", status: "completed" }],
+        usage: { input_tokens: 20, output_tokens: 7, total_tokens: 27 },
+      });
       if (runAction && providerCalls === 1) return Response.json({ id: "chatcmpl-fixture", object: "chat.completion", created: 1,
         model: "hy4", choices: [{ index: 0, message: { role: "assistant", content: null,
           tool_calls: [{ id: "call-fixture", type: "function", function: { name: action.name, arguments: "{}" } }] }, finish_reason: "tool_calls" }],

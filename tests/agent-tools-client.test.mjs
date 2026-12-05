@@ -71,6 +71,8 @@ test("simultaneous readiness refreshes make one uncached authenticated request",
   const first = controller.refresh();
   const second = controller.refresh();
   const third = controller.refresh();
+  assert.equal(first, second, "Subscribers share the same pending verification.");
+  assert.equal(first, third);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, `/api/agent/tools?agentId=${agentId}`);
   assert.equal(calls[0].options.cache, "no-store");
@@ -78,6 +80,40 @@ test("simultaneous readiness refreshes make one uncached authenticated request",
   await Promise.all([first, second, third]);
   assert.equal(controller.getSnapshot().loading, false);
   assert.equal(controller.getSnapshot().state.tools[0].connected, true);
+});
+
+test("background revalidation preserves the verified connection without restarting initial loading", async () => {
+  const f = fixture();
+  await f.seed(state([tool(), tool("slack")]));
+  const verified = f.controller.getSnapshot().state;
+  const pending = f.controller.refresh();
+  const refreshing = f.controller.getSnapshot();
+  assert.equal(refreshing.loading, false);
+  assert.equal(refreshing.refreshing, true);
+  assert.equal(refreshing.state, verified);
+  assert.equal(refreshing.state.tools[0].connected, true);
+  f.calls[1].resolve(json(state([tool("gmail", { connected: false, connectionStatus: "EXPIRED" }), tool("slack")])));
+  await pending;
+  assert.equal(f.controller.getSnapshot().refreshing, false);
+  assert.equal(f.controller.getSnapshot().state.tools[0].connected, false, "A verified provider expiry replaces the cached access.");
+  assert.equal(f.controller.getSnapshot().state.tools[1].connected, true);
+});
+
+test("a lost background read retains last verified rows but blocks continuation with a recoverable error", async () => {
+  const f = fixture();
+  await f.seed();
+  const verified = f.controller.getSnapshot().state;
+  const pending = f.controller.refresh();
+  f.calls[1].reject(new TypeError("Temporary transport failure."));
+  await pending;
+  const snapshot = f.controller.getSnapshot();
+  assert.equal(snapshot.state, verified);
+  assert.equal(snapshot.loading, false);
+  assert.equal(snapshot.refreshing, false);
+  assert.match(snapshot.error, /last verified status.*Refresh/);
+  await f.seed(state([tool("gmail", { connected: false, connectionStatus: "UNKNOWN" })]));
+  assert.equal(f.controller.getSnapshot().error, "");
+  assert.equal(f.controller.getSnapshot().state.tools[0].connectionStatus, "UNKNOWN", "A completed unknown provider result is never replaced by old readiness.");
 });
 
 test("two surfaces receive the same snapshots and unsubscribe independently", async () => {
@@ -378,7 +414,7 @@ test("popup blocking retains a working authorization link and transient polling 
   f.calls[2].reject(new TypeError("Temporary status failure."));
   await polling;
   assert.equal(f.controller.getSnapshot().authorization, authorization);
-  assert.equal(f.controller.getSnapshot().state.tools[0].connectionStatus, "UNKNOWN");
+  assert.equal(f.controller.getSnapshot().state.tools[0].connectionStatus, "NOT_CONNECTED");
   assert.equal(f.controller.getSnapshot().state.tools[0].connected, false);
   await f.seed();
   assert.equal(f.controller.getSnapshot().authorization, null);
@@ -415,6 +451,8 @@ test("disposing during readiness loading ignores late completion and removes obs
   await pending;
   assert.equal(f.controller.getSnapshot(), beforeDispose);
   assert.equal(updates.length, updateCount);
+  await f.controller.refresh();
+  assert.equal(f.calls.length, 1, "A disposed controller cannot issue another status request.");
 });
 
 test("disposing during a mutation ignores its response and never starts a confirmation read", async () => {

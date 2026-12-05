@@ -79,7 +79,9 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
     };
     const status = result.executionStatus;
     if (!status || !["succeeded", "blocked", "failed", "uncertain"].includes(status)) return { status: externalStarted ? "uncertain" : "failed", error: "The agent did not confirm a terminal routine outcome.", code: "ROUTINE_RESULT_UNCONFIRMED" };
-    return { status, ...(status === "succeeded" ? { response: result.response.slice(0, 8000) } : { error: result.response.slice(0, 1000) }), ...(result.executionCode ? { code: result.executionCode } : {}) };
+    // Partial output and confirmed steps remain useful when a later step fails.
+    return { status, response: result.response.slice(0, 8000), ...(status !== "succeeded" ? { error: result.response.slice(0, 1000) } : {}),
+      ...(result.executionCode ? { code: result.executionCode } : {}) };
   } catch (error) {
     if (externalStarted) return { status: "uncertain", error: "An external action may have completed before its result was confirmed. Check the connected service before running this occurrence again.", code: "ROUTINE_ACTION_UNCERTAIN" };
     if (error instanceof AgentChatError || error instanceof ComposioError) return {

@@ -39,3 +39,11 @@ test("an unverified connection inventory stays factual and leaves refresh and ma
   assert.match(html, />Manage integrations<\/button>/);
   assert.doesNotMatch(html, /No connected tools yet|data-tools-tab-slug="github"/);
 });
+
+test("background refresh keeps connected tools visible without checking text or reconnect controls", (t) => {
+  t.mock.method(hooks, "useAgentTools", () => snapshot([tool("GitHub", { slug: "github" })], { refreshing: true }));
+  const html = render();
+  assert.match(html, /data-tools-tab-slug="github"/);
+  assert.match(html, />Connected<\/p>/);
+  assert.doesNotMatch(html, /Checking|Loading your tools|>Connect GitHub<\/button>/);
+});

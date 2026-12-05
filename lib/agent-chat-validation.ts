@@ -2,9 +2,10 @@ import { isAgentId } from "./agent-validation";
 import { MAX_ASSISTANT_MESSAGE_LENGTH, MAX_CHAT_HISTORY_LENGTH, MAX_PREVIEW_MESSAGE_LENGTH, MAX_PREVIEW_MESSAGES } from "./agent-preview";
 import { validTimezone } from "./agent-routine";
 import { parseRoutineEditFeedback, type RoutineEditFeedback } from "./agent-routine-feedback";
+import { executionModeSchema, type ExecutionMode } from "./agent-execution-choice";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
-export type AgentChatInput = { agentId: string; messages: ChatMessage[]; timezone: string; editRoutineId?: string; routineEditFeedback?: RoutineEditFeedback; continuationId?: string; cancelContinuationId?: string; historyRevision?: string; requestId?: string };
+export type AgentChatInput = { agentId: string; messages: ChatMessage[]; timezone: string; editRoutineId?: string; routineEditFeedback?: RoutineEditFeedback; continuationId?: string; cancelContinuationId?: string; cancelRequestId?: string; historyRevision?: string; requestId?: string; executionChoiceId?: string; executionMode?: ExecutionMode };
 export const MAX_CHAT_REQUEST_BYTES = 400_000;
 
 export class AgentChatError extends Error {
@@ -19,9 +20,21 @@ export function validateAgentChatInput(body: unknown): AgentChatInput | null {
   const input = body as Record<string, unknown>;
   const agentId = typeof input.agentId === "string" ? input.agentId.trim().toLowerCase() : "";
   if (!isAgentId(agentId)) return null;
-  if ((input.historyRevision === undefined) !== (input.requestId === undefined) ||
-    input.historyRevision !== undefined && (!isAgentId(input.historyRevision) || !isAgentId(input.requestId))) return null;
-  const historyIdentity = input.historyRevision === undefined ? {} : { historyRevision: input.historyRevision as string, requestId: input.requestId as string };
+  if (input.cancelRequestId !== undefined) {
+    if (!isAgentId(input.cancelRequestId) || input.historyRevision !== undefined && !isAgentId(input.historyRevision) ||
+      Object.keys(input).some(field => !["agentId", "cancelRequestId", "historyRevision"].includes(field))) return null;
+    return { agentId, messages: [], timezone: "UTC", cancelRequestId: input.cancelRequestId as string,
+      ...(input.historyRevision ? { historyRevision: input.historyRevision as string } : {}) };
+  }
+  if (input.historyRevision !== undefined && (!isAgentId(input.historyRevision) || !isAgentId(input.requestId)) ||
+    input.requestId !== undefined && !isAgentId(input.requestId)) return null;
+  const historyIdentity = { ...(input.historyRevision ? { historyRevision: input.historyRevision as string } : {}),
+    ...(input.requestId ? { requestId: input.requestId as string } : {}) };
+  if (input.executionChoiceId !== undefined || input.executionMode !== undefined) {
+    const mode = executionModeSchema.safeParse(input.executionMode);
+    if (!isAgentId(input.executionChoiceId) || !mode.success || Object.keys(input).some((field) => !["agentId", "executionChoiceId", "executionMode", "historyRevision", "requestId"].includes(field))) return null;
+    return { agentId, messages: [], timezone: "UTC", executionChoiceId: input.executionChoiceId as string, executionMode: mode.data, ...historyIdentity };
+  }
   if (input.continuationId !== undefined || input.cancelContinuationId !== undefined) {
     const key = input.continuationId !== undefined ? "continuationId" : "cancelContinuationId";
     if (Object.keys(input).some((field) => !["agentId", key, "historyRevision", "requestId"].includes(field))) return null;
@@ -36,14 +49,15 @@ export function validateAgentChatInput(body: unknown): AgentChatInput | null {
   const routineEditFeedback = input.routineEditFeedback === undefined ? undefined : parseRoutineEditFeedback(input.routineEditFeedback);
   if (input.routineEditFeedback !== undefined && (!editRoutineId || !routineEditFeedback)) return null;
   const history = input.messages;
-  // Completed alternating turns, followed by exactly one unanswered user message.
-  if (!history.length || history.length >= MAX_PREVIEW_MESSAGES || history.length % 2 !== 1) return null;
+  // Failed unanswered messages remain context when the user sends a correction.
+  if (!history.length || history.length >= MAX_PREVIEW_MESSAGES || history.at(-1)?.role !== "user") return null;
   const messages: ChatMessage[] = [];
   let length = 0;
   for (const [index, value] of history.entries()) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const message = value as Record<string, unknown>;
-    const role = index % 2 === 0 ? "user" : "assistant";
+    const role = message.role;
+    if (role !== "user" && role !== "assistant" || index === 0 && role !== "user" || role === "assistant" && history[index - 1]?.role !== "user") return null;
     const limit = role === "user" ? MAX_PREVIEW_MESSAGE_LENGTH : MAX_ASSISTANT_MESSAGE_LENGTH;
     if (message.role !== role || typeof message.content !== "string" || !message.content.trim() || message.content.length > limit) return null;
     length += message.content.length;

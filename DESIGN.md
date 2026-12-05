@@ -69,6 +69,10 @@ Reuse the existing button/input vocabulary. Content radii are modest; the compos
 
 Use existing Base UI-backed primitives for tabs, switches, buttons, inputs and drawers. Tabs have icons plus words and support arrow-key focus/activation. The composer supports multiline text, IME, disabled state and clear local-preview boundaries. Examples and unavailable capabilities must be labeled. Avatar failures show an icon fallback; reduced-motion mode removes the DiceBear animation tag.
 
+Pending guided questions share the composer's 16px enclosure, with a separator above message entry. Show one question step at a time, retain answers between steps and dismiss/reopen, and preserve visible focus on the active input. Keep the composer reachable while conversation results append. Phone form fields use 16px text.
+
+Saved Schedule entries use seven named weekday controls in an equal-column grid, at least 44px high, with semantic success color for selected days. Advanced presets, interval, local date/time/timezone and an optional end date sit under Schedule options. Draft changes require an explicit version-checked Save schedule. Tools uses recognizable local integration marks and full row separators; background refresh preserves the last verified rows and surfaces failed verification without implying a new connection state.
+
 ## Do's and Don'ts
 
 - Preserve saved identity and server authorization when adding client interactions.

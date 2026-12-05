@@ -85,7 +85,11 @@ test("feedback replies retain typed context on retry and reject foreign, stale a
   f.calls[2].reject(new TypeError("Reply lost")); await setImmediate();
   assert.equal(f.session.getSnapshot().retryable, true);
   assert.equal(f.session.retry(), true);
-  assert.deepEqual(JSON.parse(f.calls[3].options.body), JSON.parse(f.calls[2].options.body));
+  const { requestId: originalRequestId, ...originalContext } = JSON.parse(f.calls[2].options.body);
+  const { requestId: retryRequestId, ...retryContext } = JSON.parse(f.calls[3].options.body);
+  assert.deepEqual(retryContext, originalContext, "A retry must preserve the typed routine feedback and history.");
+  assert.match(retryRequestId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+  assert.notEqual(retryRequestId, originalRequestId, "Each cancellable attempt needs its own request ID.");
   await f.reply(3, { response: "Choose future timing." });
   assert.equal(f.session.exitRoutineEdit(), true);
   assert.equal(f.session.reportRoutineFeedback(feedback()), false);

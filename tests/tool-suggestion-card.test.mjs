@@ -39,3 +39,16 @@ test("a ready tool without account authorization does not offer an account disco
   assert.match(html, /Ready · No account needed/);
   assert.doesNotMatch(html, /Connect your account|Connect Public data|Disconnect Public data/);
 });
+
+test("revalidating a connected suggestion preserves its status and does not show checking feedback", (t) => {
+  const tool = { slug: "notion", name: "Notion", description: "Pages", reason: "Connect Notion to continue." };
+  t.mock.method(hooks, "useAgentTools", () => ({
+    state: { tools: [{ ...tool, category: "Knowledge", isActive: true, enabled: true, connected: true, connectionStatus: "ACTIVE" }], configured: true, connectionError: "" },
+    loading: false, refreshing: true, busy: null, error: "", authorization: null, refresh() {}, change() {},
+  }));
+  const html = renderToStaticMarkup(React.createElement(ToolSuggestionCard, { agentId: "owned-agent", tool }));
+  assert.match(html, /Notion is connected and ready/);
+  assert.match(html, /Enabled · Connected/);
+  assert.match(html, /src="\/integrations\/notion.svg"/);
+  assert.doesNotMatch(html, /Checking|Loading connection|Connect Notion to continue|>Connect Notion<\/button>/);
+});

@@ -155,6 +155,65 @@ test("the installed migration and execution persistence work in an isolated name
     await runs.finishRoutineRun(once.runId, { status: "blocked", error: "Fixture lacks needed data" }, now, transaction);
     const settled = await crud.getRoutineForUser(email, agentId, onceId, transaction);
     assert.equal(settled.isActive, false); assert.equal(settled.nextRunAt, null);
+
+    const finiteSchedule = { ...definition.schedule, frequency: "daily", endDate: "2030-01-07" };
+    const makeFinalOccurrence = async () => {
+      const finalRoutineId = randomUUID();
+      await transaction.insert(schema.routines).values({ ...definition, schedule: finiteSchedule, routineId: finalRoutineId,
+        agentId, userEmail: email, isActive: true, nextRunAt: now });
+      const [occurrence] = await runs.enqueueDueRoutineRuns(now, 50, transaction);
+      assert.equal(occurrence.routineId, finalRoutineId);
+      const pending = await crud.getRoutineForUser(email, agentId, finalRoutineId, transaction);
+      assert.equal(pending.isActive, true, "A final queued occurrence remains dispatchable and pausable.");
+      assert.equal(pending.nextRunAt, null);
+      return { ...occurrence, saved: pending };
+    };
+    for (const status of ["succeeded", "blocked", "failed", "uncertain"]) {
+      const final = await makeFinalOccurrence();
+      if (status === "succeeded") {
+        // A content edit can add the default interval without rescheduling.
+        // SQL reconciliation and terminal settlement must agree with the API.
+        await crud.updateRoutineForUser({ agentId, routineId: final.routineId, expectedVersion: final.saved.version,
+          routine: { ...definition, instructions: "Edited final fixture instruction.", schedule: { ...finiteSchedule, repeatEvery: 1 } } }, email, undefined, transaction);
+        assert.equal((await runs.enqueueDueRoutineRuns(now, 50, transaction)).length, 0);
+        const [receipt] = await transaction.select().from(schema.routineRuns).where(eq(schema.routineRuns.runId, final.runId));
+        assert.equal(receipt.status, "queued", "Saving every 1 does not cancel an equivalent queued schedule.");
+      }
+      assert.ok(await runs.claimRoutineRun(final.runId, now, transaction));
+      assert.equal(await runs.authorizeRoutineRunDispatch(final.runId, now, "model", transaction), true);
+      await runs.finishRoutineRun(final.runId, { status, response: "Final fixture receipt" }, now, transaction);
+      const retired = await crud.getRoutineForUser(email, agentId, final.routineId, transaction);
+      assert.equal(retired.isActive, false, `The final ${status} receipt retires its automatic schedule.`);
+      assert.equal(retired.nextRunAt, null);
+      assert.equal(await runs.claimRoutineRun(final.runId, now, transaction), null);
+    }
+
+    const recoveredFinal = await makeFinalOccurrence();
+    await runs.recoverRoutineRunFailure(recoveredFinal.runId, "Fixture worker stopped", now, transaction);
+    assert.equal((await crud.getRoutineForUser(email, agentId, recoveredFinal.routineId, transaction)).isActive, false);
+    const lateFinal = await makeFinalOccurrence();
+    const lateNow = new Date(now.getTime() + runs.MAX_ROUTINE_LATENESS_MS + 1);
+    assert.equal(await runs.claimRoutineRun(lateFinal.runId, lateNow, transaction), null);
+    assert.equal((await crud.getRoutineForUser(email, agentId, lateFinal.routineId, transaction)).isActive, false);
+
+    const missedFinalId = randomUUID();
+    await transaction.insert(schema.routines).values({ ...definition, schedule: finiteSchedule, routineId: missedFinalId,
+      agentId, userEmail: email, isActive: true, nextRunAt: now });
+    assert.equal((await runs.enqueueDueRoutineRuns(lateNow, 50, transaction)).length, 0);
+    assert.equal((await crud.getRoutineForUser(email, agentId, missedFinalId, transaction)).isActive, false, "A missed final occurrence retires without waiting for a worker.");
+
+    const rescheduledFinal = await makeFinalOccurrence();
+    assert.ok(await runs.claimRoutineRun(rescheduledFinal.runId, now, transaction));
+    const extendedSchedule = { ...finiteSchedule, endDate: "2030-01-08" };
+    const extendedNextRun = new Date("2030-01-08T09:00:00Z");
+    await crud.updateRoutineForUser({ agentId, routineId: rescheduledFinal.routineId, expectedVersion: rescheduledFinal.saved.version,
+      routine: { ...definition, schedule: extendedSchedule } }, email, extendedNextRun, transaction);
+    assert.equal(await runs.authorizeRoutineRunDispatch(rescheduledFinal.runId, now, "external", transaction), false);
+    await runs.finishRoutineRun(rescheduledFinal.runId, { status: "blocked", error: "Fixture was rescheduled" }, now, transaction);
+    const extended = await crud.getRoutineForUser(email, agentId, rescheduledFinal.routineId, transaction);
+    assert.equal(extended.isActive, true, "An older final receipt cannot retire a rescheduled definition.");
+    assert.equal(extended.nextRunAt.getTime(), extendedNextRun.getTime());
+
     await crud.deleteRoutineForUser({ agentId, routineId: onceId, expectedVersion: settled.version }, email, transaction);
     assert.equal((await transaction.select().from(schema.routineRuns).where(eq(schema.routineRuns.runId, once.runId))).length, 1);
     const recent = await runs.listRoutineRunHistoryForUser(email, agentId, { limit: 50 }, transaction, now);

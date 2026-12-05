@@ -1,12 +1,18 @@
 "use client";
-import { useRef } from "react";
-import { ArrowUp, CornerDownLeft, LockKeyhole } from "lucide-react";
+import { useRef, useState } from "react";
+import { ArrowUp, CornerDownLeft, LockKeyhole, MessageSquare, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MAX_PREVIEW_MESSAGE_LENGTH } from "@/lib/agent-preview";
+import type { AgentInteraction } from "@/lib/agent-interaction";
+import { AgentQuestionCard } from "./agent-question-card";
 import styles from "./agent-space.module.css";
+import dockStyles from "./chat-composer.module.css";
 export function ChatComposer({
   active,
   pending,
+  stopping = false,
+  correctionAllowed = false,
+  onStop,
   failed,
   dirty,
   capacityReached,
@@ -15,9 +21,13 @@ export function ChatComposer({
   draft,
   onDraft,
   onSend,
+  interaction,
 }: {
   active: boolean;
   pending: boolean;
+  stopping?: boolean;
+  correctionAllowed?: boolean;
+  onStop?: () => void;
   failed: boolean;
   dirty: boolean;
   capacityReached: boolean;
@@ -26,23 +36,41 @@ export function ChatComposer({
   draft: string;
   onDraft: (value: string) => void;
   onSend: (text: string) => boolean;
+  interaction?: AgentInteraction;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const [dismissedQuestionId, setDismissedQuestionId] = useState<string | null>(null);
+  const questionsDismissed = interaction?.id === dismissedQuestionId;
+  const questionsDisabled = !active || pending || stopping || failed || capacityReached || historyLoading || historyUnavailable;
+  const sendDisabled = !active || stopping || (pending && !correctionAllowed) || capacityReached || historyLoading || historyUnavailable || !draft.trim();
+  const sendLabel = pending && correctionAllowed ? "Stop and send" : "Send message";
   function submit() {
-    if (!active || pending || failed || capacityReached || historyLoading || historyUnavailable || !draft.trim()) return;
+    if (sendDisabled) return;
     if (!onSend(draft)) return;
     onDraft("");
     if (textarea.current) textarea.current.style.height = "auto";
   }
   return (
     <div className="shrink-0 px-4 pt-3 pb-4 sm:px-7">
+      <div className={interaction ? dockStyles.withQuestions : undefined} data-agent-question-dock={interaction ? interaction.id : undefined}>
+      {interaction && <>
+        {questionsDismissed && <button type="button" className={dockStyles.reopen} onClick={() => setDismissedQuestionId(null)} aria-expanded={false}>
+          <MessageSquare size={15} aria-hidden="true" /> Answer the agent’s questions
+        </button>}
+        <div hidden={questionsDismissed}>
+          <AgentQuestionCard interaction={interaction} docked disabled={questionsDisabled || questionsDismissed} onSubmit={onSend} onDismiss={() => {
+            setDismissedQuestionId(interaction.id);
+            textarea.current?.focus({ preventScroll: true });
+          }} />
+        </div>
+      </>}
       <form
         aria-label="Agent conversation"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
-        className={styles.composer}
+        className={`${styles.composer}${interaction ? ` ${dockStyles.joinedComposer}` : ""}`}
       >
         <label htmlFor="agent-message" className="sr-only">
           Message your agent
@@ -77,29 +105,42 @@ export function ChatComposer({
           }}
           className="max-h-36 min-h-12 w-full resize-none bg-transparent px-4 pt-3 text-base leading-7 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
         />
-        <div className="flex items-center justify-between gap-3 px-3 pt-1 pb-3">
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-1 pb-3">
+          <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <LockKeyhole size={13} aria-hidden="true" />
-            {historyLoading ? "Loading saved history" : historyUnavailable ? "History needs a reload" : pending ? "Awaiting reply" : "Saved for 3 days"}
+            {stopping ? "Stopping…" : historyLoading ? "Loading saved history" : historyUnavailable ? "History needs a reload" : pending ? "Awaiting reply" : "Saved for 3 days"}
           </span>
-          <div className="flex items-center gap-3">
+          <div className="ml-auto flex items-center gap-3">
             {draft.length > 3200 && (
               <span className="text-xs text-muted-foreground tabular-nums">
                 {draft.length} / 4000
               </span>
             )}
+            {(pending || stopping) && correctionAllowed && onStop && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!active || stopping}
+                onClick={onStop}
+                className="min-h-11 gap-2 rounded-xl text-xs motion-reduce:transition-none"
+              >
+                <Square size={14} aria-hidden="true" /> Stop
+              </Button>
+            )}
             <Button
               type="submit"
               size="icon-lg"
-              disabled={!active || pending || failed || capacityReached || historyLoading || historyUnavailable || !draft.trim()}
-              aria-label="Send message"
-              className="rounded-xl motion-reduce:transition-none"
+              disabled={sendDisabled}
+              aria-label={sendLabel}
+              title={sendLabel}
+              className="size-11 rounded-xl motion-reduce:transition-none"
             >
-              <ArrowUp className="size-5" />
+              <ArrowUp className="size-5" aria-hidden="true" />
             </Button>
           </div>
         </div>
       </form>
+      </div>
       <div
         id="composer-help"
         className="mt-2.5 flex items-center justify-between gap-3 text-[11px] leading-4 text-muted-foreground"

@@ -25,7 +25,7 @@ test("the public homepage gives visitors a branded entry with working auth desti
 
 test("the workspace schema preserves profiles and relates saved agents to their owners", async () => {
   const schema = await loadModule("db/schema.ts");
-  assert.deepEqual(Object.keys(schema).sort(), ["agentChatHistory", "agentConfig", "agentContinuations", "routineRuns", "routines", "tools", "users"]);
+  assert.deepEqual(Object.keys(schema).sort(), ["agentBrowsers", "agentChatHistory", "agentConfig", "agentContinuations", "agentDesktops", "routineRuns", "routines", "tools", "users"]);
   assert.equal(getTableName(schema.users), "users");
   const columns = getTableColumns(schema.users);
   assert.deepEqual(Object.keys(columns), ["id", "name", "email", "createdAt", "credits"]);

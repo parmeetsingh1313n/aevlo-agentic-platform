@@ -16,7 +16,7 @@ export function parseAgentContinuation(value: unknown, suggestions?: ToolSuggest
 }
 
 export function continuationToolsReady(task: AgentContinuation, snapshot: ToolsSnapshot): boolean {
-  if (snapshot.loading || snapshot.busy || snapshot.error || !snapshot.state.configured) return false;
+  if (snapshot.loading || snapshot.refreshing || snapshot.busy || snapshot.error || !snapshot.state.configured) return false;
   return task.requiredTools.every((slug) => {
     const matches = snapshot.state.tools.filter((tool) => tool.slug === slug);
     const tool = matches.length === 1 ? matches[0] : undefined;

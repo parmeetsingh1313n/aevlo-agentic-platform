@@ -1,0 +1,61 @@
+import { BROWSER_IDLE_SECONDS, type BrowserActionResult, type BrowserProvider, type BrowserSession } from "./browser-types";
+
+const statuses = new Set(["not_configured", "stopped", "starting", "running", "expired", "error"]);
+
+export function browserUserMessage(message: string): string {
+  return message;
+}
+
+export function parseBrowserSession(value: unknown): BrowserSession | null {
+  if (!value || typeof value !== "object") return null;
+  const session = value as BrowserSession;
+  if (!["playwright", "browserbase"].includes(session.provider) || !statuses.has(session.status) ||
+    typeof session.message !== "string" || !Array.isArray(session.capabilities) ||
+    session.capabilities.some((item) => typeof item !== "string") ||
+    ![session.sessionId, session.viewerUrl, session.startedAt, session.lastActivityAt].every((item) => item === null || typeof item === "string") ||
+    session.idleTimeoutSeconds !== BROWSER_IDLE_SECONDS) return null;
+  if (session.viewerUrl !== null) {
+    try {
+      const url = new URL(session.viewerUrl);
+      if (session.provider !== "browserbase" || url.protocol !== "https:" || url.username || url.password ||
+        !(url.hostname === "browserbase.com" || url.hostname.endsWith(".browserbase.com"))) return null;
+    } catch { return null; }
+  }
+  return session;
+}
+
+async function readBrowserResponse(response: Response): Promise<Record<string, unknown>> {
+  let body: Record<string, unknown>;
+  try { body = await response.json(); } catch {
+    throw new Error("The browser service returned an unreadable response. Refresh its status to try again.");
+  }
+  if (!response.ok) throw new Error(typeof body.error === "string" ? browserUserMessage(body.error) : "The browser request could not complete. Refresh its status to try again.");
+  return body;
+}
+
+export async function requestBrowser(agentId: string, provider: BrowserProvider, method: "GET" | "POST" | "PATCH", action?: "reconnect" | "close" | "reset" | "heartbeat", signal?: AbortSignal): Promise<BrowserSession> {
+  const response = await fetch("/api/agent/browser" + (method === "GET" ? `?agentId=${encodeURIComponent(agentId)}&provider=${provider}` : ""), {
+    method, cache: "no-store", credentials: "same-origin", signal,
+    ...(method === "GET" ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId, provider,
+      ...(method === "PATCH" ? { action } : {}), ...(action === "reset" ? { confirmReset: true } : {}),
+    }) }),
+  });
+  const body = await readBrowserResponse(response);
+  const session = parseBrowserSession(body.browser);
+  if (!session || session.provider !== provider) throw new Error("The browser status could not be verified. Refresh its status to try again.");
+  return session;
+}
+
+export async function navigateBrowser(agentId: string, provider: BrowserProvider, url: string, signal?: AbortSignal): Promise<BrowserActionResult> {
+  const response = await fetch("/api/agent/browser/action", {
+    method: "POST", cache: "no-store", credentials: "same-origin", signal,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId, provider, action: { type: "open_url", url } }),
+  });
+  const body = await readBrowserResponse(response);
+  const result = (body.result ?? body) as BrowserActionResult;
+  const session = parseBrowserSession(result.session);
+  if (result.type !== "open_url" || !session || session.provider !== provider || typeof result.message !== "string") {
+    throw new Error("The navigation result could not be verified. Check the browser, then refresh its status.");
+  }
+  return { ...result, session };
+}

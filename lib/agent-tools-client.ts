@@ -44,13 +44,15 @@ export type ToolAction = "enable" | "connect" | "disconnect";
 export type ToolsSnapshot = {
   state: AgentToolsState;
   loading: boolean;
+  /** Revalidation is internal: keep the last verified rows visible. */
+  refreshing: boolean;
   busy: { slug: string; action: ToolAction } | null;
   error: string;
   authorization: { slug: string; name: string; url: string } | null;
 };
 export const INITIAL_TOOLS_SNAPSHOT: ToolsSnapshot = {
   state: { tools: [], configured: false, connectionError: "" },
-  loading: true, busy: null, error: "", authorization: null,
+  loading: true, refreshing: false, busy: null, error: "", authorization: null,
 };
 
 export type AgentAuthorizationWindow = { navigate: (url: string) => void; close: () => void };
@@ -60,16 +62,20 @@ type ControllerOptions = { openAuthorizationWindow?: () => AgentAuthorizationWin
 export function createAgentToolsController(agentId: string, fetcher: typeof fetch = fetch, options: ControllerOptions = {}) {
   let snapshot = INITIAL_TOOLS_SNAPSHOT;
   let request: AbortController | null = null;
+  let pendingRefresh: Promise<void> | null = null;
+  let loaded = false;
+  let disposed = false;
   const listeners = new Set<(value: ToolsSnapshot) => void>();
   const emit = (next: ToolsSnapshot) => { snapshot = next; listeners.forEach((receive) => receive(snapshot)); };
   const apply = (state: AgentToolsState) => {
+    loaded = true;
     const pending = snapshot.authorization;
     const tool = state.tools.find((item) => item.slug === pending?.slug);
-    emit({ ...snapshot, state, loading: false, error: "", authorization: tool?.enabled && tool.isActive && !tool.connected ? pending : null });
+    emit({ ...snapshot, state, loading: false, refreshing: false, error: "", authorization: tool?.enabled && tool.isActive && !tool.connected ? pending : null });
   };
   const failed = (error: unknown, preserveAuthorization = false) => {
     emit({ ...snapshot, state: { ...snapshot.state, tools: snapshot.state.tools.map((tool) => ({ ...tool, connected: false, connectionStatus: "UNKNOWN" })) },
-      loading: false, authorization: preserveAuthorization ? snapshot.authorization : null, error: error instanceof Error ? error.message : "We couldn’t check your tools. Refresh before trying again." });
+      loading: false, refreshing: false, authorization: preserveAuthorization ? snapshot.authorization : null, error: error instanceof Error ? error.message : "We couldn’t check your tools. Refresh before trying again." });
   };
   const load = async (signal: AbortSignal) => {
     const response = await fetcher(`/api/agent/tools?agentId=${encodeURIComponent(agentId)}`, { cache: "no-store", signal });
@@ -77,24 +83,42 @@ export function createAgentToolsController(agentId: string, fetcher: typeof fetc
     if (!response.ok) throw new Error("We couldn’t check your tools. Refresh to try again.");
     return parseAgentToolsState(body);
   };
-  const refresh = async () => {
-    if (snapshot.busy || request) return;
+  const refresh = (): Promise<void> => {
+    if (disposed || snapshot.busy) return Promise.resolve();
+    if (request) return pendingRefresh ?? Promise.resolve();
     const controller = new AbortController(); request = controller;
-    emit({ ...snapshot, loading: true, error: "" });
-    try {
-      const state = await load(controller.signal);
-      if (!controller.signal.aborted) apply(state);
-    } catch (error) { if (!controller.signal.aborted) failed(error, true); }
-    finally { if (request === controller) request = null; }
+    emit({ ...snapshot, loading: !loaded, refreshing: loaded, error: "" });
+    const pending = (async () => {
+      try {
+        const state = await load(controller.signal);
+        if (!controller.signal.aborted) apply(state);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          // A failed read cannot prove that an account was disconnected. Keep
+          // the last verified result, but block continuation through error.
+          if (loaded) emit({ ...snapshot, loading: false, refreshing: false,
+            error: "Connection refresh failed. Showing the last verified status. Refresh to try again." });
+          else failed(error, true);
+        }
+      } finally {
+        if (request === controller) {
+          request = null;
+          pendingRefresh = null;
+        }
+      }
+    })();
+    pendingRefresh = pending;
+    return pending;
   };
   const change = async (slug: string, action: ToolAction, enabled = true): Promise<boolean> => {
     const tool = snapshot.state.tools.find((item) => item.slug === slug);
-    if (snapshot.busy || !tool || (action !== "disconnect" && !tool.isActive && !(action === "enable" && !enabled)) ||
+    if (disposed || snapshot.busy || !tool || (action !== "disconnect" && !tool.isActive && !(action === "enable" && !enabled)) ||
       (action === "connect" && (!tool.enabled || tool.connected || !snapshot.state.configured)) ||
       (action === "disconnect" && (!tool.connected || !snapshot.state.configured))) return false;
     request?.abort();
+    pendingRefresh = null;
     const controller = new AbortController(); request = controller;
-    emit({ ...snapshot, loading: false, busy: { slug, action }, error: "", authorization: null });
+    emit({ ...snapshot, loading: false, refreshing: false, busy: { slug, action }, error: "", authorization: null });
     let authorizationWindow: AgentAuthorizationWindow | null = null;
     // Reserve the tab while the click still has browser user activation. Only
     // a validated server authorization URL is allowed to navigate it afterward.
@@ -154,6 +178,6 @@ export function createAgentToolsController(agentId: string, fetcher: typeof fetc
   return {
     getSnapshot: () => snapshot, refresh, change,
     subscribe(receive: (value: ToolsSnapshot) => void) { listeners.add(receive); receive(snapshot); return () => { listeners.delete(receive); }; },
-    dispose() { request?.abort(); request = null; listeners.clear(); },
+    dispose() { disposed = true; request?.abort(); request = null; pendingRefresh = null; listeners.clear(); },
   };
 }
