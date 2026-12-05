@@ -1,5 +1,6 @@
-import { parseRoutineProposal, type RoutineProposal } from "./agent-routine";
-import type { RoutineSummary } from "./agent-routines-validation";
+import { parseRoutineProposal, type RoutineProposal, type RoutineSchedule } from "./agent-routine";
+import { routineScheduleUpdateProposal } from "./routine-schedule-editor";
+import { sameRoutineSchedule, type RoutineSummary } from "./agent-routines-validation";
 import { isAgentId, isAgentVersion } from "./agent-validation";
 import { routineFeedbackDraft, type RoutineFeedbackEvent } from "./agent-routine-feedback-client";
 
@@ -57,7 +58,7 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
       if (!controller.signal.aborted) emit({ ...snapshot, loading: false, error: error instanceof Error ? error.message : "We couldn’t read your routines. Refresh to try again." });
     } finally { if (request === controller) request = null; }
   };
-  const mutate = async (action: NonNullable<RoutinesSnapshot["busy"]>["action"], routineId: string, payload: object, proposalId?: string, editProposal?: RoutineProposal): Promise<boolean> => {
+  const mutate = async (action: NonNullable<RoutinesSnapshot["busy"]>["action"], routineId: string, payload: object, proposalId?: string, editProposal?: RoutineProposal, scheduleIntent?: RoutineSchedule): Promise<boolean> => {
     if (snapshot.busy) return false;
     request?.abort();
     const controller = new AbortController(); request = controller;
@@ -91,6 +92,7 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
       } else {
         const routine = parseRoutineSummary(body.routine);
         if (!routine || routine.agentId !== agentId || routine.routineId !== routineId) throw new Error("The saved routine could not be verified. Refresh your routines before trying again.");
+        if (scheduleIntent && !sameRoutineSchedule(routine.schedule, scheduleIntent)) throw new Error("The saved schedule did not match your changes. Refresh the routine to check its saved state.");
         emit({ ...snapshot, routines: upsert(routine), savedProposals: proposalId ? { ...snapshot.savedProposals, [proposalId]: routine.routineId } : snapshot.savedProposals });
       }
       return true;
@@ -112,6 +114,10 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
   };
   return {
     getSnapshot: () => snapshot, refresh, save,
+    updateSchedule: (routine: RoutineSummary, schedule: RoutineSchedule) => {
+      const proposal = routineScheduleUpdateProposal(routine, schedule);
+      return mutate("update", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, routine: proposal }, undefined, undefined, schedule);
+    },
     activate: (routine: RoutineSummary, isActive: boolean) => mutate("activate", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, isActive }),
     remove: (routine: RoutineSummary) => mutate("delete", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version }),
     subscribe(receive: (next: RoutinesSnapshot) => void) { listeners.add(receive); receive(snapshot); return () => { listeners.delete(receive); }; },

@@ -3,10 +3,13 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { db, agentChatHistory, agentConfig, type AgentChatHistoryRecord } from "@/db";
 import { AgentChatError, type AgentChatInput, type ChatMessage } from "@/lib/agent-chat-validation";
-import { CHAT_PENDING_TIMEOUT_MS, HISTORY_RETENTION_MS, parseChatHistorySnapshot, retainChatMessages, type ChatHistorySnapshot, type SavedChatMessage } from "@/lib/agent-chat-history";
+import { CHAT_PENDING_TIMEOUT_MS, HISTORY_RETENTION_MS, EXECUTION_CHOICE_TIMEOUT_MS, EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, getFailedExecutionSelection, parseChatHistorySnapshot, retainChatMessages, type ChatHistorySnapshot, type SavedChatMessage } from "@/lib/agent-chat-history";
 import { getPreviewMessageContent, MAX_ASSISTANT_MESSAGE_LENGTH } from "@/lib/agent-preview";
 import type { AgentReply } from "@/lib/agent-response";
 import { discardAgentContinuation, revokeAgentContinuations, saveAgentContinuation, type AgentContinuationContext } from "@/db/agent-continuations";
+import { executionSelectionText, parseExecutionTask, type ExecutionChoice, type ExecutionMode, type ExecutionTask } from "@/lib/agent-execution-choice";
+import { validTimezone } from "@/lib/agent-routine";
+import { isBrowserResumeAcknowledgement } from "@/lib/agent-browser-resume";
 
 type HistoryDatabase = Pick<typeof db, "select" | "insert" | "update" | "transaction">;
 type HistoryTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -14,10 +17,15 @@ const ownerScope = (email: string, agentId: string) => and(eq(agentChatHistory.a
 const unconfirmed = "This request stopped before its result was confirmed. Check connected services before repeating its work, or start a new conversation.";
 
 export class ChatHistoryConflict extends AgentChatError {
-  constructor(readonly history: ChatHistorySnapshot) { super("This conversation changed in another tab. Reload the saved conversation before continuing.", 409, false); }
+  constructor(readonly history: ChatHistorySnapshot) { super("The saved conversation changed. Review the latest messages before continuing.", 409, false); }
+}
+export class ExecutionChoiceUnavailable extends AgentChatError {
+  readonly code = "EXECUTION_CHOICE_UNAVAILABLE";
+  constructor(readonly history: ChatHistorySnapshot) { super(EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, 409, false); }
 }
 export function chatHistorySnapshot(row: AgentChatHistoryRecord): ChatHistorySnapshot {
   return { revision: row.revision, messages: row.messages, pending: Boolean(row.pendingRequestId), error: row.error, retryable: row.retryable,
+    ...(row.pendingRequestId ? { pendingRequestId: row.pendingRequestId } : {}),
     ...(row.editRoutineId ? { editRoutineId: row.editRoutineId } : {}), ...(row.waitingForTools ? { waitingForTools: row.waitingForTools } : {}) };
 }
 async function lockHistory(email: string, agentId: string, transaction: HistoryTransaction): Promise<AgentChatHistoryRecord> {
@@ -47,6 +55,57 @@ const nextId = (messages: SavedChatMessage[]) => (messages.at(-1)?.id ?? 0) + 1;
 const modelMessages = (messages: SavedChatMessage[]): ChatMessage[] => messages.filter((m) => !m.source).map((m) => ({ role: m.role, content: getPreviewMessageContent(m) }));
 const sameMessages = (left: ChatMessage[], right: ChatMessage[]) => left.length === right.length && left.every((m, i) => m.role === right[i].role && m.content === right[i].content);
 
+function liveExecutionChoice(row: AgentChatHistoryRecord, choiceId: string, now: Date) {
+  if (row.pendingRequestId || row.editRoutineId) return null;
+  const turns = row.messages.filter(item => !item.source && !item.example);
+  const failed = getFailedExecutionSelection(chatHistorySnapshot(row));
+  const message = failed?.choiceId === choiceId ? turns.at(-2) : turns.at(-1);
+  const age = message ? now.getTime() - Date.parse(message.createdAt) : NaN;
+  return message?.role === "assistant" && message.executionChoice?.id === choiceId && age >= 0 && age < EXECUTION_CHOICE_TIMEOUT_MS
+    ? { message, ...(failed ? { retryMode: failed.mode } : {}) } : null;
+}
+/** The task and choices come from saved owner-scoped history, never client text. */
+export async function getAgentExecutionChoice(email: string, agentId: string, choiceId: string, now = new Date(), database: HistoryDatabase = db): Promise<{ choice: ExecutionChoice; messages: ChatMessage[]; userInstructions: string[]; timezone: string; retryMode?: ExecutionMode } | null> {
+  return database.transaction(async (transaction) => {
+    const row = await retainLocked(await lockHistory(email, agentId, transaction), now, transaction);
+    const live = liveExecutionChoice(row, choiceId, now);
+    const message = live?.message;
+    if (!message?.executionChoice) return null;
+    const index = row.messages.findIndex((item) => item.id === message.id);
+    const prior = row.messages.slice(0, index).filter(item => !item.source);
+    const userInstructions = prior.filter((item, position) => {
+      if (item.role !== "user" || item.automatic || item.routineEditFeedback) return false;
+      // Older method-selection rows predate automatic stamping. They only
+      // choose a method and must not become task instructions or context.
+      const previousChoice = prior[position - 1]?.executionChoice;
+      return !previousChoice?.options.some(option => getPreviewMessageContent(item) === executionSelectionText(option.id));
+    }).map(getPreviewMessageContent);
+    return { choice: message.executionChoice, messages: modelMessages(prior), userInstructions, ...(live?.retryMode ? { retryMode: live.retryMode } : {}),
+      timezone: message.executionChoice.timezone && validTimezone(message.executionChoice.timezone) ? message.executionChoice.timezone : "UTC" };
+  });
+}
+
+/** Only an unfinished, recent server-authored task can retain its chosen mode. */
+export async function getAgentActiveExecution(email: string, agentId: string, now = new Date(), database: HistoryDatabase = db): Promise<ExecutionTask | null> {
+  return database.transaction(async transaction => {
+    const row = await retainLocked(await lockHistory(email, agentId, transaction), now, transaction);
+    if (row.pendingRequestId || row.editRoutineId) return null;
+    const turns = row.messages.filter(message => !message.source && !message.example);
+    const latest = turns.at(-1);
+    // A failed assessment may leave one acknowledgement behind the browser
+    // pause. Never scan past more user turns: an intervening Stop or uncertain
+    // result may have revoked that older task before the latest error.
+    const recovering = Boolean(row.error && row.retryable && latest?.role === "user" && !latest.automatic &&
+      !latest.routineEditFeedback && isBrowserResumeAcknowledgement(latest.text));
+    const message = recovering ? turns.at(-2) : !row.error ? latest : undefined;
+    if (message?.role !== "assistant") return null;
+    const age = now.getTime() - Date.parse(message.createdAt);
+    if (!Number.isFinite(age) || age < 0 || age >= EXECUTION_CHOICE_TIMEOUT_MS) return null;
+    const task = parseExecutionTask(message.executionTask);
+    return recovering && task?.mode === "automatic" ? null : task;
+  });
+}
+
 export async function getAgentChatHistory(email: string, agentId: string, now = new Date(), database: HistoryDatabase = db): Promise<ChatHistorySnapshot> {
   return database.transaction(async (transaction) => chatHistorySnapshot(await retainLocked(await lockHistory(email, agentId, transaction), now, transaction)));
 }
@@ -57,14 +116,21 @@ export async function reserveAgentChatTurn(email: string, input: AgentChatInput,
   return database.transaction(async (transaction) => {
     const row = await retainLocked(await lockHistory(email, input.agentId, transaction), now, transaction);
     if (row.lastRequestId === input.requestId && row.lastReply && !row.pendingRequestId) return { requestId: input.requestId!, history: chatHistorySnapshot(row), replay: row.lastReply };
-    if (row.revision !== input.historyRevision || row.pendingRequestId) throw new ChatHistoryConflict(chatHistorySnapshot(row));
+    if (row.revision !== input.historyRevision || row.pendingRequestId || row.lastRequestId === input.requestId && !row.lastReply) throw new ChatHistoryConflict(chatHistorySnapshot(row));
     const prior = modelMessages(row.messages);
-    const incoming = input.continuationId ? [...prior, { role: "user" as const, content: "Required tools are connected. Continue my previous request using the details already provided." }] : input.messages;
+    const choice = input.executionChoiceId ? liveExecutionChoice(row, input.executionChoiceId, now) : null;
+    if (input.executionChoiceId && (!choice?.message.executionChoice || !input.executionMode || choice.retryMode && choice.retryMode !== input.executionMode || !choice.message.executionChoice.options.some((option) => option.id === input.executionMode && option.available))) throw new ExecutionChoiceUnavailable(chatHistorySnapshot(row));
+    const incoming = input.continuationId ? [...prior, { role: "user" as const, content: "Required tools are connected. Continue my previous request using the details already provided." }]
+      : input.executionChoiceId && input.executionMode ? choice?.retryMode ? prior : [...prior, { role: "user" as const, content: executionSelectionText(input.executionMode) }] : input.messages;
     const retry = prior.at(-1)?.role === "user" && sameMessages(prior, incoming) && row.retryable;
+    // A saved method click must be retried by its identity, never as task text.
+    const turns = row.messages.filter(item => !item.source && !item.example);
+    if (retry && !input.executionChoiceId && turns.at(-1)?.automatic && turns.at(-2)?.executionChoice)
+      throw new ChatHistoryConflict(chatHistorySnapshot(row));
     if (!retry && (!sameMessages(prior, incoming.slice(0, -1)) || incoming.at(-1)?.role !== "user")) throw new ChatHistoryConflict(chatHistorySnapshot(row));
     if (input.continuationId && row.waitingForTools?.id !== input.continuationId) throw new ChatHistoryConflict(chatHistorySnapshot(row));
     const user: SavedChatMessage = { id: nextId(row.messages), role: "user", text: incoming.at(-1)!.content, example: false, createdAt: now.toISOString(),
-      ...(input.continuationId || input.routineEditFeedback ? { automatic: true } : {}), ...(input.routineEditFeedback ? { routineEditFeedback: input.routineEditFeedback } : {}) };
+      ...(input.continuationId || input.executionChoiceId || input.routineEditFeedback ? { automatic: true } : {}), ...(input.routineEditFeedback ? { routineEditFeedback: input.routineEditFeedback } : {}) };
     // The history lock orders revocation before any newer turn can save access
     // context. A separate handler-side revoke could delete that newer context.
     if (!input.continuationId) await revokeAgentContinuations(email, input.agentId, transaction);
@@ -86,7 +152,7 @@ export async function finishAgentChatTurn(email: string, agentId: string, reques
     const pending = continuationContext ? await saveAgentContinuation({ ...continuationContext, agentId }, email, now, transaction) : undefined;
     const savedReply: AgentReply = pending ? { ...reply, continuation: { id: pending.continuationId, requiredTools: pending.requiredTools } } : reply;
     const message: SavedChatMessage = { id: nextId(row.messages), role: "assistant", text: reply.response.trim(), example: false, createdAt: now.toISOString(),
-      ...(reply.interaction ? { interaction: reply.interaction } : {}), ...(reply.routine ? { routine: reply.routine } : {}), ...(reply.suggestedTools ? { suggestedTools: reply.suggestedTools } : {}) };
+      ...(reply.interaction ? { interaction: reply.interaction } : {}), ...(reply.routine ? { routine: reply.routine } : {}), ...(reply.suggestedTools ? { suggestedTools: reply.suggestedTools } : {}), ...(reply.executionChoice ? { executionChoice: reply.executionChoice } : {}), ...(reply.executionTask ? { executionTask: reply.executionTask } : {}), ...(reply.browserLogin ? { browserLogin: reply.browserLogin } : {}) };
     const snapshot: ChatHistorySnapshot = { revision: randomUUID(), messages: retainChatMessages([...row.messages, message], now), pending: false, error: "", retryable: true,
       ...(row.editRoutineId ? { editRoutineId: row.editRoutineId } : {}), ...(savedReply.continuation ? { waitingForTools: savedReply.continuation } : {}) };
     if (!parseChatHistorySnapshot(snapshot)) throw new AgentChatError("We could not save this reply. Check connected services before repeating the task.", 502, false);
@@ -102,6 +168,20 @@ export async function failAgentChatTurn(email: string, agentId: string, requestI
     if (row.pendingRequestId !== requestId) return chatHistorySnapshot(row);
     const [updated] = await transaction.update(agentChatHistory).set({ revision: randomUUID(), pendingRequestId: null, pendingStartedAt: null,
       error: error.slice(0, 1000), retryable, waitingForTools: null, updatedAt: now }).where(ownerScope(email, agentId)).returning();
+    return chatHistorySnapshot(updated);
+  });
+}
+
+/** Stop only the named owned run; late saves cannot replace its cancellation. */
+export async function cancelAgentChatTurn(email: string, agentId: string, requestId: string, now = new Date(), database: HistoryDatabase = db): Promise<ChatHistorySnapshot> {
+  return database.transaction(async transaction => {
+    const row = await lockHistory(email, agentId, transaction);
+    if (row.pendingRequestId !== requestId) return chatHistorySnapshot(row);
+    await revokeAgentContinuations(email, agentId, transaction);
+    const [updated] = await transaction.update(agentChatHistory).set({ revision: randomUUID(), pendingRequestId: null, pendingStartedAt: null,
+      lastRequestId: requestId, lastReply: null, lastReplyAt: null, waitingForTools: null,
+      error: "Stopped. Any action already submitted may have completed. Check its result before repeating it.", retryable: false, updatedAt: now })
+      .where(ownerScope(email, agentId)).returning();
     return chatHistorySnapshot(updated);
   });
 }
@@ -123,8 +203,17 @@ export async function updateAgentChatContext(email: string, agentId: string, exp
     if (row.revision !== expectedRevision || row.pendingRequestId) throw new ChatHistoryConflict(chatHistorySnapshot(row));
     if (change.cancelContinuationId && row.waitingForTools?.id !== change.cancelContinuationId) return chatHistorySnapshot(row);
     if (change.cancelContinuationId) await discardAgentContinuation(email, agentId, change.cancelContinuationId, transaction);
+    const latest = [...row.messages].reverse().find(message => !message.source);
+    const messages = change.cancelContinuationId ? row.messages.map(message => {
+      if (message.id !== latest?.id || message.role !== "assistant" || !message.executionTask) return message;
+      const cancelled = { ...message };
+      delete cancelled.executionTask;
+      return cancelled;
+    }) : row.messages;
     const [updated] = await transaction.update(agentChatHistory).set({ revision: randomUUID(), updatedAt: now,
-      ...(change.exitRoutineEdit ? { editRoutineId: null } : {}), ...(change.cancelContinuationId ? { waitingForTools: null } : {}) }).where(ownerScope(email, agentId)).returning();
+      ...(change.exitRoutineEdit ? { editRoutineId: null } : {}), ...(change.cancelContinuationId ? {
+        messages, waitingForTools: null, lastReply: null, lastRequestId: null, lastReplyAt: null,
+      } : {}) }).where(ownerScope(email, agentId)).returning();
     return chatHistorySnapshot(updated);
   });
 }

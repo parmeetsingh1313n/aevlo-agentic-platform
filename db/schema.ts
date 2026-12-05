@@ -129,3 +129,42 @@ export type RoutineRecord = typeof routines.$inferSelect;
 export type NewRoutineRecord = typeof routines.$inferInsert;
 export type RoutineRunRecord = typeof routineRuns.$inferSelect;
 export type AgentChatHistoryRecord = typeof agentChatHistory.$inferSelect;
+
+// The opaque cloud identity belongs to the same owner as its agent. Provider
+// credentials and stream authentication keys are never persisted here.
+export const agentDesktops = pgTable("agentDesktops", {
+  agentId: varchar("agentId", { length: 36 }).primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  sessionId: varchar("sessionId", { length: 128 }),
+  status: varchar("status", { length: 24 }).$type<"stopped" | "starting" | "running" | "paused" | "expired" | "error">().default("stopped").notNull(),
+  creationKey: varchar("creationKey", { length: 36 }),
+  startedAt: timestamp("startedAt", { withTimezone: true }),
+  lastActivityAt: timestamp("lastActivityAt", { withTimezone: true }),
+  leaseId: varchar("leaseId", { length: 36 }),
+  leaseExpiresAt: timestamp("leaseExpiresAt", { withTimezone: true }),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("agent_desktops_owner_idx").on(table.userEmail, table.agentId),
+  foreignKey({ name: "agent_desktops_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+export type AgentDesktopRecord = typeof agentDesktops.$inferSelect;
+
+// Each provider retains a separate browser login profile for the same agent.
+export const agentBrowsers = pgTable("agentBrowsers", {
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  provider: varchar("provider", { length: 24 }).$type<"playwright" | "browserbase">().notNull(),
+  userEmail: text("userEmail").notNull(),
+  profileId: varchar("profileId", { length: 128 }),
+  sessionId: varchar("sessionId", { length: 128 }),
+  status: varchar("status", { length: 24 }).$type<"stopped" | "starting" | "running" | "expired" | "error">().default("stopped").notNull(),
+  creationKey: varchar("creationKey", { length: 36 }),
+  startedAt: timestamp("startedAt", { withTimezone: true }),
+  lastActivityAt: timestamp("lastActivityAt", { withTimezone: true }),
+  leaseId: varchar("leaseId", { length: 36 }),
+  leaseExpiresAt: timestamp("leaseExpiresAt", { withTimezone: true }),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("agent_browsers_agent_provider_unique").on(table.agentId, table.provider),
+  index("agent_browsers_owner_idx").on(table.userEmail, table.agentId),
+  foreignKey({ name: "agent_browsers_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);

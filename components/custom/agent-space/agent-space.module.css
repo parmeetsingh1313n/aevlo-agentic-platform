@@ -1,12 +1,14 @@
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  height: calc(100dvh - 3.5rem);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
   min-height: 0;
   overflow: hidden;
   background: var(--background);
 }
 .conversation {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
@@ -15,6 +17,9 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
   outline-offset: -3px;
+}
+.conversation p[role="alert"] + div button[data-slot="button"] {
+  min-height: 44px;
 }
 .messageList {
   margin: 0;

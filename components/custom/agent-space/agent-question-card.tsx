@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUp, Check } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   formatInteractionAnswers,
@@ -18,6 +18,8 @@ type Props = {
   interaction: AgentInteraction;
   disabled?: boolean;
   answered?: boolean;
+  docked?: boolean;
+  onDismiss?: () => void;
   onSubmit: (message: string) => boolean;
 };
 
@@ -25,7 +27,7 @@ export function AgentQuestionCard(props: Props) {
   return <QuestionCardForm key={props.interaction.id} {...props} />;
 }
 
-function QuestionCardForm({ interaction, disabled = false, answered = false, onSubmit }: Props) {
+function QuestionCardForm({ interaction, disabled = false, answered = false, docked = false, onDismiss, onSubmit }: Props) {
   const formId = useId();
   const submittedRef = useRef(false);
   const [submitted, setSubmitted] = useState(false);
@@ -36,13 +38,29 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
   })));
   const [error, setError] = useState("");
   const [openAnswers, setOpenAnswers] = useState<string[]>([]);
+  const [activeQuestion, setActiveQuestion] = useState(0);
   const focusQuestion = useRef<string | null>(null);
   const selectionKey = useRef("");
   const answerInputs = useRef(new Map<string, HTMLTextAreaElement | HTMLInputElement>());
+  const questionPanels = useRef(new Map<number, HTMLFieldSetElement>());
   const complete = answered || submitted;
   const message = formatInteractionAnswers(interaction, answers);
   const answeredCount = interaction.questions.filter((question) => isAgentQuestionAnswered(question, answers.find((answer) => answer.questionId === question.id))).length;
   const overBudget = answeredCount === interaction.questions.length && !message;
+  const currentQuestion = interaction.questions[activeQuestion];
+  const currentAnswered = isAgentQuestionAnswered(currentQuestion, answers.find((answer) => answer.questionId === currentQuestion.id));
+
+  function navigateQuestion(index: number) {
+    if (disabled || complete || index < 0 || index >= interaction.questions.length) return;
+    setError("");
+    setActiveQuestion(index);
+  }
+
+  useEffect(() => {
+    if (!docked || disabled || complete) return;
+    const panel = questionPanels.current.get(activeQuestion);
+    panel?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")?.focus({ preventScroll: true });
+  }, [activeQuestion, docked, disabled, complete]);
 
   useEffect(() => {
     if (focusQuestion.current && !disabled && !complete) answerInputs.current.get(focusQuestion.current)?.focus();
@@ -87,10 +105,23 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
   );
 
   return (
-    <form className={styles.form} data-agent-question-id={interaction.id} aria-label="Answer your agent’s questions" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+    <form className={`${styles.form}${docked ? ` ${styles.docked}` : ""}`} data-agent-question-id={interaction.id} aria-label="Answer your agent’s questions" onSubmit={(event) => {
+      event.preventDefault();
+      if (docked && activeQuestion < interaction.questions.length - 1) {
+        if (currentAnswered) navigateQuestion(activeQuestion + 1);
+        else setError("Choose an option or enter the details to continue.");
+      } else submit();
+    }}>
       <div className={styles.heading}>
-        <h3>A few details to continue</h3>
+        <h3>{docked ? "Your input" : "A few details to continue"}</h3>
+        {docked && onDismiss && <button type="button" className={styles.dismiss} onClick={onDismiss} aria-label="Dismiss questions and write a message"><X size={15} aria-hidden="true" /></button>}
       </div>
+      {docked && interaction.questions.length > 1 && <nav className={styles.questionNav} aria-label="Agent questions">
+        {interaction.questions.map((question, index) => <button key={question.id} type="button" disabled={disabled} aria-current={activeQuestion === index ? "step" : undefined}
+          className={styles.questionTab} onClick={() => navigateQuestion(index)}>
+          {isAgentQuestionAnswered(question, answers.find((answer) => answer.questionId === question.id)) && <Check size={12} aria-hidden="true" />} Question {index + 1}
+        </button>)}
+      </nav>}
       <div className={styles.questions}>
         {interaction.questions.map((question, questionIndex) => {
           const answer = answers.find((item) => item.questionId === question.id);
@@ -123,7 +154,8 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
             onChange: (event: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => updateAnswer(question.id, (current) => ({ ...current, customText: event.target.value })),
           };
           return (
-            <fieldset key={question.id} className={styles.question} disabled={disabled}>
+            <fieldset key={question.id} ref={(panel) => { if (panel) questionPanels.current.set(questionIndex, panel); else questionPanels.current.delete(questionIndex); }}
+              className={styles.question} hidden={docked && questionIndex !== activeQuestion} disabled={disabled || docked && questionIndex !== activeQuestion}>
               <legend id={`${questionId}-legend`}>{question.prompt}</legend>
               {!textOnly && <p id={helpId} className={styles.hint}>{question.mode === "multiple" ? "Choose any that apply." : "Choose one."}</p>}
               {!textOnly && <div className={styles.options}>
@@ -195,9 +227,12 @@ function QuestionCardForm({ interaction, disabled = false, answered = false, onS
       {overBudget && <p className={styles.error} role="alert">These answers are too long for one message. Shorten an answer to continue.</p>}
       <div className={styles.footer}>
         <p className={styles.hint} role="status">{disabled ? "Continue when the conversation is ready." : `${answeredCount} of ${interaction.questions.length} answered`}</p>
-        <Button type="submit" disabled={disabled || !message} size="lg" className={styles.submit}>
-          Continue <ArrowUp size={14} aria-hidden="true" />
-        </Button>
+        <div className={styles.stepActions}>
+          {docked && activeQuestion > 0 && <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => navigateQuestion(activeQuestion - 1)}><ArrowLeft size={14} aria-hidden="true" /> Back</Button>}
+          {docked && activeQuestion < interaction.questions.length - 1
+            ? <Button type="button" disabled={disabled || !currentAnswered} size="sm" className={styles.submit} onClick={() => navigateQuestion(activeQuestion + 1)}>Next <ArrowRight size={14} aria-hidden="true" /></Button>
+            : <Button type="submit" disabled={disabled || !message} size={docked ? "sm" : "lg"} className={styles.submit}>Continue <ArrowUp size={14} aria-hidden="true" /></Button>}
+        </div>
       </div>
     </form>
   );

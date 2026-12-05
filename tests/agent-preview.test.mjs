@@ -60,12 +60,24 @@ test("the message cap reserves an assistant slot and the character cap reserves 
 
 const { createAgentChatSession } = loadModule("hooks/use-agent-chat.ts");
 const agentId = "2f1c9d3e-8b47-4a51-9f0c-1d2e3f4a5b6c";
-function deferredFetch() {
+function deferredFetch({ autoStop = true } = {}) {
   const requests = [];
-  const fetcher = (url, init) => new Promise((resolve, reject) => requests.push({ url, init, resolve, reject }));
+  const fetcher = (url, init) => new Promise((resolve, reject) => {
+    requests.push({ url, init, resolve, reject });
+    if (autoStop && JSON.parse(init.body).cancelRequestId) resolve(Response.json({ cancelled: true, stopped: true }));
+  });
   return { fetcher, requests };
 }
 function reply(request, body, status = 200) { request.resolve(Response.json(body, { status })); }
+function taskBody(request) {
+  const { requestId, ...body } = JSON.parse(request.init.body);
+  assert.match(requestId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  return body;
+}
+function assertFreshRetry(first, retry) {
+  assert.deepEqual(taskBody(retry), taskBody(first));
+  assert.notEqual(JSON.parse(retry.init.body).requestId, JSON.parse(first.init.body).requestId);
+}
 
 test("editing carries only a selected saved identity and clearing removes it from later chat", async () => {
   const { fetcher, requests } = deferredFetch();
@@ -79,10 +91,15 @@ test("editing carries only a selected saved identity and clearing removes it fro
   session.send("Change the time to 9 am.");
   assert.equal(JSON.parse(requests[1].init.body).editRoutineId, routineId);
   session.clear();
+  assert.equal(requests[1].init.signal.aborted, true);
+  assert.equal(session.getSnapshot().stopping, true);
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages.length, 0);
+  assert.ok(JSON.parse(requests[2].init.body).cancelRequestId);
   session.send("A separate task.");
-  assert.equal(JSON.parse(requests[2].init.body).editRoutineId, undefined);
+  assert.equal(JSON.parse(requests[3].init.body).editRoutineId, undefined);
   reply(requests[1], { response: "A stale edit draft." });
-  reply(requests[2], { response: "The separate answer." });
+  reply(requests[3], { response: "The separate answer." });
   await setImmediate();
   assert.equal(session.getSnapshot().messages.at(-1).text, "The separate answer.");
   assert.equal(session.getSnapshot().editRoutineId, undefined);
@@ -178,7 +195,7 @@ test("lost and malformed routine edit replies preserve the edit target and retry
     assert.doesNotMatch(failed.error, /connected service|start a new conversation/i);
     assert.equal(session.retry(), true);
     assert.equal(session.retry(), false);
-    assert.equal(requests[1].init.body, requests[0].init.body);
+    assertFreshRetry(requests[0], requests[1]);
     reply(requests[1], { response: "Choose the changes.", interaction });
     await setImmediate();
     assert.equal(session.getSnapshot().messages.length, 2);
@@ -187,7 +204,7 @@ test("lost and malformed routine edit replies preserve the edit target and retry
   }
 });
 
-test("an interrupted routine edit retains its inline answer for a deliberate retry", async () => {
+test("a stopped routine edit retains its inline answer and edit target for a fresh correction", async () => {
   const { fetcher, requests } = deferredFetch();
   const session = createAgentChatSession(agentId, fetcher);
   const routineId = "72f67639-88b3-4dc9-96bf-25c57243e163";
@@ -195,17 +212,23 @@ test("an interrupted routine edit retains its inline answer for a deliberate ret
   reply(requests[0], { response: "What would you like to change?", interaction });
   await setImmediate();
   session.send("Change only the name to Garvit.");
-  session.cancel();
+  const stopped = session.stop();
   assert.equal(requests[1].init.signal.aborted, true);
-  assert.equal(session.getSnapshot().retryable, true);
-  assert.match(session.getSnapshot().error, /editing paused/);
+  assert.equal(await stopped, true);
+  assert.equal(session.getSnapshot().retryable, false);
+  assert.match(session.getSnapshot().error, /Stopped/);
   assert.equal(session.getSnapshot().messages.at(-1).text, "Change only the name to Garvit.");
-  assert.equal(session.retry(), true);
-  assert.equal(requests[2].init.body, requests[1].init.body);
+  assert.equal(session.retry(), false);
+  assert.equal(session.send("Keep that name change and show me the draft."), true);
+  assert.equal(taskBody(requests[3]).editRoutineId, routineId);
+  assert.deepEqual(taskBody(requests[3]).messages.slice(-2), [
+    { role: "user", content: "Change only the name to Garvit." },
+    { role: "user", content: "Keep that name change and show me the draft." },
+  ]);
   reply(requests[1], { response: "Discarded late reply." });
-  reply(requests[2], { response: "Review the update.", routine: { ...routine, name: "Garvit", edit: { routineId, expectedVersion: "321" } } });
+  reply(requests[3], { response: "Review the update.", routine: { ...routine, name: "Garvit", edit: { routineId, expectedVersion: "321" } } });
   await setImmediate();
-  assert.equal(session.getSnapshot().messages.length, 4);
+  assert.equal(session.getSnapshot().messages.length, 5);
   assert.equal(session.getSnapshot().messages.at(-1).routine.name, "Garvit");
   session.cancel();
 });
@@ -236,7 +259,10 @@ test("failed replies retain the user turn and retry never appends another user m
   const failed = agentPreviewReducer(sent, { type: "fail", error: "Please retry." });
   assert.equal(failed.pending, false);
   assert.equal(failed.messages.length, 1);
-  assert.equal(agentPreviewReducer(failed, { type: "send", text: "Next" }), failed);
+  const corrected = agentPreviewReducer(failed, { type: "send", text: "Next" });
+  assert.equal(corrected.pending, true);
+  assert.equal(corrected.error, "");
+  assert.deepEqual(Array.from(corrected.messages, ({ text }) => text), ["Hello", "Next"]);
   const retry = agentPreviewReducer(failed, { type: "retry" });
   assert.equal(retry.pending, true);
   assert.equal(retry.error, "");
@@ -253,7 +279,7 @@ test("failed replies retain the user turn and retry never appends another user m
   }
 });
 
-test("a failure after tool execution prevents replay and a fresh conversation restores sending", async () => {
+test("a failure after tool execution prevents Retry and allows a fresh message after verified Stop", async () => {
   const { ChatPanel } = loadModule("components/custom/agent-space/chat-panel.tsx");
   const { fetcher, requests } = deferredFetch();
   const session = createAgentChatSession(agentId, fetcher);
@@ -265,7 +291,6 @@ test("a failure after tool execution prevents replay and a fresh conversation re
   assert.equal(failed.retryable, false);
   assert.equal(failed.messages.length, 1);
   assert.equal(session.retry(), false);
-  assert.equal(session.send("Try again"), false);
   assert.equal(requests.length, 1, "Retry must not replay an already-executed tool action.");
   const html = renderToStaticMarkup(React.createElement(ChatPanel, {
     agent: { name: "Briefer", description: "", agentImage: "https://api.dicebear.com/10.x/gaze/svg?seed=test" },
@@ -273,26 +298,34 @@ test("a failure after tool execution prevents replay and a fresh conversation re
     onDraft() {}, onSend: session.send, onExample: session.example, onRetry: session.retry, onNewConversation: session.clear,
   }));
   assert.doesNotMatch(html, /Retry message/);
-  assert.match(html, /Check the connected app for completed actions/);
+  assert.match(html, /Check the connected app for actions that may have completed before repeating/);
+  assert.match(html, /Send a new message or correction to continue/);
   assert.match(html, />New conversation</);
-  session.clear();
-  assert.equal(session.getSnapshot().retryable, true);
-  assert.equal(session.getSnapshot().error, "");
   assert.equal(session.send("Check the existing task"), true);
-  reply(requests[1], { response: "Here is the existing task." });
+  assert.equal(session.getSnapshot().stopping, true);
   await setImmediate();
-  assert.equal(session.getSnapshot().messages.length, 2);
+  assert.deepEqual(JSON.parse(requests[1].init.body), { agentId, cancelRequestId: JSON.parse(requests[0].init.body).requestId });
+  assert.deepEqual(taskBody(requests[2]).messages, [
+    { role: "user", content: "Create the task" },
+    { role: "user", content: "Check the existing task" },
+  ]);
+  reply(requests[2], { response: "Here is the existing task." });
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages.length, 3);
+  assert.equal(session.getSnapshot().error, "");
 });
 
-test("a synchronous lock sends no examples, rejects duplicate sends, and preserves completed history", async () => {
+test("a pending request rejects invalid sends, keeps examples out, and preserves completed history", async () => {
   const { fetcher, requests } = deferredFetch();
   const session = createAgentChatSession(agentId, fetcher);
   assert.equal(session.send("First"), true);
-  assert.equal(session.send("Duplicate"), false);
+  assert.equal(session.send(" "), false);
+  session.example();
   assert.equal(requests.length, 1);
   const firstBody = JSON.parse(requests[0].init.body);
   assert.deepEqual(firstBody.messages, [{ role: "user", content: "First" }]);
   assert.equal(firstBody.agentId, agentId);
+  taskBody(requests[0]);
   assert.ok(validTimezone(firstBody.timezone));
   assert.equal(firstBody.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.equal(requests[0].url, "/api/agent/chat");
@@ -308,7 +341,7 @@ test("a synchronous lock sends no examples, rejects duplicate sends, and preserv
   assert.equal(session.getSnapshot().messages.length, 4);
 });
 
-test("explicit errors retry the same turn once while malformed success requires a fresh conversation", async () => {
+test("explicit errors retry the same task with a fresh identity and malformed success allows a new message", async () => {
   const { fetcher, requests } = deferredFetch();
   const session = createAgentChatSession(agentId, fetcher);
   session.send("Please answer");
@@ -316,37 +349,45 @@ test("explicit errors retry the same turn once while malformed success requires 
   await setImmediate();
   assert.equal(session.getSnapshot().pending, false);
   assert.match(session.getSnapshot().error, /unavailable/);
-  assert.equal(session.send("Another message"), false);
   assert.equal(session.retry(), true);
   assert.equal(session.retry(), false);
-  assert.equal(requests[1].init.body, requests[0].init.body);
+  assertFreshRetry(requests[0], requests[1]);
   reply(requests[1], { response: null });
   await setImmediate();
   assert.equal(session.getSnapshot().messages.length, 1);
   assert.ok(session.getSnapshot().error);
   assert.equal(session.getSnapshot().retryable, false);
   assert.equal(session.retry(), false);
-  session.clear();
   assert.equal(session.send("Check the current result"), true);
+  assert.deepEqual(taskBody(requests[2]).messages, [
+    { role: "user", content: "Please answer" },
+    { role: "user", content: "Check the current result" },
+  ]);
   reply(requests[2], { response: "Recovered" });
   await setImmediate();
-  assert.equal(session.getSnapshot().messages.length, 2);
+  assert.equal(session.getSnapshot().messages.length, 3);
   assert.equal(session.getSnapshot().error, "");
 });
 
 test("clear aborts a pending request and ignores its late reply after a new conversation starts", async () => {
-  const { fetcher, requests } = deferredFetch();
+  const { fetcher, requests } = deferredFetch({ autoStop: false });
   const session = createAgentChatSession(agentId, fetcher);
   session.send("Old conversation");
   session.clear();
   assert.equal(requests[0].init.signal.aborted, true);
-  assert.equal(session.getSnapshot().messages.length, 0);
-  assert.equal(session.send("New conversation"), true);
+  assert.equal(session.getSnapshot().messages.length, 1);
+  assert.equal(session.getSnapshot().stopping, true);
+  assert.equal(session.send("New conversation"), false, "A new task waits for server-confirmed Stop.");
   reply(requests[0], { response: "Stale reply" });
   await setImmediate();
   assert.equal(session.getSnapshot().messages.length, 1);
   assert.equal(session.getSnapshot().pending, true);
-  reply(requests[1], { response: "Current reply" });
+  assert.deepEqual(JSON.parse(requests[1].init.body), { agentId, cancelRequestId: JSON.parse(requests[0].init.body).requestId });
+  reply(requests[1], { cancelled: true, stopped: true });
+  await setImmediate();
+  assert.equal(session.getSnapshot().messages.length, 0);
+  assert.equal(session.send("New conversation"), true);
+  reply(requests[2], { response: "Current reply" });
   await setImmediate();
   assert.deepEqual(Array.from(session.getSnapshot().messages, ({ text }) => text), ["New conversation", "Current reply"]);
 });
@@ -357,10 +398,12 @@ test("unmount cancellation aborts the request and a late result cannot append a 
   session.send("Pending");
   session.cancel();
   assert.equal(requests[0].init.signal.aborted, true);
-  assert.equal(session.getSnapshot().pending, false);
+  assert.equal(session.getSnapshot().stopping, true);
   reply(requests[0], { response: "Too late" });
   await setImmediate();
   assert.equal(session.getSnapshot().messages.length, 1);
+  assert.equal(session.getSnapshot().pending, false);
+  assert.ok(JSON.parse(requests[1].init.body).cancelRequestId);
 });
 
 test("guided answers send readable question context and retain the same answer turn on retry", async () => {
@@ -375,7 +418,6 @@ test("guided answers send readable question context and retain the same answer t
   assert.equal(questionReply.text, "I need the audience to choose the level of detail.");
   const answers = formatInteractionAnswers(questionReply.interaction, [{ questionId: "audience", optionIds: ["team"], customText: "Include launch risks." }]);
   assert.equal(session.send(answers), true);
-  assert.equal(session.send(answers), false);
   const body = JSON.parse(requests[1].init.body);
   assert.equal(body.messages.length, 3);
   assert.match(body.messages[1].content, /Who will read this\?/);
@@ -387,7 +429,7 @@ test("guided answers send readable question context and retain the same answer t
   await setImmediate();
   assert.equal(session.getSnapshot().messages.length, 3);
   assert.equal(session.retry(), true);
-  assert.equal(requests[2].init.body, requests[1].init.body);
+  assertFreshRetry(requests[1], requests[2]);
   reply(requests[2], { response: "Here is the team brief." });
   await setImmediate();
   assert.equal(session.getSnapshot().messages.length, 4);

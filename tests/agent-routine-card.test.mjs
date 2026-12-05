@@ -3,6 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { SessionProvider } from "next-auth/react";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { AgentRoutineCard } = loadModule("components/custom/agent-space/agent-routine-card.tsx");
@@ -16,7 +17,8 @@ const routine = {
   tools: [{ slug: "gmail", name: "Untrusted model name", description: "Untrusted model description", reason: "Read launch updates from your inbox." }],
 };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch: async () => {} };
-const render = (View, props) => renderToStaticMarkup(React.createElement(AppRouterContext.Provider, { value: router }, React.createElement(View, props)));
+const session = { user: { email: "owner@example.test" }, expires: "2035-01-01T00:00:00.000Z" };
+const render = (View, props) => renderToStaticMarkup(React.createElement(SessionProvider, { session }, React.createElement(AppRouterContext.Provider, { value: router }, React.createElement(View, props))));
 
 test("routine proposals show the full goal, instructions and schedule while clearly remaining read-only drafts", () => {
   const html = render(AgentRoutineCard, { routine });
@@ -83,7 +85,7 @@ test("tool suggestions use catalog names and do not claim connection readiness b
   assert.match(html, />Gmail</);
   assert.match(html, /Read and organize email/);
   assert.match(html, /Read launch updates from your inbox\./);
-  assert.match(html, /Checking connection/);
+  assert.match(html, /Loading connection/);
   assert.doesNotMatch(html, /Untrusted model|Enabled · Connected|Authorize Gmail|Enable Gmail|Connect Gmail/);
   assert.match(html, /aria-label="Refresh Gmail connection"/);
   assert.match(html, /disabled/);

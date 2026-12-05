@@ -46,6 +46,14 @@ test("scheduled execution reloads owned agent, catalog and live readiness, then 
   assert.deepEqual(f.calls.slice(-2).map((call) => call[1]), ["model", "external"]);
 });
 
+test("scheduled execution exposes required integrations without loading the retired desktop provider", async () => {
+  const f = fixture({ getDesktopTools: () => assert.fail("The legacy desktop must not be loaded for a routine.") });
+  const result = await executeScheduledRoutine(claim(), signal(), f.deps);
+  assert.equal(result.status, "succeeded");
+  const dispatched = f.calls.find(([name]) => name === "execute")[4];
+  assert.deepEqual(dispatched.map(tool => tool.name), ["SLACK_SEND_MESSAGE"]);
+});
+
 test("default execution forwards the scheduled context through the current SDK binding", async (t) => {
   const sdk = loadModule("lib/agent-sdk.ts"); const f = fixture(); delete f.deps.execute;
   let received;
@@ -119,6 +127,17 @@ test("lost external replies are uncertain and this executor never retries their 
   const result = await executeScheduledRoutine(claim(), signal(), f.deps);
   assert.equal(result.status, "uncertain"); assert.equal(result.code, "ROUTINE_ACTION_UNCERTAIN"); assert.equal(attempts, 1);
   assert.match(result.error, /Check the connected service/);
+});
+
+test("failed and uncertain multi-tool receipts preserve useful partial output beyond the short error field", async () => {
+  const partial = `Calendar review completed. ${"Evidence-based detail. ".repeat(80)}\nSlack delivery is not confirmed.`;
+  for (const status of ["failed", "blocked", "uncertain"]) {
+    const result = await executeScheduledRoutine(claim(), signal(), fixture({ execute: async () => ({
+      response: partial, executionStatus: status, executionCode: "ROUTINE_ACTION_UNCERTAIN",
+    }) }).deps);
+    assert.equal(result.status, status); assert.equal(result.response, partial);
+    assert.equal(result.error.length, 1000); assert.match(result.response, /Slack delivery is not confirmed/);
+  }
 });
 
 test("pre-dispatch failure, interactive intake and unknown terminal results cannot claim success", async () => {

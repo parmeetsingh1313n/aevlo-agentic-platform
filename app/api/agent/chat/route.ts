@@ -9,7 +9,11 @@ import { AgentChatError } from "@/lib/agent-chat-validation";
 import { createAgentChatToolsLoader } from "@/lib/agent-chat-tools";
 import { getRoutineForUser } from "@/db/routines";
 import { saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
-import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, updateAgentChatContext } from "@/db/agent-chat-history";
+import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution } from "@/db/agent-chat-history";
+import { assessAgentTask } from "@/lib/agent-task-assessment";
+import { browserProviderConfigured } from "@/lib/browser-runtime";
+import { loadBrowserTools } from "@/lib/browser-tools";
+import type { BrowserProvider } from "@/lib/browser-types";
 
 async function providerRequest<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); }
@@ -29,13 +33,30 @@ const loadChatTools = createAgentChatToolsLoader({
 });
 
 export const runtime = "nodejs";
-export const maxDuration = 180;
+// Allow task assessment plus execution and persistence within the history lease.
+export const maxDuration = 1320;
 export const POST = createAgentChatHandler({
   getSession: () => getServerSession(authOptions),
   get: getAgentForUser,
   execute: executeAgentChat,
   getCatalog: listToolCatalog,
   getTools: loadChatTools,
+  assessTask: assessAgentTask,
+  getExecutionChoice: getAgentExecutionChoice,
+  getActiveExecution: getAgentActiveExecution,
+  browserConfigured: browserProviderConfigured,
+  getBrowserTools: async (email, agentId, mode, signal) => {
+    if (mode !== "automatic") return loadBrowserTools(email, agentId, { provider: mode, signal });
+    const providers: BrowserProvider[] = ["playwright", "browserbase"];
+    const results = await Promise.all(providers.filter(browserProviderConfigured).map(async provider => {
+      const tools = await loadBrowserTools(email, agentId, { provider, signal });
+      return tools.map(tool => tool.type === "function" ? { ...tool,
+        name: provider === "playwright" ? "local_browser_task" : "cloud_browser_task",
+        description: `${provider === "playwright" ? "Local Playwright on the app server" : "Cloud Browserbase"}: ${tool.description}`,
+      } : tool);
+    }));
+    return results.flat();
+  },
   // Edit targets come from the owner's database, never from model-authored text.
   getRoutine: getRoutineForUser,
   saveContinuation: saveAgentContinuation,
@@ -46,5 +67,6 @@ export const POST = createAgentChatHandler({
   reserveHistory: reserveAgentChatTurn,
   finishHistory: finishAgentChatTurn,
   failHistory: failAgentChatTurn,
+  cancelHistory: cancelAgentChatTurn,
   updateHistory: updateAgentChatContext,
 });

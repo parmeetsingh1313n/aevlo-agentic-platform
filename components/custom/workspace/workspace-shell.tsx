@@ -21,11 +21,11 @@ export function WorkspaceShell({
   const selectedAgent = agents.find((agent) => pathname === `/workspace/${agent.agentId}`);
 
   return (
-    <SidebarProvider>
+    <SidebarProvider className="h-dvh min-h-0 overflow-hidden">
       <NavigationHistoryTracker />
       <a href="#workspace-content" className="sr-only fixed top-3 left-3 z-50 rounded-md bg-background px-4 py-2 focus:not-sr-only">Skip to content</a>
       <AppSidebar agents={agents} activeAgentId={selectedAgent?.agentId} />
-      <div className="flex min-w-0 flex-1 flex-col bg-background">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-4 md:px-8">
           <nav className="flex min-w-0 items-center gap-3 text-sm" aria-label="Breadcrumb">
             <SidebarTrigger className="size-9 motion-reduce:transition-none" />
@@ -36,7 +36,7 @@ export function WorkspaceShell({
           </nav>
           <ThemeToggle />
         </header>
-        <main id="workspace-content" className="flex min-w-0 flex-1 flex-col">{children}</main>
+        <main id="workspace-content" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{children}</main>
       </div>
     </SidebarProvider>
   );

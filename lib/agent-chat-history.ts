@@ -4,19 +4,41 @@ import { parseAgentInteraction } from "./agent-interaction";
 import { parseDisplaySuggestions, parseRoutineProposal } from "./agent-routine";
 import { parseAgentContinuation, type AgentContinuation } from "./agent-continuation-client";
 import { parseRoutineEditFeedback } from "./agent-routine-feedback";
+import { executionSelectionText, parseExecutionChoice, parseExecutionTask, type ExecutionTask, type ExecutionMode } from "./agent-execution-choice";
+import { parseBrowserLoginChallenge } from "./browser-login-types";
 
 export const HISTORY_RETENTION_MS = 3 * 24 * 60 * 60_000;
-export const CHAT_PENDING_TIMEOUT_MS = 5 * 60_000;
-export type SavedChatMessage = PreviewMessage & { createdAt: string; source?: { type: "routine"; runId: string; name: string } };
+export const CHAT_PENDING_TIMEOUT_MS = 23 * 60_000;
+export const EXECUTION_CHOICE_TIMEOUT_MS = 30 * 60_000;
+export const EXECUTION_CHOICE_UNAVAILABLE_MESSAGE = "This method choice is no longer available. Start a new conversation and resend your full task to choose a method again.";
+
+/** Local preview cards have no saved timestamp; the server validates saved choices. */
+export function isExecutionChoiceExpired(message: PreviewMessage, now = Date.now()): boolean {
+  if (!message.executionChoice || !message.createdAt) return false;
+  const age = now - Date.parse(message.createdAt);
+  return !Number.isFinite(age) || age < 0 || age >= EXECUTION_CHOICE_TIMEOUT_MS;
+}
+export type SavedChatMessage = PreviewMessage & { createdAt: string; executionTask?: ExecutionTask; source?: { type: "routine"; runId: string; name: string } };
 export type ChatHistorySnapshot = {
   revision: string;
   messages: SavedChatMessage[];
   pending: boolean;
+  pendingRequestId?: string;
   error: string;
   retryable: boolean;
   editRoutineId?: string;
   waitingForTools?: AgentContinuation;
 };
+
+/** Only a trusted, safely failed method click can reopen its original choice. */
+export function getFailedExecutionSelection(history: Pick<ChatHistorySnapshot, "pending" | "error" | "retryable" | "editRoutineId"> & { messages: PreviewMessage[] }): { choiceId: string; mode: ExecutionMode } | null {
+  if (history.pending || !history.error || !history.retryable || history.editRoutineId) return null;
+  const turns = history.messages.filter(message => !message.source && !message.example);
+  const selection = turns.at(-1), card = turns.at(-2);
+  if (selection?.role !== "user" || selection.automatic !== true || selection.routineEditFeedback || card?.role !== "assistant" || !card.executionChoice) return null;
+  const option = card.executionChoice.options.find(option => option.available && selection.text === executionSelectionText(option.id));
+  return option ? { choiceId: card.executionChoice.id, mode: option.id } : null;
+}
 
 /** Validate restored display data without granting model or execution authority. */
 export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | null {
@@ -24,7 +46,8 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
   const item = value as Record<string, unknown>;
   if (!isAgentId(item.revision) || !Array.isArray(item.messages) || item.messages.length > MAX_PREVIEW_MESSAGES ||
     typeof item.pending !== "boolean" || typeof item.error !== "string" || item.error.length > 1000 || typeof item.retryable !== "boolean" ||
-    item.editRoutineId !== undefined && !isAgentId(item.editRoutineId)) return null;
+    item.editRoutineId !== undefined && !isAgentId(item.editRoutineId) ||
+    item.pendingRequestId !== undefined && (!item.pending || !isAgentId(item.pendingRequestId))) return null;
   const messages: SavedChatMessage[] = [];
   let length = 0, expected: "user" | "assistant" = "user", previousId = 0;
   for (const value of item.messages) {
@@ -39,23 +62,28 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     const routine = m.routine === undefined ? undefined : parseRoutineProposal(m.routine);
     const suggestedTools = m.suggestedTools === undefined ? undefined : parseDisplaySuggestions(m.suggestedTools);
     const routineEditFeedback = m.routineEditFeedback === undefined ? undefined : parseRoutineEditFeedback(m.routineEditFeedback);
-    if (interaction === null || routine === null || suggestedTools === null || routineEditFeedback === null ||
-      m.automatic !== undefined && m.automatic !== true || m.role === "user" && (interaction || routine || suggestedTools) ||
-      m.role === "assistant" && routineEditFeedback || interaction && (routine || suggestedTools)) return null;
+    const executionChoice = m.executionChoice === undefined ? undefined : parseExecutionChoice(m.executionChoice);
+    const executionTask = m.executionTask === undefined ? undefined : parseExecutionTask(m.executionTask);
+    const browserLogin = m.browserLogin === undefined ? undefined : parseBrowserLoginChallenge(m.browserLogin);
+    if (interaction === null || routine === null || suggestedTools === null || routineEditFeedback === null || executionChoice === null || executionTask === null || browserLogin === null ||
+      browserLogin && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice) ||
+      executionTask && (m.role !== "assistant" || executionChoice || routine) ||
+      m.automatic !== undefined && m.automatic !== true || m.role === "user" && (interaction || routine || suggestedTools || executionChoice) ||
+      m.role === "assistant" && routineEditFeedback || interaction && (routine || suggestedTools || executionChoice) || executionChoice && (routine || suggestedTools)) return null;
     let source: SavedChatMessage["source"];
     if (m.source !== undefined) {
       if (!m.source || typeof m.source !== "object" || Array.isArray(m.source)) return null;
       const s = m.source as Record<string, unknown>;
       if (s.type !== "routine" || !isAgentId(s.runId) || typeof s.name !== "string" || !s.name.trim() || s.name.length > 120 ||
-        m.role !== "assistant" || interaction || routine || suggestedTools) return null;
+        m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice || executionTask || browserLogin) return null;
       source = { type: "routine", runId: s.runId, name: s.name };
     } else {
-      if (m.role !== expected) return null;
-      expected = expected === "user" ? "assistant" : "user";
+      if (m.role === "assistant" && expected !== "assistant") return null;
+      expected = m.role === "user" ? "assistant" : "user";
     }
     const message: SavedChatMessage = { id: m.id as number, role: m.role as "user" | "assistant", text: m.text, example: false, createdAt: m.createdAt,
       ...(m.automatic ? { automatic: true } : {}), ...(routineEditFeedback ? { routineEditFeedback } : {}),
-      ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(source ? { source } : {}) };
+      ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(executionTask ? { executionTask } : {}), ...(browserLogin ? { browserLogin } : {}), ...(source ? { source } : {}) };
     length += getPreviewMessageContent(message).length;
     if (length > MAX_CHAT_HISTORY_LENGTH || getPreviewMessageContent(message).length > (message.role === "user" ? MAX_PREVIEW_MESSAGE_LENGTH : MAX_ASSISTANT_MESSAGE_LENGTH)) return null;
     messages.push(message);
@@ -64,6 +92,7 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
   const waitingForTools = item.waitingForTools === undefined ? undefined : parseAgentContinuation(item.waitingForTools, [...messages].reverse().find((m) => !m.source)?.suggestedTools);
   if (waitingForTools === null || waitingForTools && (item.pending || item.editRoutineId || item.error)) return null;
   return { revision: item.revision, messages, pending: item.pending, error: item.error, retryable: item.retryable,
+    ...(item.pendingRequestId ? { pendingRequestId: item.pendingRequestId as string } : {}),
     ...(item.editRoutineId ? { editRoutineId: item.editRoutineId as string } : {}), ...(waitingForTools ? { waitingForTools } : {}) };
 }
 
@@ -83,7 +112,8 @@ export function retainChatMessages(messages: SavedChatMessage[], now: Date): Sav
   while (retained.length && (count > MAX_PREVIEW_MESSAGES || length > MAX_CHAT_HISTORY_LENGTH)) {
     // A background result can arrive while a user request is pending. Keep
     // that unanswered message even when many routine results fill the document.
-    const removable = retained.findIndex((group) => !(group.length === 1 && group[0].role === "user" && !group[0].source));
+    const lastUser = messages.findLast(message => message.role === "user" && !message.source);
+    const removable = retained.findIndex((group) => !(group.length === 1 && group[0].id === lastUser?.id));
     if (removable < 0) break;
     const [removed] = retained.splice(removable, 1); count -= removed.length;
     length -= removed.reduce((sum, m) => sum + getPreviewMessageContent(m).length, 0);

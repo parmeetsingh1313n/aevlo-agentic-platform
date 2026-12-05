@@ -60,18 +60,62 @@ test("routine results restore as standalone display entries and stay outside mod
   assert.equal(session.getSnapshot().pending, false);
 });
 
-test("cross-tab conflict restores latest history and recovers the unsent draft", async () => {
-  const session = createAgentChatSession(agentId, async (url, options) => options?.method
-    ? Response.json({ code: "CHAT_HISTORY_CONFLICT", error: "Changed", history: history([message(1, "user", "Other tab"), message(2, "assistant", "Other reply")], { revision: nextRevision }) }, { status: 409 })
-    : Response.json({ history: history() }), true);
+test("saved-history conflict restores latest history, recovers only the manual draft and does not redispatch", async () => {
+  const requests = [];
+  const session = createAgentChatSession(agentId, async (url, options) => {
+    requests.push({ url, options });
+    return options?.method
+      ? Response.json({ code: "CHAT_HISTORY_CONFLICT", error: "Changed", history: history([message(1, "user", "Other tab"), message(2, "assistant", "Other reply")], { revision: nextRevision }) }, { status: 409 })
+      : Response.json({ history: history() });
+  }, true);
   await session.loadHistory();
   assert.equal(session.send("My unsent task"), true);
   await flush();
   assert.equal(session.getSnapshot().messages[0].text, "Other tab");
   assert.equal(session.getSnapshot().recoveredDraft, "My unsent task");
   assert.match(session.getSnapshot().notice, /not sent/);
+  assert.match(session.getSnapshot().syncNotice, /saved conversation changed/i);
+  assert.doesNotMatch(session.getSnapshot().syncNotice, /another tab/i);
+  assert.equal(requests.filter(({ options }) => options?.method === "POST").length, 1);
   session.consumeRecoveredDraft();
   assert.equal(session.getSnapshot().recoveredDraft, "");
+});
+
+test("a continuation history conflict never recovers its synthetic status as a draft or redispatches", async () => {
+  const suggestions = [{ slug: "gmail", name: "Gmail", description: "Use the connected account", reason: "Complete the requested task." }];
+  const continuation = { id: runId, requiredTools: ["gmail"] };
+  const messages = [message(1, "user", "Send my project summary to my mentor."),
+    message(2, "assistant", "Connect Gmail to continue.", { suggestedTools: suggestions })];
+  const saved = history(messages, { waitingForTools: continuation });
+  const latest = history([...messages, message(3, "assistant", "This routine occurrence was missed.",
+    { source: { type: "routine", runId: agentId, name: "Mentor Progress Mail" } })], { revision: nextRevision, waitingForTools: continuation });
+  const requests = [];
+  const session = createAgentChatSession(agentId, async (url, options) => {
+    requests.push({ url, options });
+    return options?.method === "POST"
+      ? Response.json({ code: "CHAT_HISTORY_CONFLICT", error: "Changed", history: latest }, { status: 409 })
+      : Response.json({ history: requests.length === 1 ? saved : latest });
+  }, true);
+  const verifiedTools = { state: { tools: [{ slug: "gmail", name: "gmail", description: "", category: "Communication",
+    isActive: true, enabled: true, connected: true, connectionStatus: "ACTIVE" }], configured: true, connectionError: "" },
+    loading: false, busy: null, error: "", authorization: null };
+  await session.loadHistory();
+  assert.equal(session.resumeWaiting(verifiedTools), true);
+  const posted = JSON.parse(requests[1].options.body);
+  assert.equal(posted.continuationId, runId);
+  assert.equal(posted.historyRevision, revision);
+  assert.equal(Object.hasOwn(posted, "messages"), false);
+  await flush();
+  assert.equal(session.getSnapshot().recoveredDraft, "");
+  assert.equal(session.getSnapshot().messages.filter((m) => m.automatic).length, 0);
+  assert.match(session.getSnapshot().syncNotice, /saved conversation changed/i);
+  assert.match(session.getSnapshot().syncNotice, /not started/i);
+  assert.doesNotMatch(session.getSnapshot().syncNotice, /another tab|resend your draft/i);
+  assert.equal(session.resumeWaiting(verifiedTools), false);
+  await session.loadHistory(true);
+  assert.equal(session.getSnapshot().recoveredDraft, "");
+  assert.equal(session.resumeWaiting(verifiedTools), false);
+  assert.equal(requests.filter(({ options }) => options?.method === "POST").length, 1);
 });
 
 test("history-load failure blocks sending and successful reload recovers", async () => {

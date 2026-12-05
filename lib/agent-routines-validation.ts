@@ -70,7 +70,8 @@ export function validateDeleteRoutineInput(body: unknown): DeleteRoutineInput {
 export function sameRoutineSchedule(record: RoutineSchedule, desired: RoutineSchedule): boolean {
   return record.frequency === desired.frequency && record.startDate === desired.startDate &&
     record.time === desired.time && record.timezone === desired.timezone &&
-    record.monthDay === desired.monthDay && JSON.stringify([...record.days].sort()) === JSON.stringify([...desired.days].sort());
+    record.monthDay === desired.monthDay && (record.repeatEvery ?? 1) === (desired.repeatEvery ?? 1) &&
+    record.endDate === desired.endDate && JSON.stringify([...record.days].sort()) === JSON.stringify([...desired.days].sort());
 }
 export function sameRoutineFields(record: RoutineFields, desired: RoutineFields): boolean {
   return record.name === desired.name && record.goal === desired.goal && record.instructions === desired.instructions &&

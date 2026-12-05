@@ -16,6 +16,8 @@ import { AgentConfiguration } from "./agent-configuration";
 import { ChatHeader } from "./chat-header";
 import { ChatPanel } from "./chat-panel";
 import styles from "./agent-space.module.css";
+import { BrowserProvider } from "./browser-provider";
+import { BrowserOverlay } from "./browser-panel";
 
 function AgentSpaceContent() {
   const config = useAgentConfig();
@@ -66,7 +68,7 @@ function AgentSpaceContent() {
           agent={displayedAgent}
           dirty={config.dirty}
           active={conversation.active}
-          busy={conversation.pending || conversation.historyLoading || Boolean(conversation.historyError)}
+          busy={conversation.pending || conversation.browserLoginPending || conversation.stopping || conversation.historyLoading || Boolean(conversation.historyError)}
           onToggle={chat.toggle}
           onClear={() => {
             chat.clear();
@@ -80,12 +82,16 @@ function AgentSpaceContent() {
           active={conversation.active}
           messages={conversation.messages}
           example={conversation.example}
-          pending={conversation.pending}
+          pending={conversation.pending || conversation.browserLoginPending}
+          stopping={conversation.stopping}
+          correctionAllowed={!conversation.browserLoginPending}
+          onStop={() => { void chat.stop(); }}
           error={conversation.error}
+          errorReason={conversation.errorReason}
           retryable={conversation.retryable}
           historyLoading={conversation.historyLoading}
           historyError={conversation.historyError}
-          syncNotice={conversation.notice.includes("another tab") ? conversation.notice : ""}
+          syncNotice={conversation.syncNotice}
           onReloadHistory={() => { void chat.loadHistory(); }}
           dirty={config.dirty}
           capacityReached={conversation.capacityReached}
@@ -96,6 +102,9 @@ function AgentSpaceContent() {
           onCancelWaiting={chat.cancelWaiting}
           onDraft={updateMessageDraft}
           onSend={chat.send}
+          onChooseExecution={chat.chooseExecution}
+          onSubmitBrowserLogin={chat.submitBrowserLogin}
+          onContinueBrowserLogin={chat.continueBrowserLogin}
           onRetry={chat.retry}
           onExample={chat.example}
           onNewConversation={() => {
@@ -137,13 +146,16 @@ function AgentSpaceContent() {
           />
         </SheetContent>
       </Sheet>
+      <BrowserOverlay />
     </section>
   );
 }
 export function AgentSpace({ agent }: { agent: PreviewAgent }) {
   return (
     <AgentConfigProvider key={agent.agentId} agent={agent}>
-      <AgentSpaceContent />
+      <BrowserProvider agentId={agent.agentId} agentName={agent.name}>
+        <AgentSpaceContent />
+      </BrowserProvider>
     </AgentConfigProvider>
   );
 }

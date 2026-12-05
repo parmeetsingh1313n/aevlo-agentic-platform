@@ -24,8 +24,11 @@ test("a verified connection continues the server-owned task once without asking 
   const f = fixture(); await f.arm();
   assert.equal(f.session.getSnapshot().waitingForTools.id, id);
   assert.equal(f.session.resumeWaiting(snapshot()), true);
-  assert.deepEqual(JSON.parse(f.requests[1].options.body), { agentId, continuationId: id });
+  const { requestId, ...continuationBody } = JSON.parse(f.requests[1].options.body);
+  assert.match(requestId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  assert.deepEqual(continuationBody, { agentId, continuationId: id });
   assert.equal(f.session.getSnapshot().messages.at(-1).automatic, true);
+  assert.equal(f.session.getSnapshot().notice, "Tools connected. Your agent is continuing your request.");
   assert.equal(f.session.getSnapshot().waitingForTools, undefined);
   for (let i = 0; i < 5; i++) assert.equal(f.session.resumeWaiting(snapshot()), false);
   await f.reply(1, { response: "The email was sent to client@example.invalid." });
@@ -142,7 +145,12 @@ test("a fresh successful tools read releases a readiness race even when the prov
 test("clearing an in-flight continuation aborts it and ignores its late reply", async () => {
   const f = fixture(); await f.arm(); f.session.resumeWaiting(snapshot()); f.session.clear();
   assert.equal(f.requests[1].options.signal.aborted, true);
+  assert.equal(f.session.getSnapshot().stopping, true);
+  assert.equal(f.session.getSnapshot().messages.length, 3, "History remains until the server confirms Stop.");
   await f.reply(1, { response: "A late result." });
+  assert.equal(f.session.getSnapshot().messages.length, 3);
+  assert.deepEqual(JSON.parse(f.requests[2].options.body), { agentId, cancelRequestId: JSON.parse(f.requests[1].options.body).requestId });
+  await f.reply(2, { cancelled: true, stopped: true });
   assert.equal(f.session.getSnapshot().messages.length, 0);
   assert.equal(f.session.resumeWaiting(snapshot()), false);
 });
@@ -150,13 +158,13 @@ test("clearing an in-flight continuation aborts it and ignores its late reply", 
 test("automatic continuation renders as an app status, with a clear cancellable waiting state", () => {
   const { ChatPanel } = loadModule("components/custom/agent-space/chat-panel.tsx");
   const props = { agentId, agent: { name: "Marketing Agent", description: "", agentImage: "https://api.dicebear.com/10.x/gaze/svg?seed=resume" },
-    messages: [{ id: 1, role: "user", text: "Internal continuation context", example: false, automatic: true }], active: true, example: false,
+    messages: [{ id: 1, role: "user", text: "Required tools are connected. Continue my previous request using the details already provided.", example: false, automatic: true }], active: true, example: false,
     pending: false, error: "", dirty: false, capacityReached: false, draft: "", waitingForTools: { id, requiredTools: ["gmail"] },
     onCancelWaiting() {}, onDraft() {}, onSend: () => false, onExample() {}, onRetry() {}, onNewConversation() {} };
   const html = renderToStaticMarkup(React.createElement(ChatPanel, props));
   assert.match(html, /data-agent-auto-continuation/);
   assert.match(html, /Tools connected\. Continuing your request\./);
-  assert.doesNotMatch(html, /Internal continuation context|You:/);
+  assert.doesNotMatch(html, /Required tools are connected|Continue my previous request|You:/);
   assert.match(html, /continue this request automatically when Gmail is ready/);
   assert.match(html, /Cancel waiting task/);
 });

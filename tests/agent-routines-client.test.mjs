@@ -143,3 +143,30 @@ test("disposing a pending save ignores its result and clears observers", async (
   f.calls[1].resolve(json({ routine: summary(), created: true }, 201)); assert.equal(await save, false);
   assert.equal(f.controller.getSnapshot(), before);
 });
+
+test("direct weekday and interval changes use PATCH with the saved version and keep activation and content", async () => {
+  const existing = summary({ isActive: true });
+  const f = fixture(); await f.seed([existing]);
+  const schedule = { ...existing.schedule, days: [1, 3], repeatEvery: 2, endDate: "2030-12-31" };
+  const pending = f.controller.updateSchedule(existing, schedule);
+  const body = JSON.parse(f.calls[1].options.body);
+  assert.equal(f.calls[1].options.method, "PATCH");
+  assert.equal(body.routineId, routineId); assert.equal(body.expectedVersion, "100");
+  assert.deepEqual(body.routine.schedule, schedule); assert.equal(body.routine.instructions, existing.instructions);
+  assert.equal("isActive" in body, false); assert.equal("edit" in body.routine, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.controller.getSnapshot().routines[0].schedule)), existing.schedule);
+  f.calls[1].resolve(json({ routine: summary({ schedule, isActive: true, version: "101" }) }));
+  assert.equal(await pending, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.controller.getSnapshot().routines[0].schedule)), schedule);
+  assert.equal(f.controller.getSnapshot().routines[0].isActive, true);
+});
+
+test("mismatched schedule confirmations cannot claim a successful direct update", async () => {
+  const f = fixture(); await f.seed([summary()]);
+  const pending = f.controller.updateSchedule(summary(), { ...draft.schedule, days: [1, 3] });
+  f.calls[1].resolve(json({ routine: summary({ version: "101" }) }));
+  assert.equal(await pending, false);
+  assert.match(f.controller.getSnapshot().error, /did not match/);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.controller.getSnapshot().routines[0].schedule)), draft.schedule);
+  assert.equal(f.calls.length, 2, "A mismatched save is not repeated automatically.");
+});

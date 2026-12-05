@@ -1,4 +1,4 @@
-import type { RoutineSchedule } from "./agent-routine";
+import { routineScheduleSchema, type RoutineSchedule } from "./agent-routine";
 
 const dayMs = 86_400_000;
 
@@ -27,28 +27,47 @@ function wallInstants(date: string, time: string, formatter: Intl.DateTimeFormat
 
 /**
  * A future schedule preview, not an execution promise. Missing local times in a
- * DST gap are skipped; repeated local times use the earliest future occurrence.
+ * DST gap are skipped; repeated local times run only at their first occurrence.
  * Monthly dates absent from a month are skipped rather than silently moved.
  */
 export function nextRoutineRun(schedule: RoutineSchedule, now = new Date()): Date | null {
   if (!Number.isFinite(now.getTime())) return null;
-  const formatter = new Intl.DateTimeFormat("en-CA", {
+  const parsed = routineScheduleSchema.safeParse(schedule);
+  if (!parsed.success) return null;
+  schedule = parsed.data;
+  let formatter: Intl.DateTimeFormat;
+  try { formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: schedule.timezone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  });
+  }); } catch { return null; }
   const local = wallParts(now, formatter);
   const today = `${String(local.year).padStart(4, "0")}-${String(local.month).padStart(2, "0")}-${String(local.day).padStart(2, "0")}`;
   if (schedule.frequency === "once") {
-    return wallInstants(schedule.startDate, schedule.time, formatter).find((instant) => instant.getTime() > now.getTime()) ?? null;
+    const first = wallInstants(schedule.startDate, schedule.time, formatter)[0];
+    return first && first.getTime() > now.getTime() ? first : null;
   }
+  const every = schedule.repeatEvery ?? 1;
+  if (!Number.isInteger(every) || every < 1 || every > 52) return null;
   const lower = schedule.startDate > today ? schedule.startDate : today;
   const start = Date.parse(`${lower}T00:00:00Z`);
-  for (let offset = 0; offset < 370; offset++) {
+  const anchor = Date.parse(`${schedule.startDate}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(anchor)) return null;
+  const anchorCalendar = new Date(anchor);
+  const anchorMonday = anchor - ((anchorCalendar.getUTCDay() + 6) % 7) * dayMs;
+  for (let offset = 0; offset < 370 * every; offset++) {
     const calendar = new Date(start + offset * dayMs);
-    if (schedule.frequency === "monthly" ? calendar.getUTCDate() !== schedule.monthDay : !schedule.days.includes(calendar.getUTCDay())) continue;
     const date = calendar.toISOString().slice(0, 10);
-    const next = wallInstants(date, schedule.time, formatter).find((instant) => instant.getTime() > now.getTime());
-    if (next) return next;
+    if (schedule.endDate && date > schedule.endDate) return null;
+    if (schedule.frequency === "monthly") {
+      const months = (calendar.getUTCFullYear() - anchorCalendar.getUTCFullYear()) * 12 + calendar.getUTCMonth() - anchorCalendar.getUTCMonth();
+      if (calendar.getUTCDate() !== schedule.monthDay || months % every !== 0) continue;
+    } else {
+      if (!schedule.days.includes(calendar.getUTCDay())) continue;
+      const period = schedule.frequency === "weekly" ? Math.floor((calendar.getTime() - anchorMonday) / (7 * dayMs)) : Math.round((calendar.getTime() - anchor) / dayMs);
+      if (period % every !== 0) continue;
+    }
+    const next = wallInstants(date, schedule.time, formatter)[0];
+    if (next && next.getTime() > now.getTime()) return next;
   }
   return null;
 }

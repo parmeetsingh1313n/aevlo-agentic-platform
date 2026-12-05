@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, lte, or, sql, type SQLWrapper } from "drizzle-orm";
 import { db, routines, routineRuns, agentConfig, type RoutineRunRecord } from "@/db";
 import { RoutineError, sameRoutineFields, sameRoutineSchedule, type RoutineFields, type RoutineRecordSummary } from "@/lib/agent-routines-validation";
 import { nextRoutineRun } from "@/lib/routine-schedule";
@@ -30,10 +30,18 @@ async function recordTerminalRunChat(run: Pick<RoutineRunRecord, "runId" | "agen
   await appendRoutineChatResult(run.userEmail, run.agentId, run.runId, routineRunChatText(name, status, response, error), name, now, transaction);
 }
 
-async function settleAutomaticOnce(run: Pick<RoutineRunRecord, "routineId" | "agentId" | "userEmail" | "trigger" | "schedule">, transaction: RunTransaction) {
-  if (run.trigger !== "scheduled" || run.schedule.frequency !== "once") return;
+/** Match the API's default interval without changing previously saved JSON. */
+function sameSavedSchedule(left: SQLWrapper, right: SQLWrapper) {
+  return sql`(${left} - 'repeatEvery') = (${right} - 'repeatEvery')
+    and coalesce(${left} -> 'repeatEvery', '1'::jsonb) = coalesce(${right} -> 'repeatEvery', '1'::jsonb)`;
+}
+
+/** Keep the final occurrence dispatchable until its terminal receipt is saved. */
+async function settleAutomaticSchedule(run: Pick<RoutineRunRecord, "routineId" | "agentId" | "userEmail" | "trigger" | "schedule">, transaction: RunTransaction) {
+  if (run.trigger !== "scheduled") return;
   await transaction.update(routines).set({ isActive: false, nextRunAt: null })
-    .where(and(runScope(run), sql`${routines.schedule} = ${JSON.stringify(run.schedule)}::jsonb`));
+    .where(and(runScope(run), eq(routines.isActive, true), isNull(routines.nextRunAt),
+      sameSavedSchedule(routines.schedule, sql`${JSON.stringify(run.schedule)}::jsonb`)));
 }
 
 /** Always lock a definition before its receipt, matching routine edits and scans. */
@@ -49,14 +57,14 @@ async function lockRoutineAndRun(runId: string, transaction: RunTransaction) {
 
 async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
   // JSONB ignores key order. Persisted schedule weekdays are normalized by the
-  // routine API; content-only edits leave this schedule identity unchanged.
+  // routine API; omitted and explicit every-one intervals share one identity.
   // Release receipt locks before any later definition lock to avoid opposing
   // lock order with a worker or an owner editing the same routine.
   await database.transaction(async (transaction) => {
     const cancelled = await transaction.update(routineRuns).set({ status: "cancelled", finishedAt: now, code: "ROUTINE_NO_LONGER_SCHEDULED", error: "The saved routine was removed, deactivated, or rescheduled before execution." })
     .where(and(eq(routineRuns.status, "queued"), sql`not exists (select 1 from ${routines} where ${routines.routineId} = ${routineRuns.routineId}
       and ${routines.agentId} = ${routineRuns.agentId} and ${routines.userEmail} = ${routineRuns.userEmail}
-      and (${routineRuns.trigger} = 'manual' or ${routines.isActive} = true) and ${routines.schedule} = ${routineRuns.schedule})`)).returning();
+      and (${routineRuns.trigger} = 'manual' or ${routines.isActive} = true) and ${sameSavedSchedule(routines.schedule, routineRuns.schedule)})`)).returning();
     for (const run of cancelled) await recordTerminalRunChat(run, "cancelled", null, run.error, now, transaction);
   });
   const cutoff = new Date(now.getTime() - STALE_ROUTINE_RUN_MS);
@@ -69,7 +77,7 @@ async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
     const status = run.actionStartedAt ? "uncertain" : "failed";
     const error = run.actionStartedAt ? "This run stopped before its outcome was confirmed. Check connected services before repeating its work." : "This run stopped before any external action was dispatched.";
     await transaction.update(routineRuns).set({ status, finishedAt: now, code: "ROUTINE_RUN_INTERRUPTED", error }).where(eq(routineRuns.runId, run.runId));
-    await settleAutomaticOnce(run, transaction);
+    await settleAutomaticSchedule(run, transaction);
     await recordTerminalRunChat(run, status, null, error, now, transaction);
   });
 }
@@ -96,7 +104,7 @@ export async function enqueueDueRoutineRuns(now = new Date(), limit = MAX_SCHEDU
       // An occurrence already reserved or completed is never redispatched.
       // Advancing its due cursor also prevents a historical receipt blocking
       // a later valid occurrence after a manually restored schedule.
-      await transaction.update(routines).set({ nextRunAt, ...(missed && routine.schedule.frequency === "once" ? { isActive: false } : {}) }).where(runScope(routine));
+      await transaction.update(routines).set({ nextRunAt, ...(!nextRunAt && (missed || !run) ? { isActive: false } : {}) }).where(runScope(routine));
       if (run && !missed) queued.push(run);
       if (run && missed) await recordTerminalRunChat({ ...run, agentId: routine.agentId, userEmail: routine.userEmail, definition: fields(routine) }, "blocked", null,
         "This occurrence was missed while the scheduler was unavailable. Future scheduled occurrences remain eligible.", now, transaction);
@@ -166,7 +174,7 @@ export async function claimRoutineRun(runId: string, now = new Date(), database:
     if (now.getTime() - run.scheduledFor.getTime() > MAX_ROUTINE_LATENESS_MS) {
       await transaction.update(routineRuns).set({ status: "blocked", finishedAt: now, code: "ROUTINE_WINDOW_MISSED",
         error: "This occurrence waited too long to execute. Review the routine before requesting another run." }).where(eq(routineRuns.runId, runId));
-      await settleAutomaticOnce(run, transaction);
+      await settleAutomaticSchedule(run, transaction);
       await recordTerminalRunChat(run, "blocked", null, "This occurrence waited too long to execute. Review the routine before requesting another run.", now, transaction);
       return null;
     }
@@ -216,7 +224,7 @@ export async function finishRoutineRun(runId: string, outcome: RoutineRunOutcome
     const [finished] = await transaction.update(routineRuns).set({ status: outcome.status, response: outcome.response?.slice(0, 16_000) ?? null,
       error: outcome.error?.slice(0, 1000) ?? null, code, finishedAt: now }).where(and(eq(routineRuns.runId, runId), eq(routineRuns.status, "running")))
       .returning({ runId: routineRuns.runId, status: routineRuns.status });
-    await settleAutomaticOnce(run, transaction);
+    await settleAutomaticSchedule(run, transaction);
     if (finished) await recordTerminalRunChat(run, outcome.status, outcome.response?.slice(0, 16_000), outcome.error?.slice(0, 1000), now, transaction);
     return finished ?? null;
   });
@@ -231,7 +239,7 @@ async function recoverFailure(runId: string, message: string, now: Date, databas
     const status = run.actionStartedAt ? "uncertain" : "failed";
     const [finished] = await transaction.update(routineRuns).set({ status, error: message.slice(0, 1000), code: "ROUTINE_WORKER_FAILED", finishedAt: now })
       .where(eq(routineRuns.runId, runId)).returning({ runId: routineRuns.runId, status: routineRuns.status });
-    await settleAutomaticOnce(run, transaction);
+    await settleAutomaticSchedule(run, transaction);
     if (finished) await recordTerminalRunChat(run, status, null, message.slice(0, 1000), now, transaction);
     return finished ?? null;
   });

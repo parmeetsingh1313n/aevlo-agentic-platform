@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createAgentRoutinesController, INITIAL_ROUTINES_SNAPSHOT } from "@/lib/agent-routines-client";
-import type { RoutineProposal } from "@/lib/agent-routine";
+import type { RoutineProposal, RoutineSchedule } from "@/lib/agent-routine";
 import type { RoutineSummary } from "@/lib/agent-routines-validation";
 
 type Controller = ReturnType<typeof createAgentRoutinesController>;
@@ -35,6 +35,7 @@ export function useAgentRoutines(agentId?: string) {
   const refresh = useCallback(() => current.current?.refresh(), []);
   const save = useCallback((routine: RoutineProposal) => current.current?.save(routine) ?? Promise.resolve(false), []);
   const activate = useCallback((routine: RoutineSummary, isActive: boolean) => current.current?.activate(routine, isActive) ?? Promise.resolve(false), []);
+  const updateSchedule = useCallback((routine: RoutineSummary, schedule: RoutineSchedule) => current.current?.updateSchedule(routine, schedule) ?? Promise.resolve(false), []);
   const remove = useCallback((routine: RoutineSummary) => current.current?.remove(routine) ?? Promise.resolve(false), []);
-  return { ...snapshot, loading: Boolean(agentId) && snapshot.loading, refresh, save, activate, remove };
+  return { ...snapshot, loading: Boolean(agentId) && snapshot.loading, refresh, save, updateSchedule, activate, remove };
 }

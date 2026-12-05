@@ -10,6 +10,7 @@ import { AgentAvatar } from "./agent-avatar";
 import { ConfigurationTabs } from "./configuration-tabs";
 import { SaveConfigDock } from "./save-config-dock";
 import styles from "./agent-space.module.css";
+import { BrowserPreview } from "./browser-panel";
 
 export function AgentConfiguration({
   prefix,
@@ -98,6 +99,7 @@ export function AgentConfiguration({
             </p>
           )}
         </div>
+        <BrowserPreview />
         <ConfigurationTabs
           agentId={agentId}
           active={active}

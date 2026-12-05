@@ -269,7 +269,7 @@ const credentialField = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|oauth
 
 function redactText(value: string): string {
   let text = value.replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]");
-  for (const name of ["COMPOSIO_API_KEY", "AGENT_API_KEY", "NEW_API_KEY"]) {
+  for (const name of ["COMPOSIO_API_KEY", "AGENT_API_KEY1", "AGENT_API_KEY", "NEW_API_KEY"]) {
     const secret = process.env[name]?.trim();
     if (secret && secret.length >= 8) text = text.split(secret).join("[redacted]");
   }

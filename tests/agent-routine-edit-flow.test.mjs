@@ -33,10 +33,13 @@ test("guided rename flows through the real chat SDK and update API without losin
   let modelRequests = 0;
   let updates = 0;
   const getSession = async () => ({ user: { email: "owner@example.test" } });
-  const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key", fetch: async (url, init) => {
-    assert.equal(new URL(url).origin, "https://api.hcnsec.cn");
+  const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
+    getModelConfig: () => ({ model: "hy4", baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+    fetch: async (url, init) => {
+    assert.equal(new URL(url).href, "https://api.hcnsec.cn/v1/chat/completions");
     modelRequests++;
     const payload = await new Request(url, init).json();
+    assert.equal(payload.model, "hy4");
     const system = payload.messages[0].content;
     assert.ok(!JSON.stringify(payload).includes(recipient), "Private routing values stay out of model input.");
     const alias = system.match(/AEVLO_EMAIL_\d+/)?.[0];

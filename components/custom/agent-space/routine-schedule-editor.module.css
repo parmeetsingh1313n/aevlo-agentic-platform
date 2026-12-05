@@ -1,0 +1,32 @@
+.editor { min-width: 0; margin-top: 14px; }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 14px; }
+.day { display: flex; min-width: 0; min-height: 44px; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); color: var(--muted-foreground); font-size: 13px; font-weight: 700; transition: background-color 160ms ease, color 160ms ease; }
+button.day { cursor: pointer; }
+.day[data-selected="true"] { border-color: var(--success); background: var(--success); color: var(--background); }
+button.day:hover:not(:disabled) { filter: brightness(0.93); }
+button.day:focus-visible, .presets button:focus-visible, .fields input:focus-visible, .fields select:focus-visible, .options summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+button.day:disabled { cursor: default; opacity: 0.65; }
+.hint { margin: 7px 0 0; color: var(--muted-foreground); font-size: 11px; line-height: 1.7; }
+.options { margin-top: 12px; }
+.options summary { min-height: 44px; padding: 12px 0; color: var(--foreground); font-size: 12px; font-weight: 600; cursor: pointer; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 15px; }
+.presets button { min-height: 36px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--foreground); background: var(--card); font-size: 11px; cursor: pointer; }
+.presets button:hover:not(:disabled) { background: var(--muted); }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.fields label { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
+.fields label > span { font-size: 11px; color: var(--muted-foreground); }
+.fields input, .fields select { width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border: 1px solid var(--input); border-radius: 8px; background: var(--background); color: var(--foreground); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; caret-color: var(--primary); }
+.fields input:disabled, .fields select:disabled, .presets button:disabled { opacity: 0.6; cursor: default; }
+.wide { grid-column: 1 / -1; }
+.interval { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.interval input { width: 65px; }
+.interval > span { font-size: 11px; color: var(--muted-foreground); }
+.optional { font-weight: 400; }
+.preview { margin: 13px 0 0; color: var(--foreground); font-size: 12px; line-height: 1.8; font-variant-numeric: tabular-nums; }
+.preview > span { display: block; color: var(--muted-foreground); font-size: 11px; }
+.error { margin: 10px 0 0; color: var(--destructive); font-size: 12px; line-height: 1.7; }
+@media (max-width: 480px) {
+  .fields input, .fields select { font-size: 16px; }
+  .presets button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .day { transition: none; } }

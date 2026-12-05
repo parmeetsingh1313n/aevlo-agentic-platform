@@ -3,14 +3,37 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { SessionProvider } from "next-auth/react";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { loadAgentSpace } = loadModule("lib/agent-space.ts");
 const { toAgentListEntries } = loadModule("lib/workspace-ui.ts");
+const { ChatComposer } = loadModule("components/custom/agent-space/chat-composer.tsx");
+const { ChatPanel } = loadModule("components/custom/agent-space/chat-panel.tsx");
+
+function renderComposer(overrides = {}) {
+  return renderToStaticMarkup(React.createElement(ChatComposer, {
+    active: true, pending: false, failed: false, dirty: false, capacityReached: false,
+    draft: "Check attendance on the student portal.", onDraft() {}, onSend: () => true,
+    ...overrides,
+  }));
+}
+
+function renderedButton(html, label) {
+  return [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map(([button]) => button)
+    .find((button) => button.includes(`aria-label="${label}"`) || button.replace(/<[^>]*>/g, "").trim() === label);
+}
+
+function assertButtonEnabled(html, label, enabled) {
+  const button = renderedButton(html, label);
+  assert.ok(button, `The ${label} button must be present.`);
+  const openingTag = button.slice(0, button.indexOf(">") + 1);
+  assert.equal(/\sdisabled(?:=|\s|>)/.test(openingTag), !enabled, `${label} enabled state`);
+}
 
 function renderAgentView(View, props) {
   const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch: async () => {} };
-  return renderToStaticMarkup(React.createElement(AppRouterContext.Provider, { value: router }, React.createElement(View, props)));
+  return renderToStaticMarkup(React.createElement(SessionProvider, { session: { user: { email: "owner@example.test" }, expires: "2035-01-01T00:00:00.000Z" } }, React.createElement(AppRouterContext.Provider, { value: router }, React.createElement(View, props))));
 }
 
 const agent = {
@@ -82,6 +105,11 @@ test("the agent space view shows the saved name, avatar, and instructions", asyn
   assert.match(html, /Summarize my inbox every morning\./);
   assert.match(html, /api\.dicebear\.com\/10\.x\/gaze\/svg/);
   assert.equal((html.match(/<h1(?:\s|>)/g) ?? []).length, 1);
+  assert.match(html, /aria-label="Open agent browser"/);
+  assert.match(html, /aria-label="Agent browsers"/);
+  assert.match(html, /Local Playwright/);
+  assert.match(html, /Cloud Browserbase/);
+  assert.doesNotMatch(html, /VM desktop|E2B|Desktop setup/i);
 });
 
 test("the agent space starts by loading owned history and explains saved instructions and restoration", async () => {
@@ -120,4 +148,72 @@ test("the workspace not-found page offers a way back to the workspace", async ()
   const html = renderToStaticMarkup(React.createElement(NotFound));
   assert.match(html, /href="\/workspace"/);
   assert.match(html, /find that agent/i);
+});
+
+test("a chat error allows a fresh message while preserving composer guards", () => {
+  assertButtonEnabled(renderComposer({ failed: true }), "Send message", true);
+  for (const blocked of [
+    { active: false }, { capacityReached: true }, { historyLoading: true },
+    { historyUnavailable: true }, { draft: "   " },
+  ]) {
+    assertButtonEnabled(renderComposer({ failed: true, ...blocked }), "Send message", false);
+  }
+});
+
+test("an active ordinary response offers Stop and an enabled correction", () => {
+  const html = renderComposer({ pending: true, correctionAllowed: true, onStop() {} });
+  assertButtonEnabled(html, "Stop", true);
+  assertButtonEnabled(html, "Stop and send", true);
+  assert.match(html, /Awaiting reply/);
+  assert.doesNotMatch(html, /aria-label="Send message"/);
+});
+
+test("stopping locks both response controls until cancellation is confirmed", () => {
+  for (const pending of [true, false]) {
+    const html = renderComposer({ pending, stopping: true, correctionAllowed: true, onStop() {} });
+    assertButtonEnabled(html, "Stop", false);
+    assertButtonEnabled(html, pending ? "Stop and send" : "Send message", false);
+    assert.match(html, /role="status"[^>]*>[\s\S]*?Stopping…/);
+    assert.doesNotMatch(html, /Awaiting reply/);
+  }
+});
+
+test("credential submission locks ordinary Send and omits generic Stop", () => {
+  const html = renderComposer({ pending: true, correctionAllowed: false, onStop() {} });
+  assertButtonEnabled(html, "Send message", false);
+  assert.equal(renderedButton(html, "Stop"), undefined);
+  assert.doesNotMatch(html, /Stop and send/);
+});
+
+test("question cards stay locked during errors, execution, and cancellation", () => {
+  const interaction = {
+    id: "portal-choice",
+    questions: [{ id: "website", prompt: "Which portal should I open?", mode: "single", options: [
+      { id: "student", label: "Student portal" }, { id: "university", label: "University website" },
+    ] }],
+  };
+  assert.doesNotMatch(renderComposer({ interaction }), /<fieldset\b[^>]*\sdisabled(?:=|\s|>)/);
+  for (const blocked of [{ failed: true }, { pending: true, correctionAllowed: true }, { stopping: true }]) {
+    assert.match(renderComposer({ interaction, ...blocked }), /<fieldset\b[^>]*\sdisabled(?:=|\s|>)/);
+  }
+});
+
+test("chat error recovery explains how to continue within the same conversation", () => {
+  const props = {
+    agentId: agent.agentId, agent, active: true, example: false,
+    messages: [{ id: "task", role: "user", text: "Fetch my attendance." }],
+    pending: false, error: "The model provider took too long.", dirty: false,
+    capacityReached: false, draft: "Use this student portal instead.",
+    onDraft() {}, onSend: () => true, onExample() {}, onRetry: () => true, onNewConversation() {},
+  };
+  for (const retryable of [true, false]) {
+    const html = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, retryable }));
+    assertButtonEnabled(html, "Send message", true);
+    assert.match(html, /send a new message or correction/i);
+    assert.doesNotMatch(html, /then start a new conversation|Or start a new conversation|in the new conversation/);
+    if (!retryable) assert.match(html, /actions that may have completed before repeating/);
+  }
+  const unavailable = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, retryable: false, errorReason: "execution-choice-unavailable" }));
+  assert.match(unavailable, /Resend your full task here/);
+  assertButtonEnabled(unavailable, "Send message", true);
 });
