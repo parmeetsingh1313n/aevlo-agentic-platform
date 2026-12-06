@@ -402,11 +402,16 @@ test("method cards expose three named controls, availability reasons and accessi
 test("saved selections and superseded method cards are read-only and model text remains inert", () => {
   for (const props of [...modes.map(selectedMode => ({ selectedMode })), { superseded: true }, { disabled: true }, {}]) {
     const html = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { choice: choice(), ...props }));
-    assert.equal((html.match(/<button[^>]*disabled/g) ?? []).length, 3);
     if (props.selectedMode) {
+      assert.equal((html.match(/<button/g) ?? []).length, 0);
+      assert.match(html, /aria-label="Selected execution method"/);
+      assert.match(html, /role="status"/);
+      assert.match(html, /data-agent-execution-choice-id=/);
       assert.ok(html.includes(`${executionLabels[props.selectedMode]} selected.`));
       assert.equal((html.match(/data-selected="true"/g) ?? []).length, 1);
       assert.doesNotMatch(html, /will continue/);
+    } else {
+      assert.equal((html.match(/<button[^>]*disabled/g) ?? []).length, 3);
     }
     if (props.superseded) {
       assert.match(html, /replaced this one/);
@@ -416,6 +421,18 @@ test("saved selections and superseded method cards are read-only and model text 
   const html = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { choice: choice({ summary: '<script>alert("unsafe")</script>' }), onChoose: () => false }));
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script/);
+});
+
+test("method choice dismissal is available only in the composer dock without adding another selection step", () => {
+  const props = { choice: choice(), onChoose: () => true, onDismiss: () => {} };
+  const inline = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, props));
+  assert.equal((inline.match(/<button/g) ?? []).length, 3);
+  assert.doesNotMatch(inline, /Dismiss method choices|type="radio"|role="radio"/);
+
+  const docked = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { ...props, docked: true }));
+  assert.match(docked, /class="(?:[^" ]+ )*docked(?: [^" ]+)*"/);
+  assert.match(docked, /aria-label="Dismiss method choices and write a message"/);
+  assert.equal((docked.match(/<button/g) ?? []).length, 4);
 });
 
 test("only the next real server-stamped selection restores its mode, across routine results", () => {

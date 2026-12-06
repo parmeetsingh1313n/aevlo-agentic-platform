@@ -9,7 +9,7 @@ import { AgentChatError } from "@/lib/agent-chat-validation";
 import { createAgentChatToolsLoader } from "@/lib/agent-chat-tools";
 import { getRoutineForUser } from "@/db/routines";
 import { saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
-import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution } from "@/db/agent-chat-history";
+import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution, recordAgentChatExecution } from "@/db/agent-chat-history";
 import { assessAgentTask } from "@/lib/agent-task-assessment";
 import { browserProviderConfigured } from "@/lib/browser-runtime";
 import { loadBrowserTools } from "@/lib/browser-tools";
@@ -65,6 +65,7 @@ export const POST = createAgentChatHandler({
   discardContinuation: discardAgentContinuation,
   revokeContinuations: revokeAgentContinuations,
   reserveHistory: reserveAgentChatTurn,
+  recordExecution: recordAgentChatExecution,
   finishHistory: finishAgentChatTurn,
   failHistory: failAgentChatTurn,
   cancelHistory: cancelAgentChatTurn,

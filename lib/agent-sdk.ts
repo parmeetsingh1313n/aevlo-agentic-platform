@@ -25,7 +25,7 @@ export const AGENT_TIMEOUT_MS = 960_000;
 export const SCHEDULED_AGENT_MAX_TURNS = 20;
 const readOnlyDiscoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 export type ExecutableAgent = { name: string; description: string | null };
-export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask };
+export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; steering?: boolean };
 export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; awaitingBrowserInput?: true };
 
 type Options = {
@@ -222,6 +222,7 @@ export function createAgentExecutor(options: Options = {}) {
         instructions: [scheduled ? buildScheduledAgentInstructions(savedAgent, scheduled, serverTime) : buildAgentInstructions(savedAgent, { availableTools: executableTools.flatMap((tool) => tool.type === "function" ? [tool.name] : []), nativeQuestionTool: true,
           ...(planning?.browserAvailability ? { browserAvailability: planning.browserAvailability } : {}),
           ...(planning?.executionTask ? { executionTask: planning.executionTask } : {}),
+          ...(planning?.executionPreference ? { executionPreference: planning.executionPreference } : {}), ...(planning?.steering ? { steering: true } : {}),
           ...(planning?.resumingTask ? { resumingTask: planning.resumingTask } : {}),
           ...(planning ? { routinePlanning: { catalog: planning.toolCatalog, timezone: validTimezone(planning.timezone) ? planning.timezone : "UTC",
             toolReadiness: planning.toolReadiness, editingRoutine: routedEditingRoutine, routineEditFeedback: routedFeedback, serverTime } } : {}) }), emailRouting.instructions].filter(Boolean).join("\n\n"),

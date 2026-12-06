@@ -8,6 +8,7 @@ export const executionLabels: Record<ExecutionMode, string> = {
 const executionChoiceSchema = z.object({
   id: z.string().uuid(),
   summary: z.string().trim().min(1).max(1200),
+  scope: z.string().trim().min(1).max(16000).optional(),
   timezone: z.string().min(1).max(80).optional(),
   options: z.array(z.object({
     id: executionModeSchema, label: z.string().min(1).max(80), description: z.string().min(1).max(400),
@@ -17,7 +18,14 @@ const executionChoiceSchema = z.object({
   options.every(({ id, label }) => label === executionLabels[id]) &&
   options.some(({ id }) => id === "playwright") && options.some(({ id }) => id === "browserbase"));
 export type ExecutionChoice = z.infer<typeof executionChoiceSchema>;
-export const executionTaskSchema = z.object({ mode: executionModeSchema, summary: z.string().trim().min(1).max(1200), scope: z.string().trim().min(1).max(16000).optional() }).strict();
+export const executionTaskSchema = z.object({
+  mode: executionModeSchema, summary: z.string().trim().min(1).max(1200), scope: z.string().trim().min(1).max(16000).optional(),
+  connectedTools: z.array(z.string().min(1).max(180)).min(1).max(60).optional(),
+  // Unassessed steering messages are candidates, never dispatch authority.
+  pendingInstructions: z.array(z.string().trim().min(1).max(4000)).min(1).max(40).optional(),
+  methodPending: z.literal(true).optional(),
+}).strict().refine(task => (!task.connectedTools || task.mode === "automatic" && new Set(task.connectedTools).size === task.connectedTools.length) &&
+  (task.pendingInstructions?.reduce((size, instruction) => size + instruction.length, 0) ?? 0) <= 16000);
 export type ExecutionTask = z.infer<typeof executionTaskSchema>;
 export function parseExecutionTask(value: unknown): ExecutionTask | null {
   const parsed = executionTaskSchema.safeParse(value);

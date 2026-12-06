@@ -141,7 +141,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     listeners.forEach((listener) => listener());
     return true;
   }
-  async function execute(controller: AbortController, requestId: string, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }) {
+  async function execute(controller: AbortController, requestId: string, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }, steeringRequestId?: string) {
     // Routine edit requests only collect details and produce drafts. They never
     // dispatch connected actions, so a lost reply can be retried safely.
     const editingRoutineId = continuationId ? undefined : state.editRoutineId;
@@ -158,7 +158,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(selection ? { agentId, executionChoiceId: selection.choiceId, executionMode: selection.mode } : continuationId ? { agentId, continuationId } : { agentId, messages, timezone,
-          ...(state.editRoutineId ? { editRoutineId: state.editRoutineId } : {}),
+          ...(state.editRoutineId ? { editRoutineId: state.editRoutineId } : {}), ...(steeringRequestId && !state.editRoutineId ? { steeringRequestId } : {}),
           ...(state.messages.at(-1)?.routineEditFeedback ? { routineEditFeedback: state.messages.at(-1)?.routineEditFeedback } : {}) }),
           requestId, ...(persistHistory ? { historyRevision } : {}) }),
         cache: "no-store",
@@ -234,7 +234,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       }
     }
   }
-  function begin(action: Extract<AgentPreviewAction, { type: "send" }> | { type: "retry" }, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }) {
+  function begin(action: Extract<AgentPreviewAction, { type: "send" }> | { type: "retry" }, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }, steeringRequestId?: string) {
     if (request || loginRequest || stopRequest || state.stopping || state.pending || persistHistory && (state.historyLoading || state.historyError || !historyRevision)) return false;
     const next = agentPreviewReducer(state, action);
     if (!next.pending) {
@@ -251,7 +251,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       state = { ...state, waitingForTools: undefined };
     } else if (action.type === "send") cancelWaiting(!persistHistory);
     update(action);
-    if (request === controller) void execute(controller, requestId, continuationId, selection);
+    if (request === controller) void execute(controller, requestId, continuationId, selection, steeringRequestId);
     return true;
   }
   function stop(): Promise<boolean> {
@@ -440,8 +440,9 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       if (state.pending && !activeRequestId) return false;
       if (request || state.pending || activeRequestId) {
         // Accept one correction and preserve it if shutdown or history sync fails.
+        const steeringRequestId = activeRequestId;
         void stop().then(stopped => {
-          if (!stopped || !begin({ type: "send", text })) {
+          if (!stopped || !begin({ type: "send", text }, undefined, undefined, steeringRequestId)) {
             state = { ...state, recoveredDraft: text, syncNotice: "Your correction was not sent. Review the current request and resend your draft." }; publish();
           } else { reportedRoutineIssues.clear(); queuedRoutineFeedback = undefined; }
         });

@@ -198,6 +198,38 @@ test("question cards stay locked during errors, execution, and cancellation", ()
   }
 });
 
+test("pending method and credential cards appear once in the composer and survive routine results", () => {
+  const id = "22222222-2222-4222-8222-222222222222";
+  const inputs = [
+    { executionChoice: { id, summary: "Read current attendance.", timezone: "Asia/Kolkata", options: [
+      { id: "automatic", label: "Act automatically", description: "Choose suitable tools.", available: true },
+      { id: "playwright", label: "Local Playwright", description: "Use the local browser.", available: true },
+      { id: "browserbase", label: "Cloud Browserbase", description: "Use the cloud browser.", available: true },
+    ] }, marker: "data-agent-execution-choice-id" },
+    { browserLogin: { id, provider: "browserbase", origin: "https://portal.example.test", siteLabel: "Student portal", captcha: { kind: "image" } }, marker: "data-agent-browser-login-id" },
+  ];
+  for (const { marker, ...input } of inputs) {
+    const props = { agentId: agent.agentId, agent, active: true, example: false,
+      messages: [{ id: "task", role: "user", text: "Read attendance." }, { id: "input", role: "assistant", text: "Provide your input.", ...input },
+        { id: "routine", role: "assistant", text: "A separate routine finished.", source: { runId: "fixture-run", name: "Daily check" } }],
+      pending: false, error: "", dirty: false, capacityReached: false, draft: "",
+      onDraft() {}, onSend: () => true, onChooseExecution: () => true, onSubmitBrowserLogin: async () => ({ ok: true, continued: true }),
+      onExample() {}, onRetry: () => true, onNewConversation() {} };
+    const html = renderToStaticMarkup(React.createElement(ChatPanel, props));
+    assert.equal((html.match(new RegExp(`${marker}="${id}"`, "g")) ?? []).length, 1);
+    const dockIndex = html.indexOf(`data-agent-input-dock="${id}"`);
+    assert.ok(dockIndex >= 0, "The pending card belongs to the composer enclosure.");
+    assert.ok(html.indexOf(`${marker}="${id}"`) > dockIndex);
+    assert.ok(html.indexOf(`${marker}="${id}"`) < html.indexOf('aria-label="Agent conversation"'));
+    const superseded = renderToStaticMarkup(React.createElement(ChatPanel, { ...props,
+      messages: [...props.messages, { id: "correction", role: "user", text: "Use another portal." }] }));
+    assert.doesNotMatch(superseded, /data-agent-input-dock=/, "A later user turn must retire the old dock.");
+    const replacedByReply = renderToStaticMarkup(React.createElement(ChatPanel, { ...props,
+      messages: [...props.messages, { id: "replacement", role: "assistant", text: "This task has moved on." }] }));
+    assert.doesNotMatch(replacedByReply, /data-agent-input-dock=/, "A later task reply must retire method and sign-in docks too.");
+  }
+});
+
 test("chat error recovery explains how to continue within the same conversation", () => {
   const props = {
     agentId: agent.agentId, agent, active: true, example: false,

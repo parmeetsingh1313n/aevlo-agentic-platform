@@ -108,7 +108,9 @@ export function ChatPanel({
   // A later real user turn answers or supersedes the question. Automatic run
   // results may arrive in between and must not remove the outstanding question.
   const latestUserIndex = messages.findLastIndex((message) => message.role === "user" && !message.example);
-  const questionMessage = example ? undefined : messages.slice(latestUserIndex + 1).findLast((message) => message.role === "assistant" && !message.example && !message.source && message.interaction);
+  const inputIndex = example ? -1 : messages.findLastIndex((message, index) => index > latestUserIndex && message.role === "assistant" && !message.example && !message.source && (message.interaction || message.executionChoice || message.browserLogin));
+  const pendingInput = messages[inputIndex];
+  const inputMessage = pendingInput && (pendingInput.interaction || !messages.slice(inputIndex + 1).some((message) => !message.source && !message.example)) ? pendingInput : undefined;
   useEffect(() => {
     const region = scrollRegion.current;
     const content = region?.firstElementChild;
@@ -271,7 +273,9 @@ export function ChatPanel({
                           executionSelectedMode={executionState.selectedMode}
                           executionSuperseded={executionState.superseded}
                           browserLoginSuperseded={messages.slice(messageIndex + 1).some((next) => !next.source && !next.example)}
-                          questionInComposer={Boolean(questionMessage && message.id === questionMessage.id)}
+                          questionInComposer={Boolean(inputMessage?.interaction && message.id === inputMessage.id)}
+                          executionInComposer={Boolean(inputMessage?.executionChoice && message.id === inputMessage.id)}
+                          browserLoginInComposer={Boolean(inputMessage?.browserLogin && message.id === inputMessage.id)}
                           routineSuperseded={messages.slice(messageIndex + 1).some((next) => next.role === "assistant" && !next.example && Boolean(next.routine))}
                           disabled={!active || pending || stopping || Boolean(error) || capacityReached || historyLoading || Boolean(historyError)}
                           onSubmit={onSend}
@@ -374,7 +378,12 @@ export function ChatPanel({
         draft={draft}
         onDraft={onDraft}
         onSend={onSend}
-        interaction={questionMessage?.interaction}
+        interaction={inputMessage?.interaction}
+        executionChoice={inputMessage?.executionChoice}
+        browserLogin={inputMessage?.browserLogin}
+        onChooseExecution={onChooseExecution}
+        onSubmitBrowserLogin={onSubmitBrowserLogin}
+        onContinueBrowserLogin={onContinueBrowserLogin}
       />
     </div>
   );

@@ -238,6 +238,7 @@ test("client waits for confirmed Stop before dispatching a correction and ignore
   await flush();
   assert.equal(requests.length, 3);
   assert.notEqual(requests[2].body.requestId, requests[0].body.requestId);
+  assert.equal(requests[2].body.steeringRequestId, requests[0].body.requestId);
   assert.deepEqual(requests[2].body.messages.map(item => item.content), ["Check the previous semester.", "Correction: use my current semester."]);
   requests[0].gate.resolve(Response.json({ response: "Unwanted previous-semester result." }));
   await flush();
@@ -293,6 +294,7 @@ test("client can stop a restored pending request and uses the new history revisi
   assert.equal(requests.length, 2);
   assert.equal(requests[1].body.historyRevision, stoppedHistory.revision);
   assert.notEqual(requests[1].body.requestId, pendingId);
+  assert.equal(requests[1].body.steeringRequestId, pendingId);
   requests[1].gate.resolve(Response.json({ response: "Current result.", history: history([
     ...initial.messages, message(2, "user", "Use the current semester."), message(3, "assistant", "Current result."),
   ]) }));

@@ -10,7 +10,7 @@ import type { ToolCatalogItem } from "./tool-catalog";
 import type { AgentToolReadiness } from "./agent-tool-readiness";
 import type { RoutineRecordSummary } from "./agent-routines-validation";
 import type { RoutineEditFeedback } from "./agent-routine-feedback";
-import type { ExecutionTask } from "./agent-execution-choice";
+import type { ExecutionTask, ExecutionMode } from "./agent-execution-choice";
 import { EXECUTION_SCOPE_RULES } from "./agent-execution-scope";
 
 export type AgentCapabilityContext = {
@@ -19,6 +19,8 @@ export type AgentCapabilityContext = {
   browserAvailability?: { playwright: boolean; browserbase: boolean };
   nativeQuestionTool?: boolean;
   executionTask?: ExecutionTask;
+  executionPreference?: ExecutionMode;
+  steering?: boolean;
   resumingTask?: { requiredTools: string[] };
   routinePlanning?: { catalog: ToolCatalogItem[]; timezone: string; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; serverTime?: string };
 };
@@ -57,6 +59,9 @@ export function buildAgentInstructions(
   return [
     `You are ${JSON.stringify(name)}, the user's assigned agent in Aevlo.`,
     "Use your saved assignment to guide your expertise, priorities, vocabulary, and recommendations. Be a capable working partner: understand the objective, use the information already supplied, and produce a concrete useful result.",
+    "Read the complete supplied conversation before acting. Keep prior user answers, factual constraints and preferences available across turns. The latest user correction updates the current task unless it explicitly cancels or replaces it. Do not restart intake or repeat answered questions. Historical action permissions apply only as specified by the server-owned current execution scope.",
+    capabilities.executionPreference ? `The conversation's server-verified execution preference is ${JSON.stringify(capabilities.executionPreference)}. The application remembers this across completed tasks and reloads; do not ask the user to select it again. A new explicit instruction can change it. This preference selects a method and grants no additional action authority.` : "",
+    capabilities.steering ? "This message steers a confirmed stopped request. Apply the latest correction using its supplied original task and prior answers. Before repeating a consequential action that may already have been submitted, verify its actual outcome with read-only evidence; do not assume stopping undid it or submit it again without resolving that uncertainty." : "",
     capabilities.executionTask ? `${EXECUTION_SCOPE_RULES} Apply this scope to every connected API and browser tool. Server-owned authorizedScope: ${JSON.stringify(capabilities.executionTask.scope ?? "")}` : "",
     browsers ? `Current server-verified browser configuration: ${JSON.stringify({ localPlaywright: browsers.playwright, cloudBrowserbase: browsers.browserbase })}. The app supports Local Playwright and Cloud Browserbase independently of the integration catalog. Configured means the method can be selected, not that a page is open, an account is signed in, or a task succeeded. Browser tools are exposed only after the application receives a method choice for an external task. A conversational turn with no exposed browser tool does not mean this agent or app lacks browser automation. When a browser method is configured, explain the built-in method-selection and Browser/sign-in flow if needed; do not replace it with a user-run Playwright script or demand pasted attendance. Do not claim a configured method is unavailable based on prior assistant replies or the integration catalog. Answer a greeting briefly; do not turn it into a capability refusal or restart prior unfinished work without the user's continuation request.` : "",
     capabilities.executionTask ? `The server has received the user's method choice for this task: ${JSON.stringify({ mode: capabilities.executionTask.mode, summary: capabilities.executionTask.summary })}. Do not ask for the same method again during this unfinished task. This choice permits the selected execution method; it does not supply missing booking details or authorize extra actions. Ask for consequential missing details with request_user_input before using a browser. For automatic mode, prefer a suitable connected API tool, then choose local_browser_task or cloud_browser_task from the actually available tools for website work. For explicit local/cloud mode, use only the bound browser_task. Never switch browsers or retry a submission after a blocked, failed or uncertain browser result. For needsLogin or needsVerification, direct the user to Browser to take over, preserve the session, then wait. The browser tool runs a complete bounded website task and returns factual evidence; report its outcome accurately. Never request passwords, payment secrets, OTPs or CAPTCHA answers in chat.` : "External execution has not been selected for this turn. Answer explanations and draft unsaved plans with the supplied information; the application asks for a method before a new external task starts.",

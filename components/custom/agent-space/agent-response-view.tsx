@@ -14,7 +14,7 @@ import { BrowserLoginCard } from "./browser-login-card";
 
 type Response = { response: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge };
 
-export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin }: {
+export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, executionInComposer = false, browserLoginInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin }: {
   agentId: string;
   response: Response;
   disabled?: boolean;
@@ -23,6 +23,8 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
   executionSuperseded?: boolean;
   browserLoginSuperseded?: boolean;
   questionInComposer?: boolean;
+  executionInComposer?: boolean;
+  browserLoginInComposer?: boolean;
   routineSuperseded?: boolean;
   animate?: boolean;
   onSubmit: (message: string) => boolean;
@@ -34,8 +36,8 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
   return (
     <>
       {response.response && <AgentMarkdown text={response.response} animate={animate && !response.interaction && !response.executionChoice && !response.browserLogin && !response.routine && !tools.length} />}
-      {response.executionChoice && <ExecutionChoiceCard choice={response.executionChoice} disabled={disabled} selectedMode={executionSelectedMode} superseded={executionSuperseded} onChoose={onChooseExecution} />}
-      {response.browserLogin && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
+      {response.executionChoice && !executionInComposer && <ExecutionChoiceCard choice={response.executionChoice} disabled={disabled} selectedMode={executionSelectedMode} superseded={executionSuperseded} onChoose={onChooseExecution} />}
+      {response.browserLogin && !browserLoginInComposer && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
       {response.interaction && !questionInComposer && <AgentQuestionCard interaction={response.interaction} disabled={disabled} answered={answered} onSubmit={onSubmit} />}
       {response.routine && <AgentRoutineCard agentId={agentId} routine={response.routine} disabled={disabled || routineSuperseded} />}
       {tools.map((tool) => <ToolSuggestionCard key={tool.slug} agentId={agentId} tool={tool} disabled={disabled} />)}

@@ -39,6 +39,188 @@ function fixture(overrides = {}) {
   return { handler, calls };
 }
 
+const savedPreference = (mode) => ({ revision, pending: false, error: "", retryable: true, messages: [
+  { id: 1, role: "user", text: "Read my prior portal attendance.", example: false, createdAt: new Date().toISOString() },
+  { id: 2, role: "assistant", text: "Attendance verified.", executionPreference: mode, example: false, createdAt: new Date().toISOString() },
+] });
+
+test("completed browser choice persists independently of unfinished task authority", async () => {
+  const f = fixture();
+  const reply = await (await f.handler(request(selection("playwright")))).json();
+  assert.equal(reply.executionPreference, "playwright");
+  assert.equal(reply.executionTask, undefined);
+});
+
+test("owner-verified saved preference routes a new task after reload without repeating the chooser", async () => {
+  const f = fixture({ reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID() }) });
+  const reply = await (await f.handler(request(body({ historyRevision: revision, requestId: randomUUID() })))).json();
+  assert.equal(reply.executionChoice, undefined);
+  assert.equal(reply.executionPreference, "playwright");
+  assert.equal(f.calls.execute.length, 1);
+  assert.equal(f.calls.execute[0].planning.executionTask.mode, "playwright");
+  assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [taskText]);
+});
+
+test("explicit local and cloud instructions choose the browser without another method question", async () => {
+  for (const [text, mode] of [
+    ["Fetch portal attendance locally.", "playwright"],
+    ["Use Playwright to fetch portal attendance.", "playwright"],
+    ["Fetch portal attendance, I am here.", "playwright"],
+    ["Fetch portal attendance, my system is running.", "playwright"],
+    ["Use browser agent to fetch portal attendance.", "browserbase"],
+    ["Fetch portal attendance, do it I am going.", "browserbase"],
+    ["Switch to Browserbase and fetch portal attendance.", "browserbase"],
+  ]) {
+    const f = fixture();
+    const reply = await (await f.handler(request(body({ messages: [{ role: "user", content: text }] })))).json();
+    assert.equal(reply.executionChoice, undefined, text);
+    assert.equal(f.calls.execute.length, 1, text);
+    assert.equal(f.calls.execute[0].planning.executionTask.mode, mode, text);
+    assert.equal(reply.executionPreference, mode, text);
+  }
+});
+
+test("latest explicit browser switch overrides remembered preference and retains same-task scope", async () => {
+  const original = "Read only current-semester attendance at https://portal.example.invalid.";
+  const activeTask = { mode: "playwright", summary: "Read portal attendance", scope: createExecutionScope([original]) };
+  const f = fixture({ getActiveExecution: async () => activeTask,
+    reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID() }),
+    assessTask: async () => ({ kind: "task", summary: "Read portal attendance with cloud browser", matchingTools: [], continuesTask: true }) });
+  const correction = "Use Browserbase for this task.";
+  const reply = await (await f.handler(request(body({ messages: [{ role: "user", content: correction }] })))).json();
+  assert.equal(reply.executionPreference, "browserbase");
+  assert.equal(f.calls.execute[0].planning.executionTask.mode, "browserbase");
+  assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [original, correction]);
+});
+
+test("suitable connected tools route automatically without changing a remembered browser preference", async () => {
+  const f = fixture({ reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID() }),
+    assessTask: async () => ({ kind: "task", summary: "Read mail with connected Gmail", matchingTools: ["connected_api"], prefersConnectedTools: true }) });
+  const reply = await (await f.handler(request(body({ messages: [{ role: "user", content: "Use my connected Gmail tool to read today's messages." }] })))).json();
+  assert.equal(reply.executionChoice, undefined);
+  assert.deepEqual(plain(f.calls.execute[0].tools.map(tool => tool.name)), ["connected_api"]);
+  assert.equal(reply.executionPreference, "playwright");
+});
+
+test("first task uses a suitable connected tool automatically when no browser preference exists", async () => {
+  const f = fixture({ assessTask: async () => ({ kind: "task", summary: "Read mail", matchingTools: ["connected_api"] }) });
+  const reply = await (await f.handler(request(body()))).json();
+  assert.equal(reply.executionChoice, undefined);
+  assert.deepEqual(plain(f.calls.execute[0].tools.map(tool => tool.name)), ["connected_api"]);
+});
+
+test("discussion of browser options never executes external actions or overwrites preference", async () => {
+  const f = fixture({ reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID() }),
+    assessTask: async () => ({ kind: "conversation", summary: "Explain Browserbase", matchingTools: [] }) });
+  const reply = await (await f.handler(request(body({ messages: [{ role: "user", content: "Can Browserbase replace Playwright? Explain 'use browser agent'." }] })))).json();
+  assert.deepEqual(plain(f.calls.execute[0].tools), []);
+  assert.equal(reply.executionPreference, "playwright");
+  assert.equal(f.calls.browserTools.length, 0);
+});
+
+test("client and executor cannot forge a conversation execution preference", async () => {
+  const f = fixture({ assessTask: async () => ({ kind: "conversation", summary: "Explain", matchingTools: [] }),
+    execute: async () => ({ response: "Explained.", executionPreference: "browserbase" }) });
+  const reply = await (await f.handler(request(body({ executionPreference: "playwright" })))).json();
+  assert.equal(reply.executionPreference, undefined);
+});
+
+test("confirmed steering reuses recorded original task and prior answers before applying the correction", async () => {
+  const original = "Fetch verified current-semester attendance, with attended and total counts.";
+  const task = { mode: "playwright", summary: "Fetch attendance", scope: createExecutionScope([original]) };
+  const f = fixture({ reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID(), steeringTask: task }),
+    assessTask: async (messages, context) => { assert.deepEqual(plain(context.activeTask), task); assert.equal(context.steering, true); return { kind: "task", summary: "Fetch subject-wise attendance", matchingTools: [], continuesTask: true }; } });
+  const correction = "Also include subject-wise percentages.";
+  const reply = await (await f.handler(request(body({ requestId: randomUUID(), historyRevision: revision, steeringRequestId: randomUUID(), messages: [{ role: "user", content: correction }] })))).json();
+  assert.equal(reply.executionChoice, undefined);
+  assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [original, correction]);
+});
+
+test("connected-tool-only execution survives a same-task clarification", async () => {
+  const activeTask = { mode: "automatic", summary: "Read connected mail", scope: createExecutionScope(["Use my connected mail tool to read messages."]), connectedTools: ["connected_api"] };
+  const f = fixture({ getActiveExecution: async () => activeTask,
+    assessTask: async () => ({ kind: "task", summary: "Read today's mail", matchingTools: ["connected_api"], continuesTask: true }) });
+  const response = await f.handler(request(body({ messages: [{ role: "user", content: "Today." }] })));
+  assert.equal(response.status, 200);
+  assert.deepEqual(plain(f.calls.execute[0].tools.map(tool => tool.name)), ["connected_api"]);
+  assert.equal(f.calls.browserTools.length, 0);
+});
+
+test("negated browser instructions do not override explicit connected-tool routing", async () => {
+  for (const text of ["Don't use the cloud browser; use my connected Gmail tool.", "Do not use the local browser; use my connected Gmail tool."]) {
+    const f = fixture({ assessTask: async () => ({ kind: "task", summary: "Read connected mail", matchingTools: ["connected_api"], prefersConnectedTools: true }) });
+    const response = await f.handler(request(body({ messages: [{ role: "user", content: text }] })));
+    assert.equal(response.status, 200);
+    assert.deepEqual(plain(f.calls.execute[0].tools.map(tool => tool.name)), ["connected_api"], text);
+    assert.equal(f.calls.browserTools.length, 0);
+  }
+});
+
+test("a paused-task follow-up retains original scope when its assessment is interrupted and steered", async () => {
+  const original = "Read verified attendance for my current semester.";
+  const task = { mode: "playwright", summary: "Read attendance", scope: createExecutionScope([original]) };
+  let recorded;
+  const firstCorrection = "Include attended and total classes.";
+  const first = fixture({ getActiveExecution: async () => task,
+    reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID() }),
+    recordExecution: async (_email, _id, _requestId, context) => { recorded = plain(context); },
+    assessTask: async () => { throw new AgentChatError("Stopped. Run interrupted.", 499, false); } });
+  const firstResponse = await first.handler(request(body({ requestId: randomUUID(), messages: [{ role: "user", content: firstCorrection }] })));
+  assert.equal(firstResponse.status, 499);
+  assert.ok(recorded, "The original context must survive an interruption during assessment.");
+  assert.deepEqual(JSON.parse(recorded.scope).currentTaskInstructions, [original]);
+  assert.deepEqual(recorded.pendingInstructions, [firstCorrection]);
+  const secondCorrection = "Also show subject-wise percentages.";
+  const second = fixture({ reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID(), steeringTask: recorded }),
+    assessTask: async () => ({ kind: "task", summary: "Read complete attendance", matchingTools: [], continuesTask: true }) });
+  const secondResponse = await second.handler(request(body({ requestId: randomUUID(), steeringRequestId: randomUUID(), messages: [{ role: "user", content: secondCorrection }] })));
+  assert.equal(secondResponse.status, 200);
+  assert.deepEqual(JSON.parse(second.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [original, firstCorrection, secondCorrection]);
+  assert.equal(second.calls.execute[0].planning.executionTask.pendingInstructions, undefined);
+});
+
+test("a pending browser switch survives interruption before assessment", async () => {
+  const original = "Read my verified attendance with attended and total counts.";
+  const task = { mode: "playwright", summary: "Read attendance", scope: createExecutionScope([original]), pendingInstructions: ["Use Browserbase for this task."] };
+  const f = fixture({ reserveHistory: async () => ({ history: savedPreference("playwright"), requestId: randomUUID(), steeringTask: task }),
+    assessTask: async () => ({ kind: "task", summary: "Read subject-wise attendance", matchingTools: [], continuesTask: true }) });
+  const correction = "Include subject-wise percentages too.";
+  const response = await f.handler(request(body({ requestId: randomUUID(), steeringRequestId: randomUUID(), messages: [{ role: "user", content: correction }] })));
+  assert.equal(response.status, 200);
+  assert.equal(f.calls.execute[0].planning.executionTask.mode, "browserbase");
+  assert.equal((await response.json()).executionPreference, "browserbase");
+  assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [original, "Use Browserbase for this task.", correction]);
+});
+
+test("steering an initial unassessed task preserves its objective without inventing a browser preference", async () => {
+  const original = "Read my connected inbox for last month.";
+  const correction = "Use this month instead.";
+  const prior = [{ id: 1, role: "user", text: original, example: false, createdAt: new Date().toISOString() }];
+  const f = fixture({ reserveHistory: async () => ({ history: { revision, pending: false, error: "", retryable: true, messages: prior }, requestId: randomUUID(), steeringHistory: prior }),
+    assessTask: async () => ({ kind: "task", summary: "Read this month's inbox", matchingTools: ["connected_api"], continuesTask: true }) });
+  const response = await f.handler(request(body({ requestId: randomUUID(), steeringRequestId: randomUUID(), messages: [{ role: "user", content: original }, { role: "user", content: correction }] })));
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [original, correction]);
+  assert.deepEqual(plain(f.calls.execute[0].tools.map(tool => tool.name)), ["connected_api"]);
+  assert.equal((await response.json()).executionPreference, undefined);
+});
+
+test("an unassessed browser task keeps original scope through steering and its first method choice", async () => {
+  const original = "Read verified portal attendance for my current semester.";
+  const correction = "Include attended and total counts too.";
+  const prior = [{ id: 1, role: "user", text: original, example: false, createdAt: new Date().toISOString() }];
+  const f = fixture({ reserveHistory: async () => ({ history: { revision, pending: false, error: "", retryable: true, messages: prior }, requestId: randomUUID(), steeringHistory: prior }),
+    assessTask: async () => ({ kind: "task", summary: "Read complete portal attendance", matchingTools: [], continuesTask: true }) });
+  const response = await f.handler(request(body({ requestId: randomUUID(), steeringRequestId: randomUUID(), messages: [{ role: "user", content: original }, { role: "user", content: correction }] })));
+  const reply = await response.json();
+  assert.ok(reply.executionChoice);
+  assert.deepEqual(JSON.parse(reply.executionChoice.scope).currentTaskInstructions, [original, correction]);
+  const chosen = fixture({ getExecutionChoice: async () => ({ choice: reply.executionChoice, messages: [{ role: "user", content: original }, { role: "user", content: correction }], userInstructions: [original, correction], timezone: "UTC" }) });
+  const selectedResponse = await chosen.handler(request(selection("playwright", { executionChoiceId: reply.executionChoice.id })));
+  assert.equal(selectedResponse.status, 200);
+  assert.deepEqual(JSON.parse(chosen.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [original, correction]);
+});
+
 test("every fresh external task asks for all three methods before dispatching an executor or browser tools", async () => {
   const f = fixture(); const incoming = request(body()); const response = await f.handler(incoming);
   assert.equal(response.status, 200);
@@ -241,19 +423,27 @@ test("acknowledgements without browser authority and messages with new requireme
     assert.equal(response.status, 200);
     assert.equal(f.calls.assess.length, 1);
     assert.equal(f.calls.tools.length, 1);
-    assert.equal(f.calls.execute.length, 0);
-    assert.equal((await response.json()).executionChoice.options.length, 3);
+    const reply = await response.json();
+    if (activeTask) {
+      assert.equal(reply.executionChoice, undefined);
+      assert.equal(f.calls.execute.length, 1);
+      assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [text]);
+    } else {
+      assert.equal(f.calls.execute.length, 0);
+      assert.equal(reply.executionChoice.options.length, 3);
+    }
   }
 });
 
-test("a new task reasks for a method even when an unfinished server task exists", async () => {
+test("a new task remembers the browser while getting fresh authority", async () => {
   const f = fixture({ getActiveExecution: async () => ({ mode: "browserbase", summary: "Reserve the hotel", scope: "Reserve Friday" }),
     assessTask: async () => ({ kind: "task", summary: "Send a separate email", matchingTools: ["connected_api"], continuesTask: false }) });
   const response = await f.handler(request(body({ messages: [{ role: "user", content: "Now send an email to another recipient." }] })));
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).executionChoice.options.length, 3);
-  assert.equal(f.calls.execute.length, 0);
-  assert.equal(f.calls.browserTools.length, 0);
+  assert.equal((await response.json()).executionChoice, undefined);
+  assert.equal(f.calls.execute.length, 1);
+  assert.equal(f.calls.browserTools[0].mode, "browserbase");
+  assert.deepEqual(JSON.parse(f.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, ["Now send an email to another recipient."]);
 });
 
 test("verified connection resumption retains the mode of its server-owned unfinished task", async () => {

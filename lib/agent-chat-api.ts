@@ -12,14 +12,16 @@ import type { RoutineRecordSummary } from "./agent-routines-validation";
 import type { AgentContinuationContext, saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
 import { resolveToolSuggestions } from "./agent-routine";
 import type { AgentToolReadiness } from "./agent-tool-readiness";
-import type { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext } from "@/db/agent-chat-history";
-import { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, parseChatHistorySnapshot, type ChatHistorySnapshot } from "./agent-chat-history";
+import type { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, recordAgentChatExecution } from "@/db/agent-chat-history";
+import { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, parseChatHistorySnapshot, resolveConversationExecutionPreference, type ChatHistorySnapshot } from "./agent-chat-history";
 import { executionSelectionText, type ExecutionMode, type ExecutionTask } from "./agent-execution-choice";
 import type { AssessmentContext, TaskAssessment } from "./agent-task-assessment";
 import type { getAgentExecutionChoice, getAgentActiveExecution } from "@/db/agent-chat-history";
 import type { BrowserProvider } from "./browser-types";
 import { createExecutionScope, continueExecutionScope, ExecutionScopeError } from "./agent-execution-scope";
 import { isBrowserResumeAcknowledgement } from "./agent-browser-resume";
+import { explicitExecutionMode } from "./agent-execution-intent";
+import { getPreviewMessageContent } from "./agent-preview";
 
 type Dependencies = {
   getSession: () => Promise<Session | null>;
@@ -43,6 +45,7 @@ type Dependencies = {
   failHistory?: typeof failAgentChatTurn;
   cancelHistory?: typeof cancelAgentChatTurn;
   updateHistory?: typeof updateAgentChatContext;
+  recordExecution?: typeof recordAgentChatExecution;
 };
 const headers = { "Cache-Control": "no-store" };
 const ready = (slugs: string[], readiness: AgentToolReadiness[] | undefined, catalog: ToolCatalogItem[] | undefined) => slugs.every((slug) => {
@@ -128,43 +131,84 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       if (input.editRoutineId && !editingRoutine) throw new AgentChatError("This routine is unavailable. Reload Schedule before editing.", 404);
       const selected = input.executionChoiceId && dependencies.getExecutionChoice
         ? await dependencies.getExecutionChoice(email, input.agentId, input.executionChoiceId) : null;
-      const activeTask = !input.executionChoiceId && !editingRoutine && dependencies.getActiveExecution
+      let activeTask = !input.executionChoiceId && !editingRoutine && dependencies.getActiveExecution
         ? await dependencies.getActiveExecution(email, input.agentId) : null;
       let executionTask: ExecutionTask | undefined;
+      let executionPreference: ExecutionMode | undefined = activeTask?.connectedTools || activeTask?.methodPending ? undefined : activeTask?.mode;
+      let savedHistory: ChatHistorySnapshot | undefined;
+      let connectedToolsOnly: string[] | undefined;
+      let recordedContext = "";
+      const requestedModeHint = !editingRoutine && !stored && !selected ? explicitExecutionMode(input.messages.at(-1)?.content ?? "") : undefined;
       async function reserveHistory() {
         checkStopped();
         if (!dependencies.reserveHistory) return null;
         const result = await dependencies.reserveHistory(email!, input!);
         if (result.replay) return Response.json({ ...result.replay, history: result.history }, { headers });
         reserved = { email: email!, agentId: input!.agentId, requestId: result.requestId, editing: Boolean(editingRoutine) };
+        savedHistory = result.history;
+        executionPreference = resolveConversationExecutionPreference(result.history.messages) ?? executionPreference;
+        if (input!.steeringRequestId) {
+          activeTask = result.steeringTask ?? null;
+          // Assessment can be interrupted before a task was recorded. Recover
+          // only that run's real instruction, never an older completed scope.
+          if (!activeTask && result.steeringHistory) {
+            const prior = result.steeringHistory;
+            const latest = prior.at(-1);
+            const real = prior.filter(message => message.role === "user" && !message.automatic && !message.routineEditFeedback);
+            const mode = executionPreference ?? explicitExecutionMode(real.at(-1)?.text ?? "");
+            const choice = latest?.automatic ? prior.at(-2)?.executionChoice : undefined;
+            if (latest?.role === "user" && real.length) {
+              activeTask = { mode: mode ?? "automatic", ...(!mode ? { methodPending: true as const } : {}),
+                summary: choice?.summary ?? real.at(-1)!.text.slice(0, 1200), scope: createExecutionScope(real.map(getPreviewMessageContent)) };
+            }
+          }
+        }
         checkStopped();
         return null;
       }
       async function respond(reply: AgentReply, continuationContext?: AgentContinuationContext) {
         checkStopped();
+        if (executionPreference && !reply.routine && !editingRoutine) reply.executionPreference = executionPreference;
         const history = reserved && dependencies.finishHistory ? await dependencies.finishHistory(email!, input!.agentId, reserved.requestId, reply, undefined, undefined, continuationContext) : undefined;
         return Response.json({ ...reply, ...(continuationContext && history?.waitingForTools ? { continuation: history.waitingForTools } : {}), ...(history ? { history } : {}) }, { headers });
+      }
+      async function recordContext(task: ExecutionTask) {
+        checkStopped();
+        const serialized = JSON.stringify(task);
+        if (reserved && dependencies.recordExecution && serialized !== recordedContext) {
+          await dependencies.recordExecution(email!, input!.agentId, reserved.requestId, task);
+          recordedContext = serialized;
+        }
+        checkStopped();
       }
       if (!input.continuationId) {
         const replay = await reserveHistory(); if (replay) return replay;
         // Supersede waiting work only after the current revision is reserved.
         if (!dependencies.reserveHistory) await dependencies.revokeContinuations?.(email, input.agentId);
       }
+      // Preserve the inherited scope before account discovery or assessment can
+      // be interrupted. The new text stays pending until assessment confirms
+      // whether it continues this task or starts a new authorized scope.
+      if (activeTask && !stored && !selected && !editingRoutine) await recordContext({ ...activeTask,
+        pendingInstructions: [...(activeTask.pendingInstructions ?? []), input.messages.at(-1)!.content] });
       if (input.executionChoiceId) {
         if (!selected || !input.executionMode || selected.retryMode && selected.retryMode !== input.executionMode || !selected.choice.options.some(option => option.id === input.executionMode && option.available))
           throw Object.assign(new AgentChatError(EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, 409, false), { code: "EXECUTION_CHOICE_UNAVAILABLE" });
         try {
           const userInstructions = selected.userInstructions ?? selected.messages.filter(message => message.role === "user").map(message => message.content);
-          executionTask = { mode: input.executionMode, summary: selected.choice.summary, scope: createExecutionScope(userInstructions) };
+          executionTask = { mode: input.executionMode, summary: selected.choice.summary,
+            scope: selected.choice.scope ? continueExecutionScope(selected.choice.scope) : createExecutionScope(userInstructions) };
+          executionPreference = input.executionMode;
         } catch (error) {
           if (!(error instanceof ExecutionScopeError)) throw error;
           throw new AgentChatError("This task's complete instructions are unavailable or too long. Send its complete current requirements in a new conversation before choosing a method.", 409, false);
         }
       }
+      if (executionTask) await recordContext(executionTask);
       // A saved browser pause already has an owner-verified method and scope.
       // Simple login/verification acknowledgements can return to that browser
       // without waiting for task assessment or unrelated account discovery.
-      if (!selected && !editingRoutine && !stored && activeTask && activeTask.mode !== "automatic" &&
+      if (!selected && !editingRoutine && !stored && activeTask && activeTask.mode !== "automatic" && !activeTask.pendingInstructions &&
         isBrowserResumeAcknowledgement(input.messages.at(-1)!.content)) {
         try {
           executionTask = { ...activeTask, scope: continueExecutionScope(activeTask.scope, input.messages.at(-1)!.content) };
@@ -194,7 +238,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       }
       // Explicit browser execution needs only that provider. Unrelated account
       // discovery must not delay or prevent a selected browser from starting.
-      const browserSelected = executionTask && executionTask.mode !== "automatic";
+      const browserSelected = executionTask && executionTask.mode !== "automatic" || requestedModeHint && requestedModeHint !== "automatic";
       const access = !editingRoutine && !browserSelected && dependencies.getTools ? await dependencies.getTools(email, input.agentId, signal) : [];
       checkStopped();
       const tools = Array.isArray(access) ? access : access.tools;
@@ -216,12 +260,41 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       const connectionReply = !stored && !editingRoutine && catalog ? explicitConnectionReply(messages.at(-1)!.content, catalog, readiness) : null;
       if (connectionReply) return await respond(connectionReply);
       if (dependencies.assessTask && !editingRoutine && !selected && !executionTask) {
-        const assessment = await dependencies.assessTask(messages, { tools, catalog, readiness, ...(activeTask ? { activeTask } : {}) }, signal);
+        const assessment = await dependencies.assessTask(messages, { tools, catalog, readiness,
+          ...(executionPreference ? { executionPreference } : {}),
+          browserAvailability: { playwright: dependencies.browserConfigured?.("playwright") ?? false, browserbase: dependencies.browserConfigured?.("browserbase") ?? false },
+          ...(input.steeringRequestId ? { steering: true } : {}), ...(activeTask ? { activeTask } : {}) }, signal);
         checkStopped();
         if (assessment.kind === "task") {
-          if (activeTask && (stored || assessment.continuesTask === true)) {
+          const continuing = Boolean(activeTask && (stored || assessment.continuesTask === true));
+          const pendingMode = continuing ? activeTask!.pendingInstructions?.map(explicitExecutionMode).findLast(mode => mode !== undefined) : undefined;
+          const requestedMode = requestedModeHint ?? assessment.requestedMode ?? (assessment.prefersConnectedTools ? undefined : pendingMode);
+          const useConnected = !requestedMode && assessment.matchingTools.length > 0 &&
+            (assessment.prefersConnectedTools === true || !executionPreference && (!continuing || activeTask!.methodPending));
+          const mode = requestedMode ?? (useConnected ? "automatic" : continuing && !activeTask!.methodPending ? activeTask!.mode : executionPreference ??
+            (assessment.matchingTools.length ? "automatic" : undefined));
+          connectedToolsOnly = !requestedMode && continuing && activeTask!.connectedTools && assessment.prefersConnectedTools !== true
+            ? activeTask!.connectedTools : useConnected ? assessment.matchingTools : undefined;
+          if (pendingMode) executionPreference = pendingMode;
+          if (requestedMode) executionPreference = requestedMode;
+          let continuedScope: string | undefined;
+          if (continuing) {
             try {
-              executionTask = { ...activeTask, scope: continueExecutionScope(activeTask.scope, stored ? undefined : messages.at(-1)!.content) };
+              continuedScope = [...(activeTask!.pendingInstructions ?? []), ...(!stored ? [messages.at(-1)!.content] : [])]
+                .reduce((scope, instruction) => continueExecutionScope(scope, instruction), continueExecutionScope(activeTask!.scope));
+            } catch (error) {
+              if (!(error instanceof ExecutionScopeError)) throw error;
+              throw new AgentChatError("This task's complete instructions are unavailable or too long. Start a new conversation with its complete current requirements.", 409, false);
+            }
+          }
+          if (mode) {
+            try {
+              const userInstructions = savedHistory ? savedHistory.messages.filter(message => message.role === "user" && !message.automatic && !message.routineEditFeedback).map(getPreviewMessageContent)
+                : messages.filter(message => message.role === "user").map(message => message.content);
+              if (!stored && userInstructions.at(-1) !== messages.at(-1)!.content) userInstructions.push(messages.at(-1)!.content);
+              const scope = continuedScope ?? createExecutionScope(userInstructions);
+              executionTask = { mode, summary: continuing ? activeTask!.summary : assessment.summary, scope,
+                ...(connectedToolsOnly ? { connectedTools: connectedToolsOnly } : {}) };
             } catch (error) {
               if (!(error instanceof ExecutionScopeError)) throw error;
               throw new AgentChatError("This task's complete instructions are unavailable or too long. Start a new conversation with its complete current requirements.", 409, false);
@@ -229,6 +302,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
           }
           else return await respond({ response: "How should I carry out this task? Choose a method before I start.", executionChoice: {
             id: randomUUID(), summary: assessment.summary, timezone: stored?.timezone ?? input.timezone,
+            ...(continuedScope ? { scope: continuedScope } : {}),
             options: [
               { id: "automatic", label: "Act automatically", description: "Let the agent choose suitable connected tools or an available browser and work autonomously.", available: true },
               { id: "playwright", label: "Local Playwright", description: "Use a browser window on the computer running this app. You can take over there for website login.", available: dependencies.browserConfigured?.("playwright") ?? false,
@@ -240,19 +314,21 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         }
       }
       checkStopped();
-      const browserTools = executionTask && dependencies.getBrowserTools ? await dependencies.getBrowserTools(email, input.agentId, executionTask.mode, signal) : [];
+      if (executionTask) await recordContext(executionTask);
+      const browserTools = executionTask && !connectedToolsOnly && dependencies.getBrowserTools ? await dependencies.getBrowserTools(email, input.agentId, executionTask.mode, signal) : [];
       const browserAvailability = dependencies.browserConfigured ? {
         playwright: dependencies.browserConfigured("playwright"), browserbase: dependencies.browserConfigured("browserbase"),
       } : undefined;
       if (executionTask && executionTask.mode !== "automatic" && !browserTools.length)
         throw new AgentChatError("The selected browser is unavailable. Check its setup in Browser, or send the task again to choose another method.", 503);
-      const authorizedTools = dependencies.assessTask ? executionTask ? [...(executionTask.mode === "automatic" ? tools : []), ...browserTools] : [] : tools;
+      const authorizedTools = dependencies.assessTask ? executionTask ? [...(executionTask.mode === "automatic" ? connectedToolsOnly ? tools.filter(tool => tool.type === "function" && connectedToolsOnly!.includes(tool.name)) : tools : []), ...browserTools] : [] : tools;
       checkStopped();
       dispatched = true;
       const result = await dependencies.execute({ name: savedAgent.name, description: savedAgent.description }, messages, signal, authorizedTools,
         catalog || editingRoutine || executionTask || browserAvailability ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone: selected?.timezone ?? stored?.timezone ?? input.timezone,
           ...(browserAvailability ? { browserAvailability } : {}),
           ...(executionTask ? { executionTask } : {}),
+          ...(executionPreference ? { executionPreference } : {}), ...(input.steeringRequestId ? { steering: true } : {}),
           ...(readiness ? { toolReadiness: readiness } : {}), ...(editingRoutine ? { editingRoutine } : {}),
           ...(editingRoutine && input.routineEditFeedback ? { routineEditFeedback: input.routineEditFeedback } : {}),
           ...(stored ? { resumingTask: { requiredTools: stored.requiredTools } } : {}) } : undefined);
@@ -260,9 +336,9 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       checkStopped();
       const rawReply = typeof result === "string" ? { response: result } : result;
       // Neither the model nor a browser can author execution authority.
-      const { resumeAfterConnection, continuation: ignoredContinuation, executionChoice: ignoredChoice, executionTask: ignoredTask, awaitingBrowserInput, executionStatus, executionCode, ...reply } = rawReply;
+      const { resumeAfterConnection, continuation: ignoredContinuation, executionChoice: ignoredChoice, executionTask: ignoredTask, executionPreference: ignoredPreference, awaitingBrowserInput, executionStatus, executionCode, ...reply } = rawReply;
       void ignoredContinuation;
-      void ignoredChoice; void ignoredTask; void executionStatus; void executionCode;
+      void ignoredChoice; void ignoredTask; void ignoredPreference; void executionStatus; void executionCode;
       const finalReply: AgentReply = reply;
       if (executionTask && !reply.routine && (reply.interaction || reply.suggestedTools?.length || awaitingBrowserInput)) finalReply.executionTask = executionTask;
       let continuationContext: AgentContinuationContext | undefined;

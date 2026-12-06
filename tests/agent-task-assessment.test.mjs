@@ -189,6 +189,46 @@ test("checked assessment retains strict schema, exact tool allowlist and continu
   }
 });
 
+test("assessment retains an explicit browser switch and only selects connected execution when tools match", () => {
+  const tools = [functionTool("account_read")];
+  for (const requestedMode of ["automatic", "playwright", "browserbase"]) {
+    const input = { ...assessment, continuesTask: true, requestedMode, prefersConnectedTools: false };
+    assert.deepEqual(plain(checkedTaskAssessment(input, tools)), input);
+  }
+  const connected = { ...assessment, matchingTools: ["account_read"], prefersConnectedTools: true };
+  assert.deepEqual(plain(checkedTaskAssessment(connected, tools)), connected);
+  assert.equal(checkedTaskAssessment({ ...assessment, prefersConnectedTools: true }, tools).prefersConnectedTools, false);
+  for (const invalid of [{ ...assessment, requestedMode: "chrome" }, { ...assessment, requestedMode: true },
+    { ...assessment, prefersConnectedTools: "true" }]) {
+    assert.throws(() => checkedTaskAssessment(invalid, tools), (error) => error instanceof AgentChatError && error.status === 502);
+  }
+});
+
+test("explanations cannot grant browser or connected-tool routing through assessment metadata", () => {
+  const result = checkedTaskAssessment({ kind: "conversation", summary: "Explain Playwright", matchingTools: ["account_read"],
+    requestedMode: "playwright", prefersConnectedTools: true }, [functionTool("account_read")]);
+  assert.deepEqual(plain(result), { kind: "conversation", summary: "Explain Playwright", matchingTools: [] });
+});
+
+test("both assessment APIs receive saved preference and steering context with the complete conversation", async () => {
+  const conversation = [{ role: "user", content: "Read this semester's attendance from the official portal." },
+    { role: "assistant", content: "The portal is waiting for your sign-in." },
+    { role: "user", content: "Use the browser agent; I am going." }];
+  const activeTask = { mode: "playwright", summary: "Read official attendance", scope: "Server-owned original attendance instructions" };
+  for (const config of [legacyConfig, responsesConfig]) {
+    const f = fixture(async () => Response.json(config === legacyConfig ? completion() : responseEnvelope()), { getModelConfig: config });
+    await f.assess(conversation, { tools: [], activeTask, executionPreference: "playwright",
+      browserAvailability: { playwright: true, browserbase: false }, steering: true }, signal());
+    const body = f.requests[0].body;
+    const payload = JSON.parse(config === legacyConfig ? body.messages[1].content : body.input[1].content[0].text);
+    assert.deepEqual(payload.conversation, conversation);
+    assert.deepEqual(payload.activeTask, activeTask);
+    assert.equal(payload.executionPreference, "playwright");
+    assert.deepEqual(payload.browserAvailability, { playwright: true, browserbase: false });
+    assert.equal(payload.steering, true);
+  }
+});
+
 test("single complete JSON fences work while prose and multiple blocks remain invalid", async (t) => {
   const logged = captureDiagnostics(t);
   const json = JSON.stringify(assessment);
