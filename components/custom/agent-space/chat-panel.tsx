@@ -9,34 +9,20 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { AgentDraft, PreviewMessage } from "@/lib/agent-preview";
+import { isRetiredExecutionRetry, type AgentDraft, type PreviewMessage } from "@/lib/agent-preview";
 import type { AgentContinuation } from "@/lib/agent-continuation-client";
-import { executionLabels, type ExecutionMode } from "@/lib/agent-execution-choice";
-import type { SubmitBrowserLogin } from "@/hooks/use-agent-chat";
+import { executionLabels, isRetiredExecutionMode, type ExecutionMode } from "@/lib/agent-execution-choice";
+import { getCurrentBrowserLoginMessage, type SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { INITIAL_TOOL_CATALOG } from "@/lib/tool-catalog";
+import { useAgentStarters } from "@/hooks/use-agent-starters";
 import { AgentAvatar } from "./agent-avatar";
 import { AgentResponseView } from "./agent-response-view";
+import { BrowserLoginCard } from "./browser-login-card";
 import { AgentMarkdown } from "./agent-markdown";
 import { ChatComposer } from "./chat-composer";
 import { getExecutionChoiceHistoryState, getExecutionSelectionMode } from "./execution-choice-history";
 import styles from "./agent-space.module.css";
-const starters = [
-  {
-    icon: ListTodo,
-    title: "Plan my day",
-    prompt: "Help me turn today’s priorities into a practical plan.",
-  },
-  {
-    icon: FileText,
-    title: "Make a clear brief",
-    prompt: "Help me turn these notes into a concise brief:\n\n",
-  },
-  {
-    icon: Lightbulb,
-    title: "Explore an idea",
-    prompt: "Help me explore an idea and identify the best next step.",
-  },
-];
+const starterIcons = [ListTodo, FileText, Lightbulb];
 export function ChatPanel({
   agentId,
   agent,
@@ -61,8 +47,8 @@ export function ChatPanel({
   onSend,
   onChooseExecution,
   onSubmitBrowserLogin,
+  getBrowserLoginResult,
   onContinueBrowserLogin,
-  onExample,
   onRetry,
   onNewConversation,
   historyLoading = false,
@@ -93,6 +79,7 @@ export function ChatPanel({
   onSend: (text: string) => boolean;
   onChooseExecution?: (choiceId: string, mode: ExecutionMode) => boolean;
   onSubmitBrowserLogin?: SubmitBrowserLogin;
+  getBrowserLoginResult?: import("@/hooks/use-agent-chat").GetBrowserLoginResult;
   onContinueBrowserLogin?: (id: string) => boolean;
   onExample: () => void;
   onRetry: () => boolean;
@@ -105,10 +92,18 @@ export function ChatPanel({
   const scrollRegion = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
   const empty = messages.length === 0;
+  const starters = useAgentStarters(agentId, agent, empty && !dirty && !historyLoading && !historyError);
   // A later real user turn answers or supersedes the question. Automatic run
   // results may arrive in between and must not remove the outstanding question.
   const latestUserIndex = messages.findLastIndex((message) => message.role === "user" && !message.example);
-  const questionMessage = example ? undefined : messages.slice(latestUserIndex + 1).findLast((message) => message.role === "assistant" && !message.example && !message.source && message.interaction);
+  const retiredRetry = isRetiredExecutionRetry(messages);
+  const currentLoginMessage = example ? undefined : getCurrentBrowserLoginMessage(messages);
+  const inputIndex = example ? -1 : messages.findLastIndex((message, index) => index > latestUserIndex && message.role === "assistant" && !message.example && !message.source &&
+    (message.interaction || message.executionChoice && !message.executionChoice.options.some(option => isRetiredExecutionMode(option.id)) && !message.executionChoice.retired || message.browserLogin && currentLoginMessage?.id === message.id && !getBrowserLoginResult?.(message.browserLogin.id)?.browserClosed));
+  const pendingInput = messages[inputIndex];
+  const inputMessage = pendingInput && (pendingInput.interaction || !messages.slice(inputIndex + 1).some((message) => !message.source && !message.example)) ? pendingInput : undefined;
+  const inputChoice = inputMessage?.executionChoice;
+  const inputLogin = inputMessage?.browserLogin;
   useEffect(() => {
     const region = scrollRegion.current;
     const content = region?.firstElementChild;
@@ -165,7 +160,9 @@ export function ChatPanel({
               Start with a thought, a task, or a few rough notes.
             </p>
             <div className="mt-7 flex flex-col gap-1.5">
-              {starters.map(({ icon: Icon, title, prompt }) => (
+              {starters.map(({ title, prompt }, index) => {
+                const Icon = starterIcons[index];
+                return (
                 <button
                   key={title}
                   type="button"
@@ -185,18 +182,9 @@ export function ChatPanel({
                     aria-hidden="true"
                   />
                 </button>
-              ))}
+                );
+              })}
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onExample}
-              disabled={historyLoading || Boolean(historyError)}
-              className="mt-5 gap-2 text-xs text-muted-foreground"
-            >
-              <RotateCcw size={13} />
-              View an example conversation
-            </Button>
           </div>
         ) : (
           <div className="mx-auto w-full max-w-3xl px-5 py-5 sm:px-7 sm:py-7">
@@ -262,7 +250,13 @@ export function ChatPanel({
                           : styles.assistantMessage
                       }
                     >
-                      {message.source ? <AgentMarkdown text={message.text} /> : message.role === "assistant" && !message.example ? (
+                      {message.source ? <>
+                        <AgentMarkdown text={message.text} />
+                        {message.browserLogin && <BrowserLoginCard key={message.browserLogin.id} challenge={message.browserLogin} savedResult={getBrowserLoginResult?.(message.browserLogin.id)} signInOnly
+                          superseded={currentLoginMessage?.id !== message.id}
+                          disabled={!active || pending || stopping || capacityReached || historyLoading || Boolean(historyError)}
+                          onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
+                      </> : message.role === "assistant" && !message.example ? (
                         <AgentResponseView
                           agentId={agentId}
                           animate={!message.createdAt && messageIndex === messages.length - 1}
@@ -270,13 +264,16 @@ export function ChatPanel({
                           answered={messages.slice(messageIndex + 1).some((next) => next.role === "user" && !next.example)}
                           executionSelectedMode={executionState.selectedMode}
                           executionSuperseded={executionState.superseded}
-                          browserLoginSuperseded={messages.slice(messageIndex + 1).some((next) => !next.source && !next.example)}
-                          questionInComposer={Boolean(questionMessage && message.id === questionMessage.id)}
+                          browserLoginSuperseded={currentLoginMessage?.id !== message.id}
+                          questionInComposer={Boolean(inputMessage?.interaction && message.id === inputMessage.id)}
+                          executionInComposer={Boolean(inputMessage?.executionChoice && message.id === inputMessage.id)}
+                          browserLoginInComposer={Boolean(inputMessage?.browserLogin && message.id === inputMessage.id)}
                           routineSuperseded={messages.slice(messageIndex + 1).some((next) => next.role === "assistant" && !next.example && Boolean(next.routine))}
                           disabled={!active || pending || stopping || Boolean(error) || capacityReached || historyLoading || Boolean(historyError)}
                           onSubmit={onSend}
                           onChooseExecution={onChooseExecution}
                           onSubmitBrowserLogin={onSubmitBrowserLogin}
+                          browserLoginResult={message.browserLogin ? getBrowserLoginResult?.(message.browserLogin.id) : undefined}
                           onContinueBrowserLogin={onContinueBrowserLogin}
                         />
                       ) : message.role === "assistant" ? <AgentMarkdown text={message.text} /> : message.text}
@@ -314,10 +311,10 @@ export function ChatPanel({
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   {retryable ? (
                     <>
-                      <Button type="button" variant="outline" size="sm" disabled={!active || pending || stopping} onClick={onRetry} className="gap-2 text-xs">
+                      <Button type="button" variant="outline" size="sm" disabled={!active || pending || stopping || retiredRetry} onClick={onRetry} className="gap-2 text-xs">
                         <RotateCcw size={13} aria-hidden="true" /> Retry message
                       </Button>
-                      <span className="text-xs leading-5 text-muted-foreground">You can also send a new message or correction.</span>
+                      <span className="text-xs leading-5 text-muted-foreground">{retiredRetry ? "Send your task again to choose Cloud Steel or Local Playwright with a fresh method choice." : "You can also send a new message or correction."}</span>
                     </>
                   ) : (
                     <div className="flex flex-col items-start gap-2">
@@ -374,7 +371,13 @@ export function ChatPanel({
         draft={draft}
         onDraft={onDraft}
         onSend={onSend}
-        interaction={questionMessage?.interaction}
+        interaction={inputMessage?.interaction}
+        executionChoice={inputChoice && !inputChoice.retired ? inputChoice : undefined}
+        browserLogin={inputLogin && !inputLogin.retired ? inputLogin : undefined}
+        onChooseExecution={onChooseExecution}
+        onSubmitBrowserLogin={onSubmitBrowserLogin}
+        browserLoginResult={inputLogin ? getBrowserLoginResult?.(inputLogin.id) : undefined}
+        onContinueBrowserLogin={onContinueBrowserLogin}
       />
     </div>
   );

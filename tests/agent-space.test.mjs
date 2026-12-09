@@ -108,7 +108,7 @@ test("the agent space view shows the saved name, avatar, and instructions", asyn
   assert.match(html, /aria-label="Open agent browser"/);
   assert.match(html, /aria-label="Agent browsers"/);
   assert.match(html, /Local Playwright/);
-  assert.match(html, /Cloud Browserbase/);
+  assert.match(html, /Cloud Steel/);
   assert.doesNotMatch(html, /VM desktop|E2B|Desktop setup/i);
 });
 
@@ -128,18 +128,18 @@ test("the agent space starts by loading owned history and explains saved instruc
 
 test("the sidebar agent list links to each saved agent and explains an empty list", async () => {
   const { AgentList } = loadModule("components/custom/workspace/agent-list.tsx");
-  const populated = renderToStaticMarkup(React.createElement(AgentList, {
+  const populated = renderAgentView(AgentList, {
     agents: [{
       agentId: agent.agentId,
       name: "Daily Briefer",
       agentImage: agent.agentImage,
       createdAt: "2026-11-26T09:00:00.000Z",
     }],
-  }));
+  });
   assert.match(populated, /href="\/workspace\/2f1c9d3e-8b47-4a51-9f0c-1d2e3f4a5b6c"/);
   assert.match(populated, /Daily Briefer/);
 
-  const empty = renderToStaticMarkup(React.createElement(AgentList, { agents: [] }));
+  const empty = renderAgentView(AgentList, { agents: [] });
   assert.match(empty, /No agents yet/i);
 });
 
@@ -198,6 +198,38 @@ test("question cards stay locked during errors, execution, and cancellation", ()
   }
 });
 
+test("pending method and credential cards appear once in the composer and survive routine results", () => {
+  const id = "22222222-2222-4222-8222-222222222222";
+  const inputs = [
+    { executionChoice: { id, summary: "Read current attendance.", timezone: "Asia/Kolkata", options: [
+      { id: "automatic", label: "Act automatically", description: "Choose suitable tools.", available: true },
+      { id: "playwright", label: "Local Playwright", description: "Use the local browser.", available: true },
+      { id: "steel", label: "Cloud Steel", description: "Use the cloud browser.", available: true },
+    ] }, marker: "data-agent-execution-choice-id" },
+    { browserLogin: { id, provider: "steel", origin: "https://portal.example.test", siteLabel: "Student portal", captcha: { kind: "image" } }, marker: "data-agent-browser-login-id" },
+  ];
+  for (const { marker, ...input } of inputs) {
+    const props = { agentId: agent.agentId, agent, active: true, example: false,
+      messages: [{ id: "task", role: "user", text: "Read attendance." }, { id: "input", role: "assistant", text: "Provide your input.", ...input },
+        { id: "routine", role: "assistant", text: "A separate routine finished.", source: { runId: "fixture-run", name: "Daily check" } }],
+      pending: false, error: "", dirty: false, capacityReached: false, draft: "",
+      onDraft() {}, onSend: () => true, onChooseExecution: () => true, onSubmitBrowserLogin: async () => ({ ok: true, continued: true }),
+      onExample() {}, onRetry: () => true, onNewConversation() {} };
+    const html = renderToStaticMarkup(React.createElement(ChatPanel, props));
+    assert.equal((html.match(new RegExp(`${marker}="${id}"`, "g")) ?? []).length, 1);
+    const dockIndex = html.indexOf(`data-agent-input-dock="${id}"`);
+    assert.ok(dockIndex >= 0, "The pending card belongs to the composer enclosure.");
+    assert.ok(html.indexOf(`${marker}="${id}"`) > dockIndex);
+    assert.ok(html.indexOf(`${marker}="${id}"`) < html.indexOf('aria-label="Agent conversation"'));
+    const superseded = renderToStaticMarkup(React.createElement(ChatPanel, { ...props,
+      messages: [...props.messages, { id: "correction", role: "user", text: "Use another portal." }] }));
+    assert.doesNotMatch(superseded, /data-agent-input-dock=/, "A later user turn must retire the old dock.");
+    const replacedByReply = renderToStaticMarkup(React.createElement(ChatPanel, { ...props,
+      messages: [...props.messages, { id: "replacement", role: "assistant", text: "This task has moved on." }] }));
+    assert.doesNotMatch(replacedByReply, /data-agent-input-dock=/, "A later task reply must retire method and sign-in docks too.");
+  }
+});
+
 test("chat error recovery explains how to continue within the same conversation", () => {
   const props = {
     agentId: agent.agentId, agent, active: true, example: false,
@@ -216,4 +248,45 @@ test("chat error recovery explains how to continue within the same conversation"
   const unavailable = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, retryable: false, errorReason: "execution-choice-unavailable" }));
   assert.match(unavailable, /Resend your full task here/);
   assertButtonEnabled(unavailable, "Send message", true);
+});
+
+test("scheduled sign-in uses the existing inline CAPTCHA stepper and only the current challenge stays actionable", () => {
+  const challenge = { id: "22222222-2222-4222-8222-222222222222", provider: "steel", origin: "https://portal.example.test", siteLabel: "Student portal", captcha: { kind: "image" } };
+  const scheduled = { id: 1, role: "assistant", text: "Sign in before the next scheduled run.", source: { type: "routine", runId: "fixture-run", name: "Attendance" }, browserLogin: challenge };
+  const props = { agentId: agent.agentId, agent, active: true, example: false, messages: [scheduled], pending: false, error: "", dirty: false, capacityReached: false, draft: "",
+    onDraft() {}, onSend: () => true, onSubmitBrowserLogin: async () => ({ ok: true, verificationRequired: false, continued: false }), onContinueBrowserLogin: () => true,
+    onExample() {}, onRetry: () => true, onNewConversation() {} };
+  const card = (html, id) => [...html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g)].map(([form]) => form).find(form => form.includes(`data-agent-browser-login-id="${id}"`));
+  const html = renderToStaticMarkup(React.createElement(ChatPanel, props));
+  assert.ok(card(html, challenge.id), "Scheduled source must render the same secure sign-in form.");
+  assert.match(card(html, challenge.id), /aria-label="Sign-in steps"/);
+  assert.match(card(html, challenge.id), /CAPTCHA/);
+  assert.doesNotMatch(card(html, challenge.id), /This sign-in request has been replaced/);
+  const stopped = renderToStaticMarkup(React.createElement(ChatPanel, { ...props,
+    error: "Stopped. Check any previously submitted action.", retryable: false }));
+  assert.doesNotMatch(card(stopped, challenge.id), /<fieldset\b[^>]*\bdisabled=/,
+    "A stopped chat task must not disable a newer routine's secure sign-in card.");
+  assert.match(stopped, /Stopped\. Check any previously submitted action\./,
+    "The prior task's uncertainty remains visible.");
+  for (const lock of [{ pending: true }, { stopping: true }, { active: false }, { historyLoading: true }, { historyError: "Reload history." }]) {
+    const locked = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, ...lock }));
+    assert.match(card(locked, challenge.id), /<fieldset\b[^>]*\bdisabled=/);
+  }
+  assert.doesNotMatch(html, /data-agent-input-dock=/, "A scheduled card stays inline, outside the composer dock.");
+  assert.ok(html.indexOf(`data-agent-browser-login-id="${challenge.id}"`) < html.indexOf('aria-label="Agent conversation"'));
+  const unrelated = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, messages: [scheduled, { id: 2, role: "assistant", text: "Another routine finished.", source: { type: "routine", runId: "other-run", name: "Other routine" } }] }));
+  assert.doesNotMatch(card(unrelated, challenge.id), /This sign-in request has been replaced/);
+  const replacement = { ...scheduled, id: 2, browserLogin: { ...challenge, id: "33333333-3333-4333-8333-333333333333" } };
+  const newer = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, messages: [scheduled, replacement] }));
+  assert.match(card(newer, challenge.id), /This sign-in request has been replaced/);
+  assert.doesNotMatch(card(newer, replacement.browserLogin.id), /This sign-in request has been replaced/);
+  const ordinary = { id: 2, role: "assistant", text: "Sign in for the current chat task.", browserLogin: challenge };
+  const scheduledAfterChat = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, messages: [
+    { id: 1, role: "user", text: "Check my portal." }, ordinary, { ...replacement, id: 3 },
+  ] }));
+  assert.match(card(scheduledAfterChat, challenge.id), /This sign-in request has been replaced/);
+  assert.doesNotMatch(card(scheduledAfterChat, replacement.browserLogin.id), /This sign-in request has been replaced/);
+  assert.doesNotMatch(scheduledAfterChat, /data-agent-input-dock=/, "A newer scheduled challenge replaces the old chat sign-in dock.");
+  const userTurn = renderToStaticMarkup(React.createElement(ChatPanel, { ...props, messages: [scheduled, { id: 2, role: "user", text: "Use another website." }] }));
+  assert.match(card(userTurn, challenge.id), /This sign-in request has been replaced/);
 });

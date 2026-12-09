@@ -19,6 +19,15 @@ export function routineRunEvent(runId: string) {
   return { id: runId, name: "aevlo/routine.run", data: { runId } };
 }
 
+/** Match the reviewed browser limit while leaving time to close and deliver. */
+function executionTimeoutMs(claim: ClaimedRoutineRun): number {
+  const routine = claim.routine;
+  if (!routine?.browser) return 50_000;
+  const savedSeconds = routine.browser.timeoutSeconds;
+  const seconds = Number.isFinite(savedSeconds) ? Math.min(600, Math.max(30, savedSeconds)) : 180;
+  return seconds * 1000 + 45_000 + (routine.tools?.length ? 120_000 : 0);
+}
+
 /** Successful step results persist; an interrupted claimed action is never repeated. */
 export function createRoutineWorkflows(deps: Dependencies) {
   const recover = (runId: string) => deps.recover(runId, "The worker stopped before its result was confirmed. Review this run before repeating its work.");
@@ -40,7 +49,7 @@ export function createRoutineWorkflows(deps: Dependencies) {
       const outcome = await step.run("claim-and-execute-routine", async () => {
         const claim = await deps.claim(runId);
         if (!claim) { await deps.recoverInterrupted(runId, "An earlier worker stopped before confirming this occurrence. No action was repeated."); return null; }
-        return deps.execute(claim, AbortSignal.timeout(50_000));
+        return deps.execute(claim, AbortSignal.timeout(executionTimeoutMs(claim)));
       }) as RoutineRunOutcome | null;
       if (!outcome) return { runId, skipped: true };
       const finished = await step.run("record-routine-outcome", () => deps.finish(runId, outcome)) as { runId: string; status: string } | null;

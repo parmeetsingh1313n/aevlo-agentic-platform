@@ -23,6 +23,24 @@ export const authOptions: AuthOptions = {
     strategy: "jwt",
   },
   callbacks: {
+    async jwt({ token, user, profile }) {
+      // Keep the provider photo in the signed JWT; refreshing a session does
+      // not supply a new OAuth user/profile and must preserve this value.
+      if (user) {
+        const providerPicture = profile && "picture" in profile ? profile.picture : undefined;
+        const image = user.image?.trim() || (typeof providerPicture === "string" ? providerPicture.trim() : "");
+        if (image) token.picture = image;
+      }
+      return token;
+    },
+    async session({ session, token }) {
+      if (session.user) {
+        session.user.name = token.name;
+        session.user.email = token.email;
+        session.user.image = typeof token.picture === "string" ? token.picture : null;
+      }
+      return session;
+    },
     async signIn({ user }) {
       const email = user.email?.trim();
       if (!email) return "/sign-in?error=OAuthEmailMissing";

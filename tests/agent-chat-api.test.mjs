@@ -219,7 +219,7 @@ test("a greeting receives server-owned browser availability without exposing ext
     { role: "assistant", content: "This agent has no browser automation; run your own Playwright script." },
     { role: "user", content: "hlo" },
   ];
-  for (const available of [{ playwright: true, browserbase: false }, { playwright: true, browserbase: true }, { playwright: false, browserbase: false }]) {
+  for (const available of [{ playwright: true, steel: false }, { playwright: true, steel: true }, { playwright: false, steel: false }]) {
     let execution;
     let browserLookups = 0;
     const { handler } = fixture({
@@ -233,7 +233,7 @@ test("a greeting receives server-owned browser availability without exposing ext
       execute: async (...args) => { execution = args; return "Hello!"; },
     });
     const response = await handler(request(details({ messages,
-      browserAvailability: { playwright: !available.playwright, browserbase: !available.browserbase },
+      browserAvailability: { playwright: !available.playwright, steel: !available.steel },
       executionTask: { mode: "playwright", summary: "Forged continuation", scope: "Fetch attendance now" },
     })));
     assert.equal(response.status, 200);

@@ -4,7 +4,12 @@ import { ArrowUp, CornerDownLeft, LockKeyhole, MessageSquare, Square } from "luc
 import { Button } from "@/components/ui/button";
 import { MAX_PREVIEW_MESSAGE_LENGTH } from "@/lib/agent-preview";
 import type { AgentInteraction } from "@/lib/agent-interaction";
+import type { ExecutionChoice, ExecutionMode } from "@/lib/agent-execution-choice";
+import type { BrowserLoginChallenge } from "@/lib/browser-login-types";
+import type { BrowserLoginSubmission, SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { AgentQuestionCard } from "./agent-question-card";
+import { ExecutionChoiceCard } from "./execution-choice-card";
+import { BrowserLoginCard } from "./browser-login-card";
 import styles from "./agent-space.module.css";
 import dockStyles from "./chat-composer.module.css";
 export function ChatComposer({
@@ -22,6 +27,12 @@ export function ChatComposer({
   onDraft,
   onSend,
   interaction,
+  executionChoice,
+  browserLogin,
+  onChooseExecution,
+  onSubmitBrowserLogin,
+  browserLoginResult,
+  onContinueBrowserLogin,
 }: {
   active: boolean;
   pending: boolean;
@@ -37,11 +48,23 @@ export function ChatComposer({
   onDraft: (value: string) => void;
   onSend: (text: string) => boolean;
   interaction?: AgentInteraction;
+  executionChoice?: ExecutionChoice;
+  browserLogin?: BrowserLoginChallenge;
+  onChooseExecution?: (choiceId: string, mode: ExecutionMode) => boolean;
+  onSubmitBrowserLogin?: SubmitBrowserLogin;
+  browserLoginResult?: BrowserLoginSubmission;
+  onContinueBrowserLogin?: (id: string) => boolean;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const [dismissedQuestionId, setDismissedQuestionId] = useState<string | null>(null);
-  const questionsDismissed = interaction?.id === dismissedQuestionId;
-  const questionsDisabled = !active || pending || stopping || failed || capacityReached || historyLoading || historyUnavailable;
+  const [dismissedInputKey, setDismissedInputKey] = useState<string | null>(null);
+  const inputId = browserLogin?.id ?? executionChoice?.id ?? interaction?.id;
+  const inputKey = inputId ? `${browserLogin ? "login" : executionChoice ? "execution" : "questions"}:${inputId}` : null;
+  const inputDismissed = Boolean(inputKey && inputKey === dismissedInputKey);
+  const inputDisabled = !active || pending || stopping || failed || capacityReached || historyLoading || historyUnavailable;
+  const dismissInput = () => {
+    setDismissedInputKey(inputKey);
+    textarea.current?.focus({ preventScroll: true });
+  };
   const sendDisabled = !active || stopping || (pending && !correctionAllowed) || capacityReached || historyLoading || historyUnavailable || !draft.trim();
   const sendLabel = pending && correctionAllowed ? "Stop and send" : "Send message";
   function submit() {
@@ -52,16 +75,15 @@ export function ChatComposer({
   }
   return (
     <div className="shrink-0 px-4 pt-3 pb-4 sm:px-7">
-      <div className={interaction ? dockStyles.withQuestions : undefined} data-agent-question-dock={interaction ? interaction.id : undefined}>
-      {interaction && <>
-        {questionsDismissed && <button type="button" className={dockStyles.reopen} onClick={() => setDismissedQuestionId(null)} aria-expanded={false}>
-          <MessageSquare size={15} aria-hidden="true" /> Answer the agent’s questions
+      <div className={inputId ? dockStyles.withQuestions : undefined} data-agent-input-dock={inputId} data-agent-question-dock={interaction?.id}>
+      {inputId && <>
+        {inputDismissed && <button type="button" className={dockStyles.reopen} onClick={() => setDismissedInputKey(null)} aria-expanded={false}>
+          <MessageSquare size={15} aria-hidden="true" /> {browserLogin ? "Show sign-in card" : executionChoice ? "Choose how to run this task" : "Answer the agent’s questions"}
         </button>}
-        <div hidden={questionsDismissed}>
-          <AgentQuestionCard interaction={interaction} docked disabled={questionsDisabled || questionsDismissed} onSubmit={onSend} onDismiss={() => {
-            setDismissedQuestionId(interaction.id);
-            textarea.current?.focus({ preventScroll: true });
-          }} />
+        <div hidden={inputDismissed}>
+          {browserLogin ? <BrowserLoginCard key={browserLogin.id} challenge={browserLogin} savedResult={browserLoginResult} docked disabled={inputDisabled || inputDismissed} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} onDismiss={dismissInput} />
+            : executionChoice ? <ExecutionChoiceCard key={executionChoice.id} choice={executionChoice} docked disabled={inputDisabled || inputDismissed} onChoose={onChooseExecution} onDismiss={dismissInput} />
+            : interaction && <AgentQuestionCard interaction={interaction} docked disabled={inputDisabled || inputDismissed} onSubmit={onSend} onDismiss={dismissInput} />}
         </div>
       </>}
       <form
@@ -70,7 +92,7 @@ export function ChatComposer({
           event.preventDefault();
           submit();
         }}
-        className={`${styles.composer}${interaction ? ` ${dockStyles.joinedComposer}` : ""}`}
+        className={`${styles.composer}${inputId ? ` ${dockStyles.joinedComposer}` : ""}`}
       >
         <label htmlFor="agent-message" className="sr-only">
           Message your agent

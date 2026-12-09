@@ -1,6 +1,6 @@
 import { parseRoutineProposal, type RoutineProposal, type RoutineSchedule } from "./agent-routine";
 import { routineScheduleUpdateProposal } from "./routine-schedule-editor";
-import { sameRoutineSchedule, type RoutineSummary } from "./agent-routines-validation";
+import { sameRoutineBrowser, sameRoutineSchedule, type RoutineSummary } from "./agent-routines-validation";
 import { isAgentId, isAgentVersion } from "./agent-validation";
 import { routineFeedbackDraft, type RoutineFeedbackEvent } from "./agent-routine-feedback-client";
 
@@ -20,10 +20,10 @@ export function parseRoutineSummary(value: unknown): RoutineSummary | null {
   if (!isAgentId(row.routineId) || !isAgentId(row.agentId) || !isAgentVersion(row.version) ||
     typeof row.isActive !== "boolean" || typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
     !(row.nextRunAt === null || typeof row.nextRunAt === "string" && Number.isFinite(Date.parse(row.nextRunAt)))) return null;
-  const proposal = parseRoutineProposal({ id: row.routineId, name: row.name, goal: row.goal, instructions: row.instructions, schedule: row.schedule, tools: row.tools });
+  const proposal = parseRoutineProposal({ id: row.routineId, name: row.name, goal: row.goal, instructions: row.instructions, schedule: row.schedule, tools: row.tools, ...(row.browser !== undefined ? { browser: row.browser } : {}) });
   if (!proposal) return null;
   return { routineId: row.routineId, agentId: row.agentId, version: row.version, isActive: row.isActive, createdAt: row.createdAt,
-    nextRunAt: row.nextRunAt as string | null, name: proposal.name, goal: proposal.goal, instructions: proposal.instructions, schedule: proposal.schedule, tools: proposal.tools };
+    nextRunAt: row.nextRunAt as string | null, name: proposal.name, goal: proposal.goal, instructions: proposal.instructions, schedule: proposal.schedule, tools: proposal.tools, ...(proposal.browser ? { browser: proposal.browser } : {}) };
 }
 
 export function parseAgentRoutines(value: unknown, agentId: string): RoutineSummary[] {
@@ -58,7 +58,7 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
       if (!controller.signal.aborted) emit({ ...snapshot, loading: false, error: error instanceof Error ? error.message : "We couldn’t read your routines. Refresh to try again." });
     } finally { if (request === controller) request = null; }
   };
-  const mutate = async (action: NonNullable<RoutinesSnapshot["busy"]>["action"], routineId: string, payload: object, proposalId?: string, editProposal?: RoutineProposal, scheduleIntent?: RoutineSchedule): Promise<boolean> => {
+  const mutate = async (action: NonNullable<RoutinesSnapshot["busy"]>["action"], routineId: string, payload: object, proposalId?: string, editProposal?: RoutineProposal, scheduleIntent?: RoutineSchedule, routineIntent?: RoutineProposal): Promise<boolean> => {
     if (snapshot.busy) return false;
     request?.abort();
     const controller = new AbortController(); request = controller;
@@ -93,6 +93,7 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
         const routine = parseRoutineSummary(body.routine);
         if (!routine || routine.agentId !== agentId || routine.routineId !== routineId) throw new Error("The saved routine could not be verified. Refresh your routines before trying again.");
         if (scheduleIntent && !sameRoutineSchedule(routine.schedule, scheduleIntent)) throw new Error("The saved schedule did not match your changes. Refresh the routine to check its saved state.");
+        if (routineIntent && !sameRoutineBrowser(routine.browser, routineIntent.browser)) throw new Error("The saved browser settings did not match your reviewed draft. Refresh the routine to check its saved state.");
         emit({ ...snapshot, routines: upsert(routine), savedProposals: proposalId ? { ...snapshot.savedProposals, [proposalId]: routine.routineId } : snapshot.savedProposals });
       }
       return true;
@@ -109,14 +110,14 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
     const { edit, ...routine } = proposal;
     const routineId = edit?.routineId ?? routine.id;
     if ((!edit && snapshot.routines.some((item) => item.routineId === routineId)) || snapshot.savedProposals[proposal.id]) return Promise.resolve(true);
-    return edit ? mutate("update", routineId, { routineId, expectedVersion: edit.expectedVersion, routine }, proposal.id, proposal)
-      : mutate("create", routineId, { routine }, proposal.id);
+    return edit ? mutate("update", routineId, { routineId, expectedVersion: edit.expectedVersion, routine }, proposal.id, proposal, undefined, proposal)
+      : mutate("create", routineId, { routine }, proposal.id, undefined, undefined, proposal);
   };
   return {
     getSnapshot: () => snapshot, refresh, save,
     updateSchedule: (routine: RoutineSummary, schedule: RoutineSchedule) => {
       const proposal = routineScheduleUpdateProposal(routine, schedule);
-      return mutate("update", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, routine: proposal }, undefined, undefined, schedule);
+      return mutate("update", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, routine: proposal }, undefined, undefined, schedule, proposal);
     },
     activate: (routine: RoutineSummary, isActive: boolean) => mutate("activate", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, isActive }),
     remove: (routine: RoutineSummary) => mutate("delete", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version }),

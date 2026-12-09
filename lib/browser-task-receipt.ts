@@ -11,7 +11,7 @@ const sourceUrl = z.string().url().max(2048).refine((value) => {
   return publicBrowserNavigationUrl(value) === value;
 });
 const receiptSchema = z.object({
-  provider: z.enum(["playwright", "browserbase"]),
+  provider: z.enum(["playwright", "steel"]),
   resultType: z.enum(["completed", "blocked", "failed", "uncertain"]),
   response: z.string().trim().min(1).max(6000),
   actions: z.number().int().min(0).max(28),
@@ -40,7 +40,7 @@ export function checkedBrowserTaskReceipt(raw: unknown, name: string): BrowserTa
   try { value = JSON.parse(raw); } catch { throw invalid(); }
   const parsed = receiptSchema.safeParse(value);
   if (!parsed.success || name === "local_browser_task" && parsed.data.provider !== "playwright" ||
-    name === "cloud_browser_task" && parsed.data.provider !== "browserbase") throw invalid();
+    name === "cloud_browser_task" && parsed.data.provider !== "steel") throw invalid();
   return parsed.data;
 }
 

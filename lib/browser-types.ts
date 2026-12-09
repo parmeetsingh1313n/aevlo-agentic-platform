@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const BROWSER_PROVIDERS = ["playwright", "browserbase"] as const;
+export const BROWSER_PROVIDERS = ["playwright", "steel"] as const;
 export const browserProviderSchema = z.enum(BROWSER_PROVIDERS);
 export type BrowserProvider = z.infer<typeof browserProviderSchema>;
 export const BROWSER_IDLE_SECONDS = 600;
@@ -19,6 +19,7 @@ export const browserActionSchema = z.discriminatedUnion("type", [
 ]);
 export type BrowserAction = z.infer<typeof browserActionSchema>;
 export type BrowserStatus = "not_configured" | "stopped" | "starting" | "running" | "expired" | "error";
+export type BrowserCloseReason = "inactivity" | "timeout" | "closed" | "unknown";
 export type BrowserSession = {
   provider: BrowserProvider;
   status: BrowserStatus;
@@ -26,6 +27,9 @@ export type BrowserSession = {
   viewerUrl: string | null;
   startedAt: string | null;
   lastActivityAt: string | null;
+  /** The terminal occurrence; kept separate from the current active session. */
+  closedSessionId?: string;
+  closeReason?: BrowserCloseReason;
   idleTimeoutSeconds: number;
   message: string;
   capabilities: string[];

@@ -33,9 +33,20 @@ const operations = calls => calls.filter(([name]) => name !== "agent");
 
 test("browser client accepts the shared ten-minute idle limit and rejects invalid limits", () => {
   assert.equal(BROWSER_IDLE_SECONDS, 600);
-  for (const provider of ["playwright", "browserbase"]) {
+  for (const provider of ["playwright", "steel"]) {
     assert.equal(parseBrowserSession({ ...browser, provider })?.idleTimeoutSeconds, 600);
     for (const idleTimeoutSeconds of [120, 0, -1, "600", undefined]) assert.equal(parseBrowserSession({ ...browser, provider, idleTimeoutSeconds }), null);
+  }
+});
+
+test("browser client validates paired terminal closure metadata and preserves legacy sessions", () => {
+  const closed = { ...browser, status: "stopped", sessionId: null, closedSessionId: "owned-browser", closeReason: "inactivity" };
+  assert.equal(parseBrowserSession(browser)?.status, "running");
+  for (const closeReason of ["inactivity", "timeout", "closed", "unknown"]) assert.equal(parseBrowserSession({ ...closed, closeReason })?.closeReason, closeReason);
+  assert.equal(parseBrowserSession({ ...closed, status: "expired" })?.closedSessionId, "owned-browser");
+  for (const extra of [{ closedSessionId: undefined }, { closeReason: undefined }, { closedSessionId: "" }, { closedSessionId: "x".repeat(129) },
+    { closedSessionId: 10 }, { closeReason: "guessed-idle" }, { status: "running" }, { status: "error" }, { sessionId: "new-session" }]) {
+    assert.equal(parseBrowserSession({ ...closed, ...extra }), null);
   }
 });
 
@@ -49,7 +60,7 @@ test("browser API authenticates before input, origin, agent lookup and provider 
 });
 
 test("all browser methods use the normalized authenticated owner and selected owned agent/provider", async () => {
-  for (const provider of ["playwright", "browserbase"]) for (const method of ["GET", "POST", "PATCH", "ACTION"]) {
+  for (const provider of ["playwright", "steel"]) for (const method of ["GET", "POST", "PATCH", "ACTION"]) {
     const f = fixture();
     const response = await f.handlers[method](request(method, { ...bodies[method], provider }, {
       url: `https://workspace.test/api/agent/browser?agentId=${agentId}&provider=${provider}` }));
@@ -103,7 +114,7 @@ test("request fields and query parameters cannot forge owner, session or provide
   for (const method of ["POST", "PATCH", "ACTION"]) for (const extra of [{ userEmail: "foreign" }, { sessionId: "foreign" }, { viewerUrl: "https://foreign.test" }]) {
     const f = fixture(); assert.equal((await f.handlers[method](request(method, { ...bodies[method], ...extra }))).status, 400); assert.deepEqual(f.calls, []);
   }
-  for (const query of [`agentId=${agentId}`, `agentId=${agentId}&provider=automatic`, `agentId=${agentId}&provider=playwright&provider=browserbase`,
+  for (const query of [`agentId=${agentId}`, `agentId=${agentId}&provider=automatic`, `agentId=${agentId}&provider=playwright&provider=steel`,
     `agentId=${agentId}&provider=playwright&userEmail=foreign`, `agentId=${agentId}&provider=playwright&agentId=${agentId}`, "agentId=bad&provider=playwright"]) {
     const f = fixture(); assert.equal((await f.handlers.GET(request("GET", undefined, { url: `https://workspace.test/api/agent/browser?${query}` }))).status, 400); assert.deepEqual(f.calls, []);
   }
@@ -124,7 +135,7 @@ test("browser JSON body validates shape, content type and bounded actual bytes",
     const f = fixture(); assert.equal((await f.handlers.POST(request("POST", undefined, { headers: { "content-type": contentType } }))).status, 415); assert.deepEqual(f.calls, []);
   }
   for (const extraHeaders of [{}, { "content-length": "1" }, { "content-length": "5000" }]) {
-    const f = fixture(); assert.equal((await f.handlers.POST(request("POST", undefined, { rawBody: JSON.stringify({ ...bodies.POST, padding: "😀".repeat(1100) }), headers: extraHeaders }))).status, 413); assert.deepEqual(f.calls, []);
+    const f = fixture(); assert.equal((await f.handlers.POST(request("POST", undefined, { rawBody: JSON.stringify({ ...bodies.POST, padding: "ðŸ˜€".repeat(1100) }), headers: extraHeaders }))).status, 413); assert.deepEqual(f.calls, []);
   }
   let cancelled = false;
   const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(3000)); controller.enqueue(new Uint8Array(1500)); }, cancel() { cancelled = true; } });

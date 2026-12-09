@@ -33,6 +33,24 @@ function functionCompletion(name, input, callId = "call-fixture") {
   }, finish_reason: "tool_calls" }] });
 }
 
+test("HTTP retry preserves completed agent tool results without replaying the tool", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const status of [401, 429, 523, 524]) {
+    let invocations = 0, attempts = 0;
+    const lookup = tool({ name: "lookup_retry_fixture", description: "Read the fixture", parameters: z.object({}), errorFunction: null,
+      execute: async () => { invocations++; return "RETRY_FIXTURE_READY"; } });
+    const f = fixture(async () => {
+      attempts++;
+      if (attempts === 1) return Response.json(functionCompletion(lookup.name, {}));
+      if (attempts === 2) return Response.json({ error: { message: "temporary rejection" } }, { status });
+      return Response.json(completion("The fixture is ready."));
+    });
+    expectTextReply(await f.execute(saved, messages, signal(), [lookup]), "The fixture is ready.");
+    assert.equal(invocations, 1); assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.requests[1].body, f.requests[2].body);
+  }
+});
+
 test("separate reasoning cannot replace a useful reply or leak through native tool history", async () => {
   const privateReasoning = "fixture-private-reasoning-is-never-a-user-reply";
   let invocations = 0;
@@ -80,12 +98,12 @@ test("greeting instructions retain configured browser methods despite earlier ca
     { role: "assistant", content: "No browser automation is enabled. Run a Playwright script yourself and paste the attendance." },
     { role: "user", content: "hlo" },
   ];
-  for (const browserAvailability of [{ playwright: true, browserbase: false }, { playwright: false, browserbase: true }]) {
+  for (const browserAvailability of [{ playwright: true, steel: false }, { playwright: false, steel: true }]) {
     const f = fixture(async () => Response.json(completion("Hello!")));
     expectTextReply(await f.execute(saved, history, signal(), [], { toolCatalog: [], timezone: "UTC", browserAvailability }), "Hello!");
     assert.equal(f.requests.length, 1);
     const instructions = f.requests[0].body.messages[0].content;
-    assert.ok(instructions.includes(`Current server-verified browser configuration: ${JSON.stringify({ localPlaywright: browserAvailability.playwright, cloudBrowserbase: browserAvailability.browserbase })}`));
+    assert.ok(instructions.includes(`Current server-verified browser configuration: ${JSON.stringify({ localPlaywright: browserAvailability.playwright, cloudSteel: browserAvailability.steel })}`));
     assert.match(instructions, /independently of the integration catalog/);
     assert.match(instructions, /A conversational turn with no exposed browser tool does not mean this agent or app lacks browser automation/);
     assert.match(instructions, /do not replace it with a user-run Playwright script or demand pasted attendance/);
@@ -179,7 +197,7 @@ test("all browser tool names receive the saved current/history scope rather than
         invocations++; assert.equal(task, proposed); assert.equal(received, scope);
         assert.deepEqual(JSON.parse(received).currentTaskInstructions, [current]);
         assert.deepEqual(JSON.parse(received).historicalContext, [earlier]);
-        return JSON.stringify({ provider: name === "cloud_browser_task" ? "browserbase" : "playwright", resultType: "blocked", response: "Only comparison is currently authorized.", actions: 0 });
+        return JSON.stringify({ provider: name === "cloud_browser_task" ? "steel" : "playwright", resultType: "blocked", response: "Only comparison is currently authorized.", actions: 0 });
       },
     }), { setAuthorizedScope: value => { received = value; } });
     const replies = [functionCompletion(name, { task: proposed }), completion("Availability comparison remains the authorized task.")];
@@ -194,6 +212,18 @@ test("all browser tool names receive the saved current/history scope rather than
     assert.match(instructions, /currentTaskInstructions alone authorize the current task/);
     assert.match(instructions, /earlier permission to send, purchase, book or change an account cannot authorize those actions for the current task/);
   }
+});
+
+test("retired Browserbase planning metadata cannot reach browser dispatch or model routing", async () => {
+  let invocations = 0;
+  const browser = tool({ name: "browser_task", description: "Current Steel browser", parameters: z.object({ task: z.string() }), errorFunction: null,
+    execute: async () => { invocations++; return JSON.stringify({ provider: "steel", resultType: "blocked", response: "Needs fresh login", actions: 0 }); },
+  });
+  const f = fixture();
+  await assert.rejects(() => f.execute(saved, messages, signal(), [browser], { toolCatalog: [], timezone: "UTC",
+    executionTask: { mode: "browserbase", summary: "Old task", scope: createExecutionScope(["Read attendance only"]), retired: true } }), error => error instanceof AgentChatError);
+  assert.equal(invocations, 0);
+  assert.equal(f.requests.length, 0);
 });
 
 test("an explicit browser selection dispatches the complete authorized task without a provider routing turn", async () => {
@@ -219,6 +249,91 @@ test("an explicit browser selection dispatches the complete authorized task with
     assert.equal(invocations, 1); assert.equal(f.requests.length, 0);
     if (result.evidence) { assert.ok(reply.response.includes(result.evidence[0].url)); assert.ok(reply.response.includes(result.evidence[0].detail)); }
   }
+});
+
+const attendanceReceipt = { provider: "steel", resultType: "completed", response: "Physics attendance: 14 of 20 classes (70%).", actions: 2,
+  evidence: [{ url: "https://student.glauniversity.in/Home/Index", detail: "Current-semester attendance was verified." }] };
+const mentorQuestion = { id: "mentor_email", prompt: "What is your mentor's email address?", mode: "single", options: [], inputType: "email", inputPlaceholder: "mentor@example.com" };
+const mixedTask = text => ({ toolCatalog: [], timezone: "Asia/Kolkata", executionTask: { mode: "steel", workflow: "browser_and_tools",
+  summary: "Fetch current attendance and deliver the report", scope: createExecutionScope([text]) } });
+
+test("verified Steel attendance proceeds to a native mentor email card and preserves its report", async () => {
+  const text = "Use Cloud Steel to fetch my current-semester attendance, then email the report to my mentor.";
+  let browserRuns = 0;
+  const browser = tool({ name: "cloud_browser_task", description: "Read attendance", parameters: z.object({ task: z.string() }), errorFunction: null,
+    execute: async () => { browserRuns++; return JSON.stringify(attendanceReceipt); } });
+  const replies = [functionCompletion(browser.name, { task: "Read current-semester attendance" }), functionCompletion("request_user_input", { questions: [mentorQuestion] }, "call-mentor")];
+  const f = fixture(async () => Response.json(replies.shift()));
+  const reply = await f.execute(saved, [{ role: "user", content: text }], signal(), [browser], mixedTask(text));
+  assert.equal(browserRuns, 1);
+  assert.equal(f.requests.length, 2);
+  assert.equal(reply.browserWorkflowComplete, true);
+  assert.match(reply.response, /Physics attendance: 14 of 20 classes \(70%\)/);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.interaction.questions)), [mentorQuestion]);
+  assert.ok(f.requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("14 of 20")));
+});
+
+test("a mixed workflow sends only the verified browser report to the supplied mentor once", async () => {
+  const text = "Use Cloud Steel to fetch my current-semester attendance, then email the report to mentor@example.test.";
+  let browserRuns = 0; const sent = [];
+  const browser = tool({ name: "cloud_browser_task", description: "Read attendance", parameters: z.object({ task: z.string() }), errorFunction: null,
+    execute: async () => { browserRuns++; return JSON.stringify(attendanceReceipt); } });
+  const mail = tool({ name: "GMAIL_SEND_EMAIL", description: "Fixture mail, no real delivery", parameters: z.object({ recipient_email: z.string(), body: z.string(), subject: z.string() }), errorFunction: null,
+    execute: async input => { sent.push(input); return JSON.stringify({ success: true, id: "fixture-mail" }); } });
+  const replies = [functionCompletion(browser.name, { task: "Read current-semester attendance" }),
+    functionCompletion(mail.name, { recipient_email: "AEVLO_EMAIL_1", subject: "Attendance report", body: attendanceReceipt.response }, "call-mail"),
+    completion("Your verified attendance report was emailed to your mentor.")];
+  const f = fixture(async () => Response.json(replies.shift()));
+  const reply = await f.execute(saved, [{ role: "user", content: text }], signal(), [browser, mail], mixedTask(text));
+  assert.equal(browserRuns, 1);
+  assert.deepEqual(sent, [{ recipient_email: "mentor@example.test", subject: "Attendance report", body: attendanceReceipt.response }]);
+  assert.equal(f.requests.length, 3);
+  assert.match(reply.response, /emailed to your mentor/);
+});
+
+test("mixed workflows stop on every unconfirmed browser receipt before any mentor delivery", async () => {
+  const text = "Use Cloud Steel to fetch current attendance then email it to mentor@example.test.";
+  for (const partial of [
+    { resultType: "blocked", response: "Sign in first.", needsLogin: true },
+    { resultType: "blocked", response: "Complete verification.", needsVerification: true },
+    { resultType: "failed", response: "Page could not be read.", canContinue: true },
+    { resultType: "uncertain", response: "The website action could not be verified." },
+  ]) {
+    let sent = 0;
+    const browser = tool({ name: "cloud_browser_task", description: "Read attendance", parameters: z.object({ task: z.string() }), errorFunction: null,
+      execute: async () => JSON.stringify({ provider: "steel", actions: 1, ...partial }) });
+    const mail = tool({ name: "GMAIL_SEND_EMAIL", description: "Fixture mail", parameters: z.object({}).passthrough(), errorFunction: null,
+      execute: async () => { sent++; return "sent"; } });
+    const f = fixture(async () => Response.json(functionCompletion(browser.name, { task: "Read attendance" })));
+    const reply = await f.execute(saved, [{ role: "user", content: text }], signal(), [browser, mail], mixedTask(text));
+    assert.equal(reply.response, partial.response);
+    assert.equal(reply.browserWorkflowComplete, undefined);
+    assert.equal(f.requests.length, 1);
+    assert.equal(sent, 0);
+  }
+});
+
+test("a mixed workflow cannot deliver stale attendance before its browser collector completes", async () => {
+  const text = "Use Cloud Steel to fetch current attendance then email it to mentor@example.test.";
+  let sent = 0;
+  const browser = tool({ name: "cloud_browser_task", description: "Read attendance", parameters: z.object({ task: z.string() }), errorFunction: null,
+    execute: async () => JSON.stringify(attendanceReceipt) });
+  const mail = tool({ name: "GMAIL_SEND_EMAIL", description: "Fixture mail", parameters: z.object({}).passthrough(), errorFunction: null,
+    execute: async () => { sent++; return "sent"; } });
+  const f = fixture(async () => Response.json(functionCompletion(mail.name, { recipient_email: "AEVLO_EMAIL_1", body: "Old report" })));
+  await assert.rejects(() => f.execute(saved, [{ role: "user", content: text }], signal(), [browser, mail], mixedTask(text)), error => error instanceof AgentChatError && /verified browser|collector/i.test(error.message));
+  assert.equal(sent, 0);
+});
+
+test("a verified mixed-workflow browser collector cannot be replayed within the same run", async () => {
+  const text = "Use Cloud Steel to fetch attendance then email the report to my mentor.";
+  let browserRuns = 0;
+  const browser = tool({ name: "cloud_browser_task", description: "Read attendance", parameters: z.object({ task: z.string() }), errorFunction: null,
+    execute: async () => { browserRuns++; return JSON.stringify(attendanceReceipt); } });
+  const f = fixture(async () => Response.json(functionCompletion(browser.name, { task: "Read attendance" }, `call-browser-${f.requests.length}`)));
+  await assert.rejects(() => f.execute(saved, [{ role: "user", content: text }], signal(), [browser], mixedTask(text)), error => error instanceof AgentChatError && error.retryable === false);
+  assert.equal(browserRuns, 1);
+  assert.equal(f.requests.length, 2);
 });
 
 test("cancellation after a completed browser run rejects its late receipt without allowing replay", async (t) => {
@@ -257,7 +372,7 @@ test("cancellation after a text-only SDK result returns the stopped status", asy
 
 test("malformed and mismatched browser receipts cannot claim completion or trigger another action", async () => {
   const base = { provider: "playwright", resultType: "completed", response: "Verified", actions: 1, evidence: [{ url: "https://example.com/", detail: "Observed fact" }] };
-  for (const receipt of ["not json", {}, { ...base, provider: "browserbase" }, { ...base, evidence: [] },
+  for (const receipt of ["not json", {}, { ...base, provider: "steel" }, { ...base, evidence: [] },
     { ...base, needsLogin: true }, { ...base, actions: -1 }, { ...base, interaction: {} },
     { ...base, evidence: [{ url: "https://user:secret@example.com/", detail: "Observed fact" }] },
     { ...base, evidence: [{ url: "https://example.com/?token=secret", detail: "Observed fact" }] },
@@ -473,15 +588,15 @@ test("an explicit key getter remains authoritative and never falls back to envir
   });
 });
 
-test("upstream auth, quota, and server errors are sanitized and never retried or redirected", async (t) => {
+test("upstream no-retry errors are sanitized and never redirected", async (t) => {
   const fallback = t.mock.method(globalThis, "fetch", () => assert.fail("A provider failure cannot fall back to another endpoint."));
   const logged = [];
   t.mock.method(console, "error", (...args) => { logged.push(args.map(String).join(" ")); });
   const privateDetail = "fixture-private-prompt Bearer fixture-private-key";
   for (const [status, expected] of [[401, 503], [403, 503], [429, 429], [400, 502], [500, 502], [503, 502]]) {
-    const { execute, requests } = fixture(async () => Response.json({ error: { message: privateDetail, type: "fixture_error", code: "private-code" } }, { status }));
+    const { execute, requests } = fixture(async () => Response.json({ error: { message: privateDetail, type: "fixture_error", code: "private-code" } }, { status, headers: { "x-should-retry": "false" } }));
     await expectSafeError(() => execute(saved, messages, signal()), expected, [privateDetail, "fixture-private-key", "fixture-private-prompt", "private-code"]);
-    assert.equal(requests.length, 1, "Provider errors must not be retried.");
+    assert.equal(requests.length, 1, "The provider's no-retry directive must be respected.");
     assert.equal(requests[0].url, "https://api.hcnsec.cn/v1/chat/completions");
   }
   assert.equal(fallback.mock.callCount(), 0);
@@ -497,7 +612,7 @@ test("provider diagnostics distinguish HTTP, transport and timeout failures with
   const cases = [
     ...[400, 503].map((status) => ({ category: "provider_http", status, expected: 502, respond: async () => Response.json({
       error: { message: privateDetail, code: "fixture-private-code", type: "fixture-private-type" },
-    }, { status, headers: { "x-request-id": "fixture-private-request-id" } }) })),
+    }, { status, headers: { "x-request-id": "fixture-private-request-id", "x-should-retry": "false" } }) })),
     { category: "provider_transport", status: null, expected: 502, respond: async () => { throw new TypeError(privateDetail); } },
     { category: "provider_timeout", status: null, expected: 504, respond: async () => { throw new OpenAI.APIConnectionTimeoutError({ message: `${privateDetail}: timed out` }); } },
   ];
@@ -520,6 +635,7 @@ test("provider diagnostics distinguish HTTP, transport and timeout failures with
 
 test("provider diagnostics preserve action retry protection and omit local validation and cancellation", async (t) => {
   const logged = [];
+  t.mock.method(console, "warn", () => {});
   t.mock.method(console, "error", (...args) => { logged.push(JSON.parse(JSON.stringify(args))); });
   const blank = fixture(async () => Response.json(completion("")));
   await expectSafeError(() => blank.execute(saved, messages, signal()), 502);
@@ -533,7 +649,9 @@ test("provider diagnostics preserve action retry protection and omit local valid
     : Response.json({ error: { message: "fixture-private-provider-error" } }, { status: 503 }));
   await assert.rejects(() => execute(saved, messages, signal(), [external]), (error) => error instanceof AgentChatError && error.status === 502 && error.retryable === false);
   assert.equal(actions, 1);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 9, "Eight attempts retry only the model request after the completed action.");
+  for (const request of requests.slice(2)) assert.deepEqual(request.body, requests[1].body);
+  assert.ok(requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("Fixture action completed.")));
   assert.deepEqual(logged, [["[agent-model] Request failed.", { category: "provider_http", status: 503, model: AGENT_MODEL, externalInvoked: true }]]);
   assert.doesNotMatch(JSON.stringify(logged), /fixture-private/);
 });
@@ -667,6 +785,40 @@ const routineInput = { response: "Review this weekday routine draft.", routine: 
   tools: [{ slug: "slack", reason: "Deliver the greeting to #team." }],
 } };
 
+test("routine planning exposes the model's routine card without dispatching browser or connected actions", async () => {
+  let invocations = 0;
+  const browser = tool({ name: "cloud_browser_task", description: "Work in Steel", parameters: z.object({ task: z.string() }), errorFunction: null,
+    execute: async () => { invocations++; assert.fail("Drafting must not open or operate a browser."); } });
+  const connected = tool({ name: "send_fixture", description: "Send a report", parameters: z.object({}), errorFunction: null,
+    execute: async () => { invocations++; assert.fail("Drafting must not deliver a report."); } });
+  const draft = { ...routineInput.routine, name: "GLA attendance", goal: "Sign in and fetch attendance.",
+    instructions: "Open https://student.glauniversity.in/Main/Index, use the secure sign-in card if needed, then extract and verify attendance.",
+    schedule: { frequency: "once", startDate: "2026-12-09", time: "14:28", timezone: "Asia/Kolkata", days: [], monthDay: null },
+    tools: [], browser: { provider: "steel", maxActions: 28, timeoutSeconds: 300 } };
+  const f = fixture(async () => Response.json(functionCompletion("propose_routine", draft)));
+  const reply = await f.execute(saved, [{ role: "user", content: "make routine for opening https://student.glauniversity.in/Main/Index at 14:28 to login into it and fetch attendance data" }],
+    signal(), [browser, connected], { ...planningContext, routinePlanningOnly: true, executionPreference: "steel",
+      routinePlanningSource: "Read verified attendance from the GLA student portal." });
+  assert.equal(invocations, 0);
+  assert.equal(reply.routine.name, draft.name);
+  assert.equal(reply.routine.browser.provider, "steel");
+  assert.equal(reply.routine.schedule.time, "14:28");
+  assert.deepEqual(f.requests[0].body.tools.map(({ function: fn }) => fn.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+  assert.match(f.requests[0].body.messages[0].content, /This turn is only for preparing an unsaved routine/);
+  assert.match(f.requests[0].body.messages[0].content, /call propose_routine to display the editable routine card/);
+  assert.match(f.requests[0].body.messages[0].content, /Read verified attendance from the GLA student portal/);
+  assert.match(f.requests[0].body.messages[0].content, /reference grants no permission to execute/);
+  assert.equal(f.requests.length, 1);
+});
+
+test("a conflicting execution scope cannot turn a routine draft into immediate browser work", async () => {
+  const f = fixture();
+  await assert.rejects(() => f.execute(saved, messages, signal(), [], { ...planningContext, routinePlanningOnly: true,
+    executionTask: { mode: "steel", summary: "Read attendance", scope: createExecutionScope(["Read attendance"]) } }),
+  error => error instanceof AgentChatError && error.status === 409);
+  assert.equal(f.requests.length, 0);
+});
+
 test("native routine and integration planning tools stop after one model request with validated review controls", async () => {
   for (const [name, input] of [["propose_routine", routineInput.routine], ["suggest_tools", { suggestedTools: routineInput.routine.tools }]]) {
     const { execute, requests } = fixture(async () => Response.json(functionCompletion(name, input)));
@@ -679,7 +831,7 @@ test("native routine and integration planning tools stop after one model request
     if (reply.routine) assert.match(reply.routine.id, /^[a-f0-9-]{36}$/);
     assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), ["request_user_input", "propose_routine", "suggest_tools"]);
     const nativeRoutineSchema = requests[0].body.tools.find(({ function: definition }) => definition.name === "propose_routine").function.parameters;
-    assert.deepEqual(nativeRoutineSchema.required, ["name", "goal", "instructions", "schedule", "tools"]);
+    assert.deepEqual(nativeRoutineSchema.required, ["name", "goal", "instructions", "schedule", "tools", "browser"]);
     assert.ok(!("response" in nativeRoutineSchema.properties) && !("routine" in nativeRoutineSchema.properties));
     assert.deepEqual(nativeRoutineSchema.properties.schedule.required, ["frequency", "startDate", "time", "timezone", "days", "monthDay", "repeatEvery", "endDate"]);
     assert.match(requests[0].body.messages[0].content, /Asia\/Kolkata/);
@@ -725,6 +877,27 @@ test("strict native optional schedule fields accept null without persisting it a
     const { execute } = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine,
       schedule: { ...routineInput.routine.schedule, ...fields } })));
     await expectSafeError(() => execute(saved, messages, signal(), [], planningContext), 502);
+  }
+});
+
+test("native and text routine proposals preserve reviewed browser choices while only native nulls normalize", async () => {
+  const defaults = { provider: "steel", maxActions: 28, timeoutSeconds: 180 };
+  const local = { provider: "playwright", maxActions: 40, timeoutSeconds: 300 };
+  for (const [browser, expected] of [[null, undefined], [{}, defaults], [{ provider: null, maxActions: null, timeoutSeconds: null }, defaults], [local, local]]) {
+    const f = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine, browser })));
+    const reply = await f.execute(saved, messages, signal(), [], planningContext);
+    assert.deepEqual(reply.routine.browser && JSON.parse(JSON.stringify(reply.routine.browser)), expected);
+    assert.equal(f.requests.length, 1);
+    const schema = f.requests[0].body.tools.find(({ function: fn }) => fn.name === "propose_routine").function.parameters;
+    assert.match(JSON.stringify(schema.properties.browser), /null/);
+    assert.match(f.requests[0].body.messages[0].content, /authorized interactive website tasks/);
+    assert.match(f.requests[0].body.messages[0].content, /never silently switch browser methods/);
+  }
+  const f = fixture(async () => Response.json(completion(JSON.stringify({ ...routineInput, routine: { ...routineInput.routine, browser: local } }))));
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.execute(saved, messages, signal(), [], planningContext)).routine.browser)), local);
+  for (const browser of [null, { profileId: "foreign" }, { provider: "firecrawl" }]) {
+    const invalid = fixture(async () => Response.json(completion(JSON.stringify({ ...routineInput, routine: { ...routineInput.routine, browser } }))));
+    await expectSafeError(() => invalid.execute(saved, messages, signal(), [], planningContext), 502);
   }
 });
 

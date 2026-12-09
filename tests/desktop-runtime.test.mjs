@@ -96,6 +96,17 @@ test("first start persists recovery identity before create and returns one authe
   assert.ok(f.calls.filter(call => call[0] === "timeout").every(call => call[2] === 120_000));
 });
 
+test("deletion closure kills the owned desktop and does not create a replacement", async () => {
+  const f = fixture(); const runtime = f.runtime(); await runtime.startDesktopSession(email, agentId); f.calls.length = 0;
+  const closed = await runtime.closeDesktopSession(email, agentId);
+  assert.equal(closed.status, "stopped"); assert.equal(closed.sessionId, null);
+  assert.equal(f.record.creationKey, null);
+  assert.equal(f.calls.filter(call => call[0] === "kill").length, 1);
+  assert.equal(f.calls.filter(call => ["create", "connect", "viewer", "timeout"].includes(call[0])).length, 0);
+  f.calls.length = 0; await runtime.closeDesktopSession(email, agentId);
+  assert.equal(f.calls.filter(call => call[0] === "kill").length, 0);
+});
+
 test("status and thumbnail reads never connect, resume, rotate the stream, or extend timeout", async () => {
   const f = fixture(); const runtime = f.runtime(); await runtime.startDesktopSession(email, agentId);
   f.calls.length = 0;

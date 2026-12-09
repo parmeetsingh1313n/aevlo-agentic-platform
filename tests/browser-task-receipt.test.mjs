@@ -17,7 +17,7 @@ const challenge = () => ({ id: "12345678-1234-4234-8234-123456789abc", provider:
 
 test("verified receipts preserve safe login and semester source routes", () => {
   assert.deepEqual(clone(checked(completed())), completed());
-  const receipt = checked(completed({ provider: "browserbase", evidence: [{ url: "https://student.glauniversity.in/Main/Attendance?semester=5", detail: "Current semester subject table" }] }), "cloud_browser_task");
+  const receipt = checked(completed({ provider: "steel", evidence: [{ url: "https://student.glauniversity.in/Main/Attendance?semester=5", detail: "Current semester subject table" }] }), "cloud_browser_task");
   assert.match(browserReceiptText(receipt), /Main\/Attendance\?semester=5/);
   assert.equal(browserReceiptInteraction(receipt), undefined);
 });
@@ -26,7 +26,7 @@ test("malformed, secret-bearing and provider-mismatched receipts never become UI
   for (const raw of [null, {}, "not-json", "x".repeat(32001)]) {
     assert.throws(() => checkedBrowserTaskReceipt(raw, "browser_task"), (error) => error instanceof AgentChatError && error.status === 502);
   }
-  for (const receipt of [completed({ provider: "browserbase" }), completed({ evidence: [] }), completed({ actions: 29 }),
+  for (const receipt of [completed({ provider: "steel" }), completed({ evidence: [] }), completed({ actions: 29 }),
     completed({ inventedControl: true }), completed({ evidence: [{ url: "https://example.com/?token=private", detail: "Not safe" }] }),
     completed({ evidence: [{ url: "https://example.com/#private", detail: "Not safe" }] }),
     completed({ evidence: [{ url: "https://user:private@example.com/", detail: "Not safe" }] })]) {
@@ -41,7 +41,7 @@ test("login, verification, completion and website-choice metadata remain mutuall
   for (const receipt of [
     { ...login, resultType: "completed", evidence: completed().evidence },
     { ...login, needsVerification: true }, { ...login, needsLogin: false },
-    { ...login, browserLogin: { ...challenge(), provider: "browserbase" } },
+    { ...login, browserLogin: { ...challenge(), provider: "steel" } },
     { ...login, browserLogin: { ...challenge(), origin: "http://student.glauniversity.in" } },
     { ...login, websiteChoices: websiteChoices() },
     { ...completed(), canContinue: true },
@@ -68,7 +68,7 @@ test("website choice controls retain ordered labels and destinations for continu
 
 test("evidence and website destinations cannot push assistant text over its history limit", () => {
   const longUrl = (index) => `https://example.com/${index}/` + "a".repeat(1900);
-  const receipt = checked({ provider: "browserbase", resultType: "blocked", response: "r".repeat(6000), actions: 2,
+  const receipt = checked({ provider: "steel", resultType: "blocked", response: "r".repeat(6000), actions: 2,
     evidence: Array.from({ length: 3 }, (_, index) => ({ url: longUrl(index), detail: "d".repeat(1000) })),
     websiteChoices: { response: "Choose the attendance site", options: Array.from({ length: 5 }, (_, index) => ({ url: longUrl(index + 3), label: "l".repeat(80), description: "A public attendance site" })) } });
   const text = browserReceiptText(receipt);

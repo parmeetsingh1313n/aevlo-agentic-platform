@@ -22,6 +22,16 @@ export function publicBrowserNavigationUrl(raw: unknown): string {
   } catch { return ""; }
 }
 
+/** Same-document and modal links need a UI click, not a rewritten navigation URL. */
+export function publicBrowserLinkUrl(raw: unknown, currentUrl: string, modalTrigger = false): string {
+  if (modalTrigger || typeof raw !== "string" || raw.length > 2048 || /[\u0000-\u001f\u007f]/.test(raw)) return "";
+  try {
+    const current = publicBrowserNavigationUrl(currentUrl);
+    const destination = publicBrowserNavigationUrl(new URL(raw, currentUrl).href);
+    return current && destination && destination !== current ? destination : "";
+  } catch { return ""; }
+}
+
 /** Only current user instructions authorize a deterministic initial destination. */
 export function suppliedBrowserNavigationUrl(instructions: readonly string[]): string {
   const found = new Set<string>();

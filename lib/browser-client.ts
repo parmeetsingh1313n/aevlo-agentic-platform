@@ -9,16 +9,22 @@ export function browserUserMessage(message: string): string {
 export function parseBrowserSession(value: unknown): BrowserSession | null {
   if (!value || typeof value !== "object") return null;
   const session = value as BrowserSession;
-  if (!["playwright", "browserbase"].includes(session.provider) || !statuses.has(session.status) ||
+  if (!["playwright", "steel"].includes(session.provider) || !statuses.has(session.status) ||
     typeof session.message !== "string" || !Array.isArray(session.capabilities) ||
     session.capabilities.some((item) => typeof item !== "string") ||
     ![session.sessionId, session.viewerUrl, session.startedAt, session.lastActivityAt].every((item) => item === null || typeof item === "string") ||
     session.idleTimeoutSeconds !== BROWSER_IDLE_SECONDS) return null;
+  if (session.closedSessionId !== undefined || session.closeReason !== undefined) {
+    if (!["stopped", "expired"].includes(session.status) || session.sessionId !== null || session.viewerUrl !== null ||
+      typeof session.closedSessionId !== "string" || !session.closedSessionId.trim() || session.closedSessionId.length > 128 ||
+      !["inactivity", "timeout", "closed", "unknown"].includes(session.closeReason ?? "")) return null;
+  }
   if (session.viewerUrl !== null) {
     try {
       const url = new URL(session.viewerUrl);
-      if (session.provider !== "browserbase" || url.protocol !== "https:" || url.username || url.password ||
-        !(url.hostname === "browserbase.com" || url.hostname.endsWith(".browserbase.com"))) return null;
+      const player = /^\/v1\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/player\/[A-Za-z0-9._~-]+$/i.exec(url.pathname);
+      if (session.provider !== "steel" || url.origin !== "https://api.steel.dev" || url.username || url.password ||
+        !player || player[1] !== session.sessionId || url.search || url.hash || session.viewerUrl.length > 4096) return null;
     } catch { return null; }
   }
   return session;

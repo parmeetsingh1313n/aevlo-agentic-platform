@@ -10,27 +10,50 @@ import {
   AgentConfigProvider,
   useAgentConfig,
 } from "@/context/agent-config-context";
-import type { PreviewAgent } from "@/lib/agent-preview";
+import type { PreviewAgent, PreviewMessage } from "@/lib/agent-preview";
+import type { RoutineProposal } from "@/lib/agent-routine";
+import { createManualRoutineDraft } from "@/lib/routine-draft";
+import { isBrowserResumeAcknowledgement } from "@/lib/agent-browser-resume";
 import { useAgentChat } from "@/hooks/use-agent-chat";
 import { AgentConfiguration } from "./agent-configuration";
 import { ChatHeader } from "./chat-header";
 import { ChatPanel } from "./chat-panel";
 import styles from "./agent-space.module.css";
-import { BrowserProvider } from "./browser-provider";
+import { BrowserProvider, BrowserChatLifecycleRefresh, useBrowser } from "./browser-provider";
 import { BrowserOverlay } from "./browser-panel";
+import { AgentRoutineComposerDialog } from "./agent-routine-composer-dialog";
+
+function routineSeed(messages: PreviewMessage[], composer: string) {
+  const real = messages.filter((message) => !message.example && !message.source && !message.automatic);
+  const selected = [...real].reverse().find((message) => message.executionPreference || message.executionContext || message.executionTask || message.browserLogin);
+  const mode = selected?.executionPreference ?? selected?.executionContext?.mode ?? selected?.executionTask?.mode ?? selected?.browserLogin?.provider;
+  const task = [...real].reverse().find((message) => message.role === "user" && !isBrowserResumeAcknowledgement(message.text) && !/^(?:retry|ready|use (?:cloud steel|local playwright|act automatically) for my previous task)[.!\s]*$/i.test(message.text));
+  return { text: composer.trim() || task?.text || selected?.executionContext?.summary || selected?.executionTask?.summary || "",
+    provider: mode === "steel" || mode === "playwright" ? mode : undefined };
+}
 
 function AgentSpaceContent() {
   const config = useAgentConfig();
   const chat = useAgentChat(config.agentId);
+  const browser = useBrowser();
   const { conversation } = chat;
   const editRoutine = chat.editRoutine;
   const exitRoutineEdit = chat.exitRoutineEdit;
   const [configOpen, setConfigOpen] = useState(false);
   const [messageDraft, setMessageDraft] = useState("");
+  const [routineDraft, setRoutineDraft] = useState<RoutineProposal | null>(null);
   const composerDraft = messageDraft || conversation.recoveredDraft;
   const updateMessageDraft = (value: string) => { setMessageDraft(value); chat.consumeRecoveredDraft(); };
   const editFocusTimer = useRef<number | null>(null);
   useEffect(() => () => { if (editFocusTimer.current !== null) window.clearTimeout(editFocusTimer.current); }, []);
+  useEffect(() => {
+    const reveal = () => {
+      if (window.location.hash === "#routines" && !window.matchMedia("(min-width: 1280px)").matches) setConfigOpen(true);
+    };
+    reveal();
+    window.addEventListener("hashchange", reveal);
+    return () => window.removeEventListener("hashchange", reveal);
+  }, []);
   const displayedAgent = { ...config.draft, name: config.draft.name.trim() || config.state.saved.name };
   useEffect(() => {
     const reveal = () => {
@@ -63,6 +86,8 @@ function AgentSpaceContent() {
   }, [config.agentId, conversation.editRoutineId, exitRoutineEdit]);
   return (
     <section className={styles.workspace} aria-label="Agent space">
+      <BrowserChatLifecycleRefresh messages={conversation.messages} pending={conversation.pending || conversation.stopping || conversation.browserLoginPending}
+        error={conversation.error} disabled={conversation.example || conversation.historyLoading || Boolean(conversation.editRoutineId)} />
       <div className="flex min-h-0 min-w-0 flex-col">
         <ChatHeader
           agent={displayedAgent}
@@ -70,6 +95,11 @@ function AgentSpaceContent() {
           active={conversation.active}
           busy={conversation.pending || conversation.browserLoginPending || conversation.stopping || conversation.historyLoading || Boolean(conversation.historyError)}
           onToggle={chat.toggle}
+          onSchedule={() => {
+            const seed = routineSeed(conversation.messages, composerDraft);
+            const provider = seed.provider ?? (browser?.browser?.status === "running" ? browser.provider : undefined);
+            setRoutineDraft(createManualRoutineDraft({ text: seed.text, provider }));
+          }}
           onClear={() => {
             chat.clear();
             setMessageDraft("");
@@ -104,6 +134,7 @@ function AgentSpaceContent() {
           onSend={chat.send}
           onChooseExecution={chat.chooseExecution}
           onSubmitBrowserLogin={chat.submitBrowserLogin}
+          getBrowserLoginResult={chat.getBrowserLoginResult}
           onContinueBrowserLogin={chat.continueBrowserLogin}
           onRetry={chat.retry}
           onExample={chat.example}
@@ -147,6 +178,8 @@ function AgentSpaceContent() {
         </SheetContent>
       </Sheet>
       <BrowserOverlay />
+      <AgentRoutineComposerDialog agentId={config.agentId} draft={routineDraft} onDraftChange={setRoutineDraft}
+        onOpenChange={(open) => { if (!open) setRoutineDraft(null); }} />
     </section>
   );
 }

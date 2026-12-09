@@ -1,0 +1,17 @@
+.fields { display: grid; min-width: 0; gap: 12px; }
+.fields label { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
+.fields label > span { color: var(--muted-foreground); font-size: 12px; }
+.fields input, .fields select, .fields textarea { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--input); border-radius: 8px; background: var(--background); color: var(--foreground); font: inherit; font-size: 13px; line-height: 1.6; }
+.fields textarea { resize: vertical; }
+.fields input:focus-visible, .fields select:focus-visible, .fields textarea:focus-visible, .tool input:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.fields input:disabled, .fields select:disabled, .fields textarea:disabled { opacity: 0.65; }
+.tools { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 0; border: 0; }
+.tools legend { margin-bottom: 5px; color: var(--foreground); font-size: 12px; font-weight: 600; }
+.tools legend > span { color: var(--muted-foreground); font-weight: 400; }
+.tool { display: flex; min-height: 44px; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.tool input { width: 16px; height: 16px; accent-color: var(--primary); }
+.tool span { min-width: 0; font-size: 12px; }
+.tool small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 11px; }
+.hint { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.7; }
+.error { margin: 0; color: var(--destructive); font-size: 12px; line-height: 1.7; }
+@media (max-width: 480px) { .fields input, .fields select, .fields textarea { font-size: 16px; } }

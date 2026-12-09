@@ -17,7 +17,10 @@ try {
     if (!exists.name) for (const statement of statements) await transaction.unsafe(statement);
     const columns = await transaction`SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='agentBrowsers' ORDER BY ordinal_position`;
     const expected = ['agentId','provider','userEmail','profileId','sessionId','status','creationKey','startedAt','lastActivityAt','leaseId','leaseExpiresAt','updatedAt'];
-    if (JSON.stringify(columns.map(column => column.column_name)) !== JSON.stringify(expected)) throw new Error('Existing browser storage differs from the migration. No schema changes were committed.');
+    const names = columns.map(column => column.column_name);
+    const appended = names.slice(expected.length);
+    if (JSON.stringify(names.slice(0, expected.length)) !== JSON.stringify(expected) || appended.length > 4 ||
+      appended.some(name => !['taskLeaseId','taskLeaseExpiresAt','closedSessionId','closeReason'].includes(name))) throw new Error('Existing browser storage differs from the migration. No schema changes were committed.');
     const constraints = await transaction`SELECT conname FROM pg_constraint WHERE conrelid='public."agentBrowsers"'::regclass`;
     if (!constraints.some(constraint => constraint.conname === 'agent_browsers_agent_owner_fk')) throw new Error('Browser storage is missing its agent-owner foreign key.');
     const indexes = await transaction`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND tablename='agentBrowsers'`;

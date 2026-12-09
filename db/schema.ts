@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
-import { boolean, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
-import type { RoutineSchedule } from "@/lib/agent-routine";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import type { RoutineBrowser, RoutineSchedule } from "@/lib/agent-routine";
 import type { RoutineFields } from "@/lib/agent-routines-validation";
 import type { ChatMessage } from "@/lib/agent-chat-validation";
 import type { SavedChatMessage } from "@/lib/agent-chat-history";
@@ -51,6 +51,7 @@ export const routines = pgTable("routines", {
   isActive: boolean("isActive").default(false).notNull(),
   nextRunAt: timestamp("nextRunAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
+  browser: jsonb("browser").$type<RoutineBrowser>(),
 }, (table) => [
   index("routines_owner_agent_idx").on(table.userEmail, table.agentId),
   index("routines_agent_idx").on(table.agentId),
@@ -152,7 +153,8 @@ export type AgentDesktopRecord = typeof agentDesktops.$inferSelect;
 // Each provider retains a separate browser login profile for the same agent.
 export const agentBrowsers = pgTable("agentBrowsers", {
   agentId: varchar("agentId", { length: 36 }).notNull(),
-  provider: varchar("provider", { length: 24 }).$type<"playwright" | "browserbase">().notNull(),
+  // Retired provider rows retain provenance; active execution validates separately.
+  provider: varchar("provider", { length: 24 }).$type<"playwright" | "steel" | "firecrawl" | "browserbase">().notNull(),
   userEmail: text("userEmail").notNull(),
   profileId: varchar("profileId", { length: 128 }),
   sessionId: varchar("sessionId", { length: 128 }),
@@ -163,8 +165,64 @@ export const agentBrowsers = pgTable("agentBrowsers", {
   leaseId: varchar("leaseId", { length: 36 }),
   leaseExpiresAt: timestamp("leaseExpiresAt", { withTimezone: true }),
   updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+  taskLeaseId: varchar("taskLeaseId", { length: 36 }),
+  taskLeaseExpiresAt: timestamp("taskLeaseExpiresAt", { withTimezone: true }),
+  closedSessionId: varchar("closedSessionId", { length: 128 }),
+  closeReason: varchar("closeReason", { length: 24 }).$type<"inactivity" | "timeout" | "closed" | "unknown">(),
 }, (table) => [
   uniqueIndex("agent_browsers_agent_provider_unique").on(table.agentId, table.provider),
   index("agent_browsers_owner_idx").on(table.userEmail, table.agentId),
   foreignKey({ name: "agent_browsers_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+// Archival Firecrawl storage is retained so future generated migrations cannot
+// drop historical provider IDs. Active execution never queries this table.
+export const firecrawlBrowserSessions = pgTable("firecrawlBrowserSessions", {
+  creationKey: varchar("creationKey", { length: 36 }).primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  ownerKey: varchar("ownerKey", { length: 64 }).notNull(),
+  profileId: varchar("profileId", { length: 128 }).notNull(),
+  sessionId: varchar("sessionId", { length: 128 }).unique(),
+  state: varchar("state", { length: 24 }).$type<"pending" | "running" | "closing" | "closed" | "rejected" | "uncertain">().default("pending").notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expiresAt", { withTimezone: true }),
+  lastActivityAt: timestamp("lastActivityAt", { withTimezone: true }),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("firecrawl_browser_sessions_cleanup_idx").on(table.state, table.expiresAt),
+  index("firecrawl_browser_sessions_owner_idx").on(table.userEmail, table.agentId),
+]);
+
+// Steel IDs have their own durable ownership registry and are never inferred
+// from retired Firecrawl profiles. This table survives deleted agents for cleanup.
+export const steelBrowserSessions = pgTable("steelBrowserSessions", {
+  creationKey: varchar("creationKey", { length: 36 }).primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  ownerKey: varchar("ownerKey", { length: 64 }).notNull(),
+  profileId: varchar("profileId", { length: 128 }),
+  sessionId: varchar("sessionId", { length: 128 }).unique(),
+  state: varchar("state", { length: 24 }).$type<"pending" | "running" | "closing" | "closed" | "rejected" | "uncertain">().default("pending").notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expiresAt", { withTimezone: true }),
+  lastActivityAt: timestamp("lastActivityAt", { withTimezone: true }),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("steel_browser_sessions_cleanup_idx").on(table.state, table.expiresAt),
+  index("steel_browser_sessions_owner_idx").on(table.userEmail, table.agentId),
+  index("steel_browser_sessions_profile_idx").on(table.profileId, table.updatedAt),
+]);
+
+// AES-GCM encrypted transient cookies supplement the owned cloud profile.
+// Raw cookie values never enter this schema, chat history or routine definitions.
+export const browserSessionCookies = pgTable("browserSessionCookies", {
+  ownerKey: varchar("ownerKey", { length: 64 }).notNull(),
+  profileId: varchar("profileId", { length: 128 }).notNull(),
+  ciphertext: text("ciphertext").notNull(),
+  capturedAt: timestamp("capturedAt", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
+}, (table) => [
+  primaryKey({ name: "browser_session_cookies_owner_profile_pk", columns: [table.ownerKey, table.profileId] }),
+  index("browser_session_cookies_expiry_idx").on(table.expiresAt),
 ]);

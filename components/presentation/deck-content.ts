@@ -1,265 +1,232 @@
-﻿export type SlideId =
-  | "cover" | "product" | "architecture" | "stack" | "auth" | "create"
-  | "config" | "conflict" | "chat" | "runtime" | "toolstates" | "connect"
-  | "disconnect" | "questions" | "routine" | "schedule" | "storage"
-  | "boundaries" | "example" | "roadmap" | "routine-management" | "history"
-  | "activity" | "marketplace" | "launch" | "desktop" | "recap" | "quiz"
-  | "references" | "finale";
-
+export type SlideId = "cover" | "introduction" | "problem" | "objectives" | "literature" | "gap" | "solution" | "dataset" | "methodology" | "architecture" | "agent-workspace" | "browser-system" | "routine-system" | "reliability" | "evaluation" | "results" | "comparison" | "conclusion" | "references-1" | "references-2";
+export type Reference = { number: number; text: string; url: string };
 export type DeckSlide = {
-  id: SlideId;
-  section: string;
-  eyebrow: string;
-  title: string;
-  description: string;
-  takeaway: string;
-  status?: "Future";
-  notes: string[];
-  sources: { label: string; path?: string; url?: string; detail: string }[];
+  id: SlideId; section: string; eyebrow: string; title: string; description: string; takeaway: string;
+  bullets: string[]; notes: string[]; sources: { label: string; path?: string; url?: string; detail: string }[];
+  references?: Reference[];
 };
-
-function slide(
-  id: SlideId,
-  section: string,
-  title: string,
-  description: string,
-  takeaway: string,
-  notes: string[],
-  status?: "Future",
-): DeckSlide {
-  return { id, section, eyebrow: "", title, description, takeaway, notes, sources: [], ...(status ? { status } : {}) };
+export const team = {
+  number: 16, project: "Aevlo — AI Agentic Platform", mentor: "Mr. Rahul Moriwal",
+  members: [
+    { name: "Parmeet Singh", enrollment: "2315800059", preparation: "Slides 1–6: context and research" },
+    { name: "Sujal Singh", enrollment: "2315800083", preparation: "Slides 7–12: solution and architecture" },
+    { name: "Garvit Kedia", enrollment: "2315800029", preparation: "Slides 13–18: execution and evaluation" },
+  ],
+};
+function slide(id: SlideId, section: string, eyebrow: string, title: string, description: string, takeaway: string, bullets: string[], notes: string[], paths: string[] = []): DeckSlide {
+  return { id, section, eyebrow, title, description, takeaway, bullets, notes,
+    sources: paths.map(path => ({ label: path, path, detail: "Project implementation and documentation reviewed for this presentation." })),
+  };
+}
+export const slides: DeckSlide[] = [
+  slide("cover", "Context", "Team 16", "Aevlo — AI Agentic Platform",
+    "A personal workspace for AI agents that use connected applications, interact with browsers and perform reviewed recurring tasks.",
+    "Project presentation, supervised by Mr. Rahul Moriwal",
+    ["Team 16", "Parmeet Singh — 2315800059", "Sujal Singh — 2315800083", "Garvit Kedia — 2315800029", "Mentor: Mr. Rahul Moriwal"],
+    [
+      "Introduce Aevlo as an implemented application using a pretrained language model. The project does not train a new foundation model.",
+      "Team 16: Parmeet Singh (2315800059), Sujal Singh (2315800083), Garvit Kedia (2315800029). Mentor: Mr. Rahul Moriwal.",
+      "Preparation ownership: Parmeet leads slides 1–6, Sujal 7–12 and Garvit 13–18. References are shared. These are preparation responsibilities, not claims of historical implementation contributions.",
+      "Interactive examples are authored demonstrations. They never connect accounts or perform external actions.",
+    ], ["PRODUCT.md", "README.md"]),
+  slide("introduction", "Context", "Introduction", "A workspace for agentic tasks",
+    "Aevlo connects a saved agent’s purpose to authorized capabilities and visible outcomes. A request can lead to an answer, service action, browser work or a reviewed routine.",
+    "Agentic execution extends a conversation into controlled application actions",
+    ["Save a purpose and instructions for each personal agent", "Use authorized apps or a selected local/cloud browser", "Review outcomes and turn suitable work into scheduled routines"],
+    [
+      "An agent combines saved instructions, bounded recent conversation and available tools to work toward a goal.",
+      "Agentic means the application can invoke tools and interact with an environment. A model’s text alone does not prove an external action succeeded.",
+      "Aevlo is a personal-agent application. The Agent SDK orchestration does not establish a deployed multi-agent research system.",
+      "Demonstration sequence: sign in, choose an agent, describe a task, supply missing details, route or choose a method and review the outcome.",
+    ], ["PRODUCT.md", "lib/agent-chat-api.ts"]),
+  slide("problem", "Context", "Problem Statement", "Work spans disconnected systems",
+    "Tasks need context from several services and websites. A usable agent application must expose access, action status and recovery when execution requires human input.",
+    "Research question: how can one workspace make recurring agent tasks controllable and inspectable?",
+    ["Context and actions span inboxes, calendars, documents and websites", "Users need explicit access and visible execution state", "Repeated work needs reviewed schedules and durable run records"],
+    [
+      "This problem describes an engineering need. We have not measured population-level productivity loss or surveyed users.",
+      "A chat response can describe work without completing it. The application must distinguish proposed actions, running work and outcome evidence.",
+      "Browser tasks can pause for login, OTP or verification. Scheduled execution needs an occurrence record even when a provider fails.",
+    ], ["PRODUCT.md", "lib/routine-execution.ts"]),
+  slide("objectives", "Context", "Objectives", "Build controlled task execution",
+    "The objectives cover persistence, authorized execution, recurring work and observable recovery. Each maps to an application feature or a testable contract.",
+    "Evaluate application behavior separately from language-model performance",
+    ["Persist agents, instructions and bounded conversations for each owner", "Integrate authorized services and local/cloud browsers", "Review, activate and inspect recurring assignments", "Expose clarification, cancellation, handoffs and receipts"],
+    [
+      "Persistence includes saved agents, explicit configuration saves, draft protection and concurrent-edit recovery.",
+      "Execution includes account readiness and Act automatically, Local Playwright and Cloud Steel choices.",
+      "Recurring work includes reviewed routines, timezone-aware schedules, activation, Run now and occurrence records.",
+      "Guided questions, cancellation, secure handoffs and receipt validation are engineering objectives, not claims of perfect reliability.",
+    ], ["lib/agent-config-save.ts", "lib/routine-execution.ts"]),
+  slide("literature", "Research", "Literature Review [1]–[4]", "Foundations for tool-using agents",
+    "ReAct, Toolformer, WebArena and AutoGen supply ideas about acting, tool use, evaluation and agent conversation. Their research scopes differ.",
+    "Use each source for its stated contribution and limits",
+    ["ReAct [1]: interleaved reasoning and environment actions", "Toolformer [2]: self-supervised learning of API-call use", "WebArena [3]: reproducible browser-task evaluation", "AutoGen [4]: configurable multi-agent conversations"],
+    [
+      "ReAct [1] combines reasoning traces and actions. Aevlo additionally implements product persistence, permissions and user controls.",
+      "Toolformer [2] studies self-supervised tool use. Its stated limits include chained and interactive tool use. Aevlo uses a pretrained model and runtime integrations rather than reproducing this training.",
+      "WebArena [3] supplies reproducible browser-agent tasks. Aevlo has not run this benchmark, so no WebArena score is reported.",
+      "AutoGen [4] supports configurable agent conversations. Aevlo does not reproduce its experiments or claim to improve its results.",
+    ]),
+  slide("gap", "Research", "Research Gap [1]–[4]", "Bridge methods and product control",
+    "The reviewed works focus on methods, benchmarks or frameworks. This project addresses the application work needed to combine saved purpose, authorized access, human handoffs and repeated execution.",
+    "The contribution is application integration, addressing a practical engineering gap",
+    ["Connect saved intent to explicit capability and permission state", "Support human input when browser execution cannot proceed", "Persist reviewed schedules, occurrences and outcome evidence"],
+    [
+      "This practical gap follows the scope of the four reviewed works. It does not claim that no other agent platform offers these features.",
+      "The design connects configuration, account readiness, execution selection and visible outcomes in one owned workspace.",
+      "Recurring work needs durable occurrence identity, review, browser profile preparation and uncertainty handling.",
+      "The project contributes engineering integration, not a new model, training method or theorem.",
+    ], ["PRODUCT.md", "lib/inngest/routine-workflows.ts"]),
+  slide("solution", "System", "Proposed Solution", "Aevlo’s integrated workspace",
+    "The implemented solution routes a goal through saved guidance, clarification and available capabilities. The person controls access and reviews recurring assignments.",
+    "A request, execution state and result remain connected",
+    ["Describe an outcome with an agent’s saved instructions", "Resolve missing details and check authorized capabilities", "Execute an answer, service action or browser task", "Review results or deliberately save recurring work"],
+    [
+      "The proposed solution describes the design and its implemented prototype. Aevlo loads only the authenticated owner’s agent and recent context.",
+      "The response contract supports answers, guided questions, tool suggestions, routine drafts and verified browser-run summaries.",
+      "For immediate work, a suitable ready connected capability or explicit/saved browser method can resolve execution. The application asks among three choices if no route resolves. Recurring proposals require review and deliberate saving.",
+    ], ["lib/agent-sdk.ts", "lib/agent-chat-api.ts", "lib/agent-routines-api.ts"]),
+  slide("dataset", "System", "Dataset Details", "Operational data and test fixtures",
+    "Aevlo uses a pretrained model. Its data consists of owned application records and handcrafted evaluation fixtures rather than a model-training corpus.",
+    "No training split, fine-tuning dataset or benchmark run is claimed",
+    ["Records: users, agents, messages and integration settings", "Execution data: routines, occurrences, receipts and browser profiles", "Fixtures: authored requests, mocked replies and local browser pages", "PostgreSQL persistence and bounded recent-history retention"],
+    [
+      "The schema persists identity, ownership, saved configuration, submitted conversation, routines, occurrences and browser state. Record counts depend on use and do not define a fixed research corpus.",
+      "Tests construct synthetic fixtures, mock providers or intercept local browser pages to exercise known contracts and failure conditions.",
+      "The reviewed repository has no model-training pipeline, training split, fine-tuning run or externally collected labeled dataset.",
+      "Recent submitted conversation and history use three-day retention bounds. Profiles are private to an agent/provider and supplemental cookies are encrypted.",
+      "Future evaluation should define a fixed authorized task set, reset conditions, success criteria and repetition counts.",
+    ], ["db/schema.ts", "tests"]),
+  slide("methodology", "System", "Proposed Methodology", "Design, integrate and verify",
+    "The methodology follows the task lifecycle: define requirements, model owned state, integrate providers, implement controlled flows and verify their contracts.",
+    "Keep execution decisions and outcome evidence explicit",
+    ["Map tasks, permissions and intervention points", "Design persistent records and state transitions", "Integrate model orchestration, tools and browser providers", "Verify normal flows, failures and recovery"],
+    [
+      "Requirements define what the person can request and which actions need access, review or human input.",
+      "Data modeling assigns ownership and gives recurring occurrences durable identity.",
+      "Runtime flow: load context, clarify material details, check readiness, route or choose a method, invoke tools, validate replies and persist outcomes.",
+      "Verification covers validation, scheduling, ownership, cancellation, browser state, run lifecycle and receipts with controlled fixtures.",
+    ], ["lib/agent-chat-api.ts", "lib/routine-execution.ts", "tests"]),
+  slide("architecture", "System", "Overall Working and Technology Stack [5]–[8]", "How Aevlo works",
+    "The Next.js workspace sends requests to agent orchestration, which invokes authorized tools or a selected browser. Storage preserves state, and Inngest executes due active routines.",
+    "Validated responses and receipts return to Chat and History",
+    ["UI: Next.js 16, React 19, TypeScript, Tailwind CSS 4, shadcn/Base UI", "Identity: NextAuth Google/GitHub OAuth", "Agent: OpenAI Agents SDK, default gpt-6.1-sol", "Tools/browser: Composio, Playwright, Cloud Steel over CDP", "State/schedules: Drizzle ORM, PostgreSQL/Neon, Inngest"],
+    [
+      "Next.js 16, React 19 and TypeScript implement the workspace and APIs. Tailwind CSS 4 and shadcn/Base UI supply primitives. NextAuth handles Google/GitHub OAuth.",
+      "The server checks ownership, loads saved guidance and bounded context and invokes the OpenAI Agents SDK. Default model: gpt-6.1-sol. Server configuration can override the model and endpoint.",
+      "Composio provides enabled, authorized app integrations. Local Playwright and Steel browser infrastructure are controlled through Playwright/CDP.",
+      "Drizzle ORM persists state in PostgreSQL/Neon. Inngest discovers due active routines, reserves an occurrence and invokes the saved assignment.",
+      "Local Playwright runs on the app host. Production hosting and Inngest registration remain pending. Firecrawl, Browserbase and E2B are retired runtime paths.",
+    ], ["package.json", "lib/auth.ts", "lib/agent-model-config.ts", "lib/inngest/routine-workflows.ts"]),
+  slide("agent-workspace", "System", "Implemented Modules", "The agent workspace",
+    "General, Chat, Tools, Schedule and History keep a saved agent’s configuration and work together. Account authorization remains separate from tool preference.",
+    "Changes to instructions require an explicit save",
+    ["General: Save, protected drafts and concurrent-edit recovery", "Chat: conversation starters, guided questions and cancellation", "Tools: Gmail, Slack, Calendar, Notion, GitHub, Docs and Reddit", "Schedule/History: reviewed routines and inspectable runs"],
+    [
+      "General supports explicit Save and Ctrl/Cmd+S, failed-save recovery and review of conflicting saved changes.",
+      "Chat has validated conversation starters with fallback suggestions, structured replies, guided choices and cancellation. Stop and send waits for confirmed cancellation.",
+      "Seven integrations: Gmail, Slack, Google Calendar, Notion, GitHub, Google Docs and Reddit. A tool preference enables a capability; provider authorization supplies access.",
+      "Submitted conversation restores within the bounded window. Unsent text stays local. Token streaming is outside the current implementation.",
+    ], ["lib/agent-config-save.ts", "hooks/use-agent-chat.ts"]),
+  slide("browser-system", "System", "Browser Execution", "Browser control with handoffs",
+    "Route to a suitable ready capability or reuse an explicit/saved browser method. If no route resolves, choose Act automatically, Local Playwright or Cloud Steel. Visible controls expose progress and handoffs.",
+    "Local execution runs on the app host, and Steel supplies remote infrastructure",
+    ["Resolve a suitable route or ask among three execution choices", "Private profiles and encrypted supplemental cookies", "Secure login and supported image CAPTCHA handoff", "Takeover for OTP/other verification, reconnect and Stop"],
+    [
+      "Enabled preference alone is insufficient. The assessor must match an executable capability to the complete task and verify account readiness. Saved method preference selects how to execute; a new request supplies action authority.",
+      "Local Playwright runs Chromium on the app host, not automatically on each remote visitor’s computer. A paired local runner is planned.",
+      "Steel hosts a remote browser; Aevlo controls it through Playwright and Chrome DevTools Protocol (CDP).",
+      "Secure credential and supported image CAPTCHA flows accept human input. OTP and other verification can require takeover. This is not autonomous CAPTCHA bypass.",
+      "Profiles are private per agent/provider. Supplemental cookies are encrypted. Controls expose status, navigation, reconnect and Stop.",
+      "Verify sign-in prepares a profile. Run now separately authorizes a routine occurrence.",
+    ], ["lib/routine-execution.ts"]),
+  slide("routine-system", "Execution", "Recurring Work", "Reviewed routines and durable runs",
+    "Review an assignment, save it deliberately and activate its schedule when ready. Run now authorizes one occurrence without changing timing or activation.",
+    "Browser routines save inactive until the person activates them",
+    ["Review the goal, instructions, tools and browser settings", "Create/Update browser routines in an inactive state", "Choose local time, timezone, recurrence and activation", "Inspect manual and scheduled occurrences in History"],
+    [
+      "Create or Update persists the reviewed routine. Browser routines start inactive, including after an update.",
+      "Activation authorizes future scheduled work. Run now confirms one occurrence and leaves activation and timing unchanged.",
+      "Inngest discovers due active work and reserves an occurrence before execution. Run records store terminal results and verified evidence.",
+      "Missing sign-in can block execution. Verify sign-in prepares a profile, then the person can separately authorize Run now.",
+    ], ["lib/agent-routines-api.ts", "lib/inngest/routine-workflows.ts", "lib/routine-execution.ts"]),
+  slide("reliability", "Execution", "Reliability and Safety", "Guard the execution lifecycle",
+    "Ownership and readiness checks precede action. Occurrence records, cancellation and receipt validation support recovery when an external outcome is uncertain.",
+    "Check the external service before repeating an uncertain action",
+    ["Before: owner checks, readiness and occurrence reservation", "During: task fences, claim-before-action and cancellation", "After: terminal records, validated receipts and deliberate recovery"],
+    [
+      "Action boundaries depend on the authorized owner, saved intent and available capabilities.",
+      "Occurrence reservation and claim-before-action reduce duplicate risks in controlled flows. They do not prove exactly-once delivery across all external services.",
+      "Cancellation and cleanup aim to stop active work and close resources. An action already accepted by an external service may need inspection.",
+      "Evidence must match the claimed outcome. Inspect an uncertain action before deliberately authorizing another attempt.",
+    ], ["lib/browser-task-lease.ts", "lib/browser-task-receipt.ts"]),
+  slide("evaluation", "Execution", "Evaluation Method", "Verify contracts and recovery paths",
+    "Evaluation uses regressions with synthetic inputs and controlled browser fixtures. Live task success, latency and production scheduling require a separate empirical study.",
+    "Test counts describe software checks rather than model accuracy",
+    ["Unit checks: intent, validation, schedules and receipts", "Integration checks: owned APIs and occurrence lifecycle", "Browser fixtures: login, page state and recovery", "Future study: fixed task set, reset state and measured outcomes"],
+    [
+      "The fresh selected regression command and exact counts are recorded in implementation-evidence.md. Its scope excludes database opt-ins and live third-party delivery.",
+      "Fixtures mock model/tool replies or intercept local pages. Passing verifies specified contracts under controlled inputs.",
+      "Future evaluation should report task success, failure categories, end-to-end latency, cost, repetitions and human interventions.",
+      "Presentation navigation/layout QA evaluates this artifact, not the agent runtime.",
+    ], ["tests", ".impeccable/review/presentation-academic/implementation-evidence.md"]),
+  slide("results", "Execution", "Results and Discussion", "Implemented behavior and limits",
+    "The prototype connects persistent agents to service/browser execution, reviewed routines and visible history. Controlled regressions support its contracts; broader live evaluation remains open.",
+    "Selected regressions: 233 passed, 1 failed, 0 skipped across 234 tests",
+    ["Implemented: owned agents, saved configuration and guided chat", "Implemented: apps, browser handoffs and recurring run records", "Selected checks: 234 tests across 14 files, 233 pass and 1 fail", "Pending: unresolved regression, live metrics and production deployment"],
+    [
+      "Fresh selected regression run: 234 tests across 14 files, 233 passed, 1 failed, 0 skipped, exit code 1. The chat-history model-failure fixture expected one connected dispatch but observed zero. The input now classifies as routine planning, where current boundaries deliberately remove external tools. This test expectation remains unresolved. This is contract verification, not task-success accuracy.",
+      "Functional outcomes include the workspace, explicit saving, conversation starters, questions, readiness and execution selection.",
+      "Execution paths include Local/Steel browsers, private profiles, secure handoffs, schedules, manual/scheduled occurrences and receipts.",
+      "Authored test scenarios do not establish productivity gains, model accuracy, a WebArena score or live-service success rates.",
+      "Provider behavior, website changes, production hosting and Inngest registration require broader live verification.",
+    ], ["README.md", ".impeccable/review/presentation-academic/implementation-evidence.md"]),
+  slide("comparison", "Execution", "Comparative Analysis [1]–[4]", "Compare scope and control",
+    "The comparison separates research methods, a benchmark, a framework and this application. It explains their roles without ranking incompatible performance measures.",
+    "Aevlo focuses on saved purpose, access, browsers, routines and history",
+    ["ReAct/Toolformer: reasoning and tool-use methods", "WebArena: reproducible browser-task evaluation", "AutoGen: multi-agent application framework", "Aevlo: personal-agent application and controls"],
+    [
+      "ReAct/Toolformer study method behavior, WebArena supplies evaluation tasks and AutoGen offers a framework.",
+      "Aevlo combines a workspace, authorization, browser handoffs, reviewed recurrence and records using an existing pretrained model.",
+      "This qualitative comparison is scoped to the reviewed sources. It establishes no superiority, exclusive features or performance ranking.",
+    ]),
+  slide("conclusion", "Execution", "Conclusion and Future Scope", "An integrated prototype to evaluate",
+    "Aevlo implements a path from saved agent purpose to authorized execution and reviewed recurring work. The next stage is live evaluation and compatible production deployment.",
+    "Preserve human control as the execution scope expands",
+    ["Conclusion: persistent agents, capabilities and outcomes share one workflow", "Measure success, latency, cost and human interventions on fixed tasks", "Complete production hosting and Inngest registration", "Explore a paired local runner, marketplace and page monitoring"],
+    [
+      "The contribution is an integrated application with persistent agents, authorized tools, browsers and reviewed recurring workflows.",
+      "Use repeatable tasks and report interventions, failures, latency and cost before making effectiveness claims.",
+      "Deployment needs compatible hosting and production Inngest registration. Marketplace, monitoring and a paired local runner remain planned.",
+      "Conclude the technical discussion here. The final two slides provide IEEE references.",
+    ], ["PRODUCT.md", "README.md"]),
+  slide("references-1", "References", "IEEE References", "References: research",
+    "Primary literature for the research foundations, practical gap and qualitative comparison.",
+    "Citations [1]–[4] map to the literature and comparison slides", [],
+    ["Read the linked originals for methods, experimental scope and limitations. Aevlo does not reproduce their evaluations."]),
+  slide("references-2", "References", "IEEE References", "References: implementation",
+    "Official documentation for the active application stack and execution infrastructure.",
+    "Project source and regression fixtures supply implementation evidence", [],
+    ["Documentation explains the components used by the application. It does not establish Aevlo’s live success rate or production readiness."]),
+];
+export function preparationLead(index: number): string {
+  return index < 6 ? "Parmeet Singh" : index < 12 ? "Sujal Singh" : index < 18 ? "Garvit Kedia" : "All team members";
 }
 
-export const slides: DeckSlide[] = [
-  slide("cover", "The idea", "Make room for real work",
-    "Explore Aevlo's product vision: purposeful agents, connected accounts, and a clear path from a request to work you can review.",
-    "Put the work, the choices, and the outcome in one workspace.", [
-      "Aevlo is a personal workspace for giving AI agents a clear purpose and working with them through a conversation.",
-      "This walkthrough presents the product vision through interactive examples, including the intended experience for recurring work and reviewing results.",
-      "The examples use authored content and do not access an inbox, send messages, or change a person's accounts.",
-    ]),
-  slide("product", "The idea", "An agent for each purpose",
-    "Give an agent a job, shape how it helps, choose the apps it can use, and keep the conversation focused on that work.",
-    "A clear assignment makes an agent easier to guide and evaluate.", [
-      "An inbox assistant, a meeting organizer, and a research assistant have different goals and need different instructions.",
-      "Each agent combines a saved purpose, a current conversation, and the integrations selected for its work.",
-      "Start with one useful job rather than giving an agent an open-ended assignment.",
-    ]),
-  slide("architecture", "The idea", "A request has four parts",
-    "Your request states the goal, the agent's instructions shape its approach, connected apps provide access, and the result shows what happened.",
-    "Follow the goal, the guidance, the access, and the outcome.", [
-      "The person supplies the goal and any details that matter to the result.",
-      "Saved instructions establish the agent's role and preferences across new requests.",
-      "An integration supplies a specific capability only when the agent is allowed to use it and account access is ready.",
-      "The final response should distinguish an answer, a proposal, and a confirmed action.",
-    ]),
-  slide("stack", "The idea", "Different work, one workspace",
-    "Bring inbox triage, meeting preparation, project updates, and recurring briefs into a consistent flow of requests, clarification, and review.",
-    "Use the same workflow while giving each agent a specific job.", [
-      "An inbox workflow can group messages by priority and identify items that need a reply.",
-      "A meeting workflow can collect the time, attendees, and agenda before taking the next step.",
-      "A project workflow can turn updates into a concise brief with clear next actions.",
-      "These are example workloads; the exact actions depend on the instructions and integrations available to the agent.",
-    ]),
-  slide("auth", "Your workspace", "Your agents belong to you",
-    "Sign in with Google or GitHub to open your workspace and work with the agents attached to your account.",
-    "A personal workspace keeps ownership clear.", [
-      "Sign-in identifies the person using the workspace.",
-      "An agent is attached to its owner, and access to that agent is checked when its details or conversation are requested.",
-      "Signing in to Aevlo is separate from granting an agent access to Gmail, Slack, or another app.",
-    ]),
-  slide("create", "Your workspace", "Give your agent a job",
-    "Choose a name and avatar, describe the work, then create a dedicated space for that agent's instructions and conversation.",
-    "Name the job and explain what a useful result looks like.", [
-      "A specific name makes an agent easy to find among several different workloads.",
-      "Instructions can describe the goal, preferred tone, important constraints, and the format of the result.",
-      "The creation example changes only the presentation; the real workspace saves the agent to its owner's account.",
-    ]),
-  slide("config", "Your workspace", "Save the guidance you want",
-    "Edit the agent's instructions as a draft, review the changes, and choose Save when you want new requests to use them.",
-    "The agent follows saved instructions, not unfinished edits.", [
-      "The editing area is a working draft until Save confirms the change.",
-      "A new request uses the saved instructions, so finish saving before asking the agent to follow updated guidance.",
-      "Discard restores the saved version when the latest draft is not the one you want.",
-    ]),
-  slide("conflict", "Your workspace", "Keep control of competing edits",
-    "If another session changes the agent while you are editing, compare both versions and deliberately choose which changes to keep.",
-    "Preserve the draft and check the saved result before writing again.", [
-      "Another tab or session can save newer instructions while an older draft is still open.",
-      "A conflict preserves the draft so the person can use the saved version or retain their own edits for a deliberate save.",
-      "A missing save response does not prove the change failed; read back the saved details before deciding how to recover.",
-    ]),
-  slide("chat", "Doing the work", "Start with a useful request",
-    "State the outcome you need, add the context that matters, and let the agent answer or ask for the missing details.",
-    "Describe the outcome before prescribing every step.", [
-      "A request such as summarize important emails is clearer when it also explains the time range and what counts as important.",
-      "The conversation can produce a completed reply, a focused question, an integration suggestion, or a routine draft.",
-      "Each agent restores its saved conversation after a reload, with recent turns kept for three days within message and size limits.",
-    ]),
-  slide("runtime", "Doing the work", "The next step follows the need",
-    "The agent can answer directly, ask a focused question, propose recurring work, or use an available integration to complete an immediate request.",
-    "Choose the path that moves the request toward a useful result.", [
-      "A direct answer needs no external action when the required information is already present.",
-      "A missing detail can become a question, while a recurring request can become a draft for review.",
-      "An immediate task can use an integration when that capability is available and account access is verified.",
-      "An action's result can lead to another step; an uncertain external outcome needs a check before the action is repeated.",
-    ]),
-  slide("toolstates", "Doing the work", "Selection and access are separate",
-    "Choose an integration for the agent, then connect the account it needs. Both choices matter before an app can support the request.",
-    "Selecting Gmail does not connect a Gmail account.", [
-      "The integration catalog describes the apps the workspace supports.",
-      "Enabling an integration allows this agent to use that capability and saves the selection immediately.",
-      "Connecting an account grants access separately, and a current readiness check confirms whether that access is usable.",
-      "A ready account establishes access; it does not establish that a requested action succeeded.",
-    ]),
-  slide("connect", "Connected work", "Connect with a clear purpose",
-    "Enable the integration, check account access, and complete consent when needed. A complete waiting request continues once every required app is ready.",
-    "Verified access can continue a complete waiting request once.", [
-      "Connect first checks whether a selected account is already ready, avoiding unnecessary repeat consent.",
-      "When consent is needed, the person authorizes the connection in the app's account flow.",
-      "Returning from consent triggers a readiness check; the return itself does not prove the account is ready.",
-      "A complete immediate request waiting only for access continues once after all required apps are verified ready. Cancel waiting task or start a new conversation to stop it; connection-only requests and routine drafts do not execute from account changes.",
-    ]),
-  slide("disconnect", "Connected work", "Remove access with clear consequences",
-    "Review the shared-account impact, confirm the connection to remove, and refresh readiness to see what access remains.",
-    "Disable changes an agent's selection; Disconnect removes an account connection.", [
-      "Disconnect removes the verified account connection while retaining the agent's enabled integration preference.",
-      "The same account connection may support other agents belonging to the person, so removal can affect those agents too.",
-      "Another authorized account may still leave the integration connected after one connection is removed.",
-      "If the removal result is unclear, refresh status before making another deliberate attempt.",
-    ]),
-  slide("questions", "Connected work", "Clarify what changes the result",
-    "Choose a useful option, write your own answer, or add context when the agent needs a detail before it can continue.",
-    "A good question removes uncertainty that matters to the task.", [
-      "The agent asks for missing scope, timing, destination, or message details before requesting access or taking action.",
-      "Choices make common answers easy, while custom text allows a person to explain a different need.",
-      "Submitting the answers creates the next conversation turn and keeps the details visible in context.",
-    ]),
-  slide("routine", "Connected work", "Turn recurring work into a draft",
-    "Describe the goal, schedule, destination, and required apps, then review a routine proposal before deciding what to do with it.",
-    "A complete draft defines the work without claiming it has run.", [
-      "A routine proposal gathers the goal, instructions, local time, start date, recurrence, and required integrations.",
-      "The schedule should make the time zone and selected weekdays clear.",
-      "The proposal restores with the saved conversation; Create or Update separately saves its routine definition. Unsubmitted card edits remain local.",
-      "A newly created routine is inactive. Activate it after reviewing the saved instructions, timing, and required apps.",
-    ]),
-  slide("schedule", "Connected work", "Give recurring work a rhythm",
-    "Review the local schedule, keep the routine active, check access when it is due, and record the result of each run.",
-    "Recurring work needs clear timing, current access, and a visible outcome.", [
-      "Saved routines become eligible for background execution after activation, illustrated here with a morning inbox brief.",
-      "The routine's local time, time zone, and recurrence determine when the work is due.",
-      "Each run checks current instructions and app access before acting, and records failed or uncertain outcomes clearly.",
-      "Schedule shows the next occurrence; History shows each run's status and output, and terminal results also appear in chat.",
-    ]),
-  slide("storage", "Staying in control", "Know what stays with you",
-    "Saved agents, integration choices, and recent conversations return with your workspace; unfinished local edits remain drafts until submitted.",
-    "Saved choices and temporary drafts have different lifetimes.", [
-      "The agent's name, avatar, saved instructions, and selected integrations survive a reload.",
-      "Submitted messages, guided answers, and original routine proposals restore for three days within message and size limits. Unsent composer text, incomplete answers, and unsaved card or profile edits remain local.",
-      "Account connections are managed separately from the conversation and checked when the agent needs access.",
-      "New conversation clears the agent's saved thread and cancels waiting work; a late reply cannot restore the cleared conversation.",
-    ]),
-  slide("boundaries", "Staying in control", "Keep intent, access, and outcome clear",
-    "A request describes what you want, account access determines what the agent can use, and the action's result establishes what actually happened.",
-    "A confident reply is not a substitute for a confirmed result.", [
-      "An answer or proposal should be described according to what it actually contains.",
-      "An enabled integration, connected account, or routine draft cannot prove that an external action completed.",
-      "If an action may have run but its result is uncertain, inspect the connected service before repeating the task.",
-      "The conversation should make uncertainty visible rather than implying success.",
-    ]),
-  slide("example", "Staying in control", "A morning inbox brief",
-    "Choose the agent, save its guidance, connect demo Gmail, request a brief, and inspect which sample messages need attention.",
-    "Connect first, then deliberately request and review the result.", [
-      "This walkthrough uses three authored sample emails and fixed sample summaries; it does not read a real inbox or call an agent.",
-      "Saving the instructions is a prerequisite in the example, while the authored result does not change based on the typed instructions or request.",
-      "Changing instructions or account access requires a new example request before the result can be revisited.",
-      "The example summarizes content only; no email is sent and no recurring work is activated.",
-    ]),
-  slide("roadmap", "Your wider workspace", "Carry work beyond one conversation",
-    "Connect the experience across managed routines, returning conversations, reviewable activity, integration discovery, and a workspace ready for regular use.",
-    "The product vision joins requesting, repeating, and reviewing work.", [
-      "The next part connects routine management, saved conversations, and run results with the wider product vision.",
-      "Routine management turns a reviewed proposal into work the person can manage over time.",
-      "History and activity help the person understand earlier choices and the outcome of each run.",
-      "Integration discovery and a consistent access point make the workspace easier to use regularly; the virtual workspace remains future work.",
-    ]),
-  slide("routine-management", "Your wider workspace", "Manage the work you repeat",
-    "Review a complete proposal, save the routine, adjust its timing, pause it when needed, and confirm removal when the work is finished.",
-    "Keep recurring work editable and under the person's control.", [
-      "This experience begins with a complete routine proposal and explicit Create or Update; a new routine starts inactive until activated.",
-      "A routine list brings the goal, schedule, required apps, and next occurrence into one place.",
-      "Edits remain reviewable until the person confirms Update, and pausing preserves the routine for later use.",
-      "Removal identifies the routine and asks for confirmation before deleting it; recent run results remain available in History.",
-    ]),
-  slide("history", "Your wider workspace", "Return to the conversation",
-    "Open an agent, revisit earlier requests and decisions, and continue the same thread with the context you need.",
-    "Returning to work should not mean reconstructing every earlier choice.", [
-      "Each agent has one saved conversation that restores across visits, with recent turns kept for three days within message and size limits.",
-      "Submitted questions and answers, original routine proposals, and integration suggestions return with the requests they helped clarify. Restored proposals still require explicit Create or Update.",
-      "Routine results also appear in chat for review, while the next request uses the agent's conversation rather than those display-only run entries.",
-      "New conversation clears the saved thread and fences late replies. Saved routine definitions remain separately available in Schedule.",
-    ]),
-  slide("activity", "Your wider workspace", "See what happened to the work",
-    "Review when a routine ran, which task it attempted, its outcome, and the result that needs your attention.",
-    "Make the outcome of recurring work easy to inspect.", [
-      "History connects each manual or scheduled run to its routine, due time, status, and recorded output or error.",
-      "A completed result, a failed attempt, and an uncertain outcome need distinct explanations.",
-      "A concise summary can help the person decide whether to inspect the full result or take a next step.",
-      "When an external action has an uncertain outcome, checking the connected service takes precedence over repeating it blindly.",
-    ]),
-  slide("marketplace", "Your wider workspace", "Find the apps your work needs",
-    "Explore integrations by the jobs they support, see which accounts are connected, and choose the capabilities each agent should use.",
-    "Discover capabilities without losing control of account access.", [
-      "The integration-discovery experience brings supported apps and existing connections into one place.",
-      "An app's description should explain the workloads it can help with before the person chooses it.",
-      "Choosing an integration for an agent remains separate from connecting or removing an account.",
-      "The current catalog includes Gmail, Slack, Google Calendar, Notion, GitHub, Google Docs, and Reddit.",
-    ]),
-  slide("launch", "Your wider workspace", "Make the workspace part of your day",
-    "Open Aevlo from a consistent place, sign in, and return to the agents and connected workflows you use regularly.",
-    "A useful workspace should be easy to return to.", [
-      "The launch experience brings sign-in, saved agents, and connected workloads together behind a consistent access point.",
-      "A first visit should make it clear what to create, what to connect, and how to ask for a useful result.",
-      "A returning visit should make the next task easy to find without repeating setup unnecessarily.",
-      "This walkthrough does not claim that Aevlo has been published or that external accounts were used during the examples.",
-    ]),
-  slide("desktop", "Your wider workspace", "A virtual workspace",
-    "A future virtual desktop would give an agent a separate place to use a browser, inspect pages, and work through tasks beyond connected apps.",
-    "Virtual workspace implementation is future work.", [
-      "A separate virtual desktop is a future extension of the workspace, after the connected-app workflows.",
-      "It could support tasks such as visiting product pages and comparing information when an integration is unavailable.",
-      "The person would need clear visibility into the workspace and the actions the agent is taking.",
-      "Desktop access, agent control, session continuity, and pause behavior still require implementation; this presentation does not operate a virtual machine.",
-    ], "Future"),
-  slide("recap", "The walkthrough", "Purpose, access, and review",
-    "Give the agent a clear job, save its guidance, connect the apps it needs, and keep both proposals and outcomes easy to review.",
-    "Useful work begins with a clear purpose and ends with a result you understand.", [
-      "The agent's purpose explains what kind of work it should help with.",
-      "Saved guidance and verified account access shape the next request.",
-      "Questions remove missing details, while routine drafts make recurring work reviewable before activation.",
-      "The broader product experience connects recurring work with history and visible outcomes, followed by the future virtual workspace.",
-    ]),
-  slide("quiz", "The walkthrough", "Check the important choices",
-    "Predict which instructions guide a request, what connecting an account proves, what survives a reload, and how to recover from an uncertain outcome.",
-    "Understanding the choices makes the workflow easier to trust.", [
-      "New requests use saved instructions rather than unfinished edits.",
-      "Selecting an integration or returning from consent does not by itself establish ready account access.",
-      "Saved agent details and recent submitted conversations return after a reload. Unsubmitted edits remain local; restored routine proposals still require Create or Update.",
-      "An uncertain external outcome calls for checking the connected service before repeating the action.",
-    ]),
-  slide("references", "The walkthrough", "Choose the next useful workflow",
-    "Pick one repetitive task, define a useful result, identify the apps it needs, and work through the choices that shape it.",
-    "Begin with a workload that is easy to explain and review.", [
-      "An inbox brief is useful when the person can explain which messages matter and what needs attention.",
-      "Meeting preparation works best when the agent has the time, attendees, and intended outcome.",
-      "A recurring project update needs clear timing, a destination, and the information to include.",
-      "Choose one workflow, evaluate its results, and refine the guidance before expanding the agent's role.",
-    ]),
-  slide("finale", "The walkthrough", "Make room for your real work",
-    "Bring purposeful agents, connected workflows, recurring tasks, and reviewable outcomes into a workspace shaped around the work you care about.",
-    "Give your work a clear home and your agent a clear purpose.", [
-      "The product vision is a workspace where requests, recurring work, and review belong together.",
-      "The person keeps control over instructions, integration choices, account access, and the decision to act.",
-      "A useful agent makes the work understandable, including the choices still needed and any uncertainty in the result.",
-    ]),
+export const references: Reference[] = [
+  { number: 1, text: "S. Yao et al., “ReAct: Synergizing Reasoning and Acting in Language Models,” in Proc. ICLR, 2023. [Online]. Available: https://openreview.net/forum?id=WE_vluYUL-X", url: "https://openreview.net/forum?id=WE_vluYUL-X" },
+  { number: 2, text: "T. Schick et al., “Toolformer: Language Models Can Teach Themselves to Use Tools,” in Advances in Neural Information Processing Systems, vol. 36, 2023, pp. 68539–68551, doi: 10.52202/075280-2997.", url: "https://doi.org/10.52202/075280-2997" },
+  { number: 3, text: "S. Zhou et al., “WebArena: A Realistic Web Environment for Building Autonomous Agents,” in Proc. ICLR, 2024. [Online]. Available: https://openreview.net/forum?id=oKn9c6ytLx", url: "https://openreview.net/forum?id=oKn9c6ytLx" },
+  { number: 4, text: "Q. Wu et al., “AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation,” arXiv:2308.08155, 2023, doi: 10.48550/arXiv.2308.08155.", url: "https://arxiv.org/abs/2308.08155" },
+  { number: 5, text: "Vercel, “Next.js documentation.” [Online]. Available: https://nextjs.org/docs", url: "https://nextjs.org/docs" },
+  { number: 6, text: "OpenAI, “OpenAI Agents SDK for TypeScript.” [Online]. Available: https://openai.github.io/openai-agents-js/", url: "https://openai.github.io/openai-agents-js/" },
+  { number: 7, text: "Microsoft, “Playwright documentation.” [Online]. Available: https://playwright.dev/docs/intro", url: "https://playwright.dev/docs/intro" },
+  { number: 8, text: "Inngest, “Inngest documentation.” [Online]. Available: https://www.inngest.com/docs", url: "https://www.inngest.com/docs" },
 ];
+slides[18].references = references.slice(0, 4);
+slides[19].references = references.slice(4);
+for (const index of [4, 5, 16]) {
+  slides[index].sources.push(...references.slice(0, 4).map(ref => ({ label: `[${ref.number}]`, url: ref.url, detail: ref.text })));
+}
+slides[9].sources.push(...references.slice(4).map(ref => ({ label: `[${ref.number}]`, url: ref.url, detail: ref.text })));

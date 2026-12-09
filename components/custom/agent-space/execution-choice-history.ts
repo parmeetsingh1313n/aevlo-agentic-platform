@@ -1,10 +1,10 @@
 import type { PreviewMessage } from "@/lib/agent-preview";
-import { executionSelectionText, type ExecutionMode } from "@/lib/agent-execution-choice";
+import { executionSelectionText, type HistoricalExecutionMode } from "@/lib/agent-execution-choice";
 
 const isChatTurn = (message: PreviewMessage) => !message.source && !message.example;
 
 /** Display saved selection evidence; these states never authorize execution. */
-export function getExecutionChoiceHistoryState(messages: PreviewMessage[], choiceIndex: number): { selectedMode: ExecutionMode | null; superseded: boolean } {
+export function getExecutionChoiceHistoryState(messages: PreviewMessage[], choiceIndex: number): { selectedMode: HistoricalExecutionMode | null; superseded: boolean } {
   const message = messages[choiceIndex];
   const choice = message?.role === "assistant" && isChatTurn(message) ? message.executionChoice : undefined;
   if (!choice) return { selectedMode: null, superseded: false };
@@ -25,7 +25,7 @@ export function getExecutionChoiceHistoryState(messages: PreviewMessage[], choic
   return { selectedMode: null, superseded: true };
 }
 
-export function getExecutionSelectionMode(messages: PreviewMessage[], userIndex: number): ExecutionMode | null {
+export function getExecutionSelectionMode(messages: PreviewMessage[], userIndex: number): HistoricalExecutionMode | null {
   const user = messages[userIndex];
   if (user?.role !== "user" || !isChatTurn(user)) return null;
   const choiceIndex = messages.findLastIndex((item, index) => index < userIndex && isChatTurn(item));

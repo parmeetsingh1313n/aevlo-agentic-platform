@@ -15,7 +15,7 @@ const { ChatPanel } = loadModule("components/custom/agent-space/chat-panel.tsx")
 const agentId = "11111111-1111-4111-8111-111111111111";
 const choiceId = "22222222-2222-4222-8222-222222222222";
 const revision = "33333333-3333-4333-8333-333333333333";
-const modes = ["automatic", "playwright", "browserbase"];
+const modes = ["automatic", "playwright", "steel"];
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const choice = (changes = {}) => ({ id: choiceId, summary: "Check the hotel website for a room on Friday.", timezone: "Asia/Kolkata",
   options: modes.map((id) => ({ id, label: executionLabels[id], description: `Use ${executionLabels[id]} for this task.`, available: true })), ...changes });
@@ -44,15 +44,15 @@ test("execution choices require all three distinct known modes and their honest 
 });
 
 test("unavailable methods remain visible but do not appear among executable prompt choices", () => {
-  const value = choice({ options: choice().options.map((option) => option.id === "browserbase" ? { ...option, available: false, unavailableReason: "Cloud browser setup is needed." } : option) });
+  const value = choice({ options: choice().options.map((option) => option.id === "steel" ? { ...option, available: false, unavailableReason: "Cloud browser setup is needed." } : option) });
   assert.ok(parseExecutionChoice(value));
   const prompt = formatExecutionChoicePrompt(value);
   assert.match(prompt, /Act automatically, Local Playwright/);
-  assert.doesNotMatch(prompt, /Cloud Browserbase/);
+  assert.doesNotMatch(prompt, /Cloud Steel/);
   assert.match(prompt, /No action has started/);
   assert.equal(executionSelectionText("automatic"), "Use act automatically for my previous task.");
   assert.equal(parseExecutionTask({ mode: "tools", summary: "Book a room" }), null);
-  assert.equal(parseExecutionTask({ mode: "automatic", summary: "Book a room", provider: "browserbase" }), null);
+  assert.equal(parseExecutionTask({ mode: "automatic", summary: "Book a room", provider: "steel" }), null);
 });
 
 test("mode selection accepts an exclusive server-owned choice identity and rejects added task authority", () => {
@@ -82,15 +82,15 @@ test("a task reply waits without sending an action and one click sends only the 
   assert.equal(Object.hasOwn(f.session.getSnapshot().messages.at(-1), "executionMode"), false);
   assert.equal(f.session.getSnapshot().notice, "Act automatically selected. Your agent is continuing your task.");
   assert.deepEqual(plain(getExecutionChoiceHistoryState(f.session.getSnapshot().messages, 1)), { selectedMode: "automatic", superseded: false });
-  for (let i = 0; i < 4; i++) assert.equal(f.session.chooseExecution(choiceId, "browserbase"), false);
+  for (let i = 0; i < 4; i++) assert.equal(f.session.chooseExecution(choiceId, "steel"), false);
   await f.reply(1, { response: "Checked Friday availability." });
   assert.equal(f.session.chooseExecution(choiceId, "automatic"), false);
   assert.equal(f.requests.length, 2);
 });
 
 test("disabled methods, stale choices and paused conversations never dispatch a selection", async () => {
-  const f = fixture(); await f.arm(choice({ options: choice().options.map((option) => option.id === "browserbase" ? { ...option, available: false } : option) }));
-  assert.equal(f.session.chooseExecution(choiceId, "browserbase"), false);
+  const f = fixture(); await f.arm(choice({ options: choice().options.map((option) => option.id === "steel" ? { ...option, available: false } : option) }));
+  assert.equal(f.session.chooseExecution(choiceId, "steel"), false);
   assert.equal(f.session.chooseExecution(revision, "playwright"), false);
   assert.equal(f.session.chooseExecution(choiceId, "tools"), false);
   f.session.toggle();
@@ -120,16 +120,16 @@ test("a restored choice remains selectable and sends a revision fence instead of
     message(3, "assistant", "A background routine completed.", { source: { type: "routine", runId: agentId, name: "Daily brief" } })];
   await f.reply(0, { history: savedHistory(messages) });
   assert.equal(await loading, true);
-  assert.equal(f.session.chooseExecution(choiceId, "browserbase"), true);
+  assert.equal(f.session.chooseExecution(choiceId, "steel"), true);
   assert.equal(Object.hasOwn(f.session.getSnapshot().messages.at(-1), "executionMode"), false);
-  assert.equal(f.session.getSnapshot().notice, "Cloud Browserbase selected. Your agent is continuing your task.");
+  assert.equal(f.session.getSnapshot().notice, "Cloud Steel selected. Your agent is continuing your task.");
   const posted = JSON.parse(f.requests[1].options.body);
   assert.equal(posted.executionChoiceId, choiceId);
-  assert.equal(posted.executionMode, "browserbase");
+  assert.equal(posted.executionMode, "steel");
   assert.equal(posted.historyRevision, revision);
   assert.match(posted.requestId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(Object.keys(posted).sort(), ["agentId", "executionChoiceId", "executionMode", "historyRevision", "requestId"]);
-  await f.reply(1, { response: "Ready", history: savedHistory([...messages, message(4, "user", executionSelectionText("browserbase")), message(5, "assistant", "Ready")]) });
+  await f.reply(1, { response: "Ready", history: savedHistory([...messages, message(4, "user", executionSelectionText("steel")), message(5, "assistant", "Ready")]) });
 });
 
 test("malformed or competing choice metadata fails closed without a selectable task", async () => {
@@ -175,7 +175,7 @@ test("restored browser Retry sends the saved identity and current revision witho
   assert.deepEqual(Object.keys(posted).sort(), ["agentId", "executionChoiceId", "executionMode", "historyRevision", "requestId"]);
   assert.equal(f.session.getSnapshot().messages.length, messages.length);
   assert.equal(f.session.retry(), false);
-  assert.equal(f.session.chooseExecution(choiceId, "browserbase"), false);
+  assert.equal(f.session.chooseExecution(choiceId, "steel"), false);
   const newerRevision = "44444444-4444-4444-8444-444444444444";
   await f.reply(1, { error: "Provider busy", history: savedHistory(messages, { revision: newerRevision, error: "Provider busy" }) }, 429);
   assert.equal(f.session.retry(), true);
@@ -386,14 +386,14 @@ test("history permits server-authored unfinished task context while rejecting au
 });
 
 test("method cards expose three named controls, availability reasons and accessible descriptions", () => {
-  const value = choice({ options: choice().options.map((option) => option.id === "browserbase" ? { ...option, available: false, unavailableReason: "Add cloud browser configuration first." } : option) });
+  const value = choice({ options: choice().options.map((option) => option.id === "steel" ? { ...option, available: false, unavailableReason: "Add cloud browser configuration first." } : option) });
   const html = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { choice: value, onChoose: () => true }));
   assert.equal((html.match(/<button/g) ?? []).length, 3);
   assert.equal((html.match(/<button[^>]*disabled/g) ?? []).length, 1);
   assert.equal((html.match(/aria-describedby=/g) ?? []).length, 3);
   assert.match(html, /Act automatically/);
   assert.match(html, /Local Playwright/);
-  assert.match(html, /Cloud Browserbase/);
+  assert.match(html, /Cloud Steel/);
   assert.match(html, /Add cloud browser configuration first\./);
   assert.match(html, /Nothing has started/);
   assert.match(html, /data-agent-execution-choice-id=/);
@@ -402,11 +402,16 @@ test("method cards expose three named controls, availability reasons and accessi
 test("saved selections and superseded method cards are read-only and model text remains inert", () => {
   for (const props of [...modes.map(selectedMode => ({ selectedMode })), { superseded: true }, { disabled: true }, {}]) {
     const html = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { choice: choice(), ...props }));
-    assert.equal((html.match(/<button[^>]*disabled/g) ?? []).length, 3);
     if (props.selectedMode) {
+      assert.equal((html.match(/<button/g) ?? []).length, 0);
+      assert.match(html, /aria-label="Selected execution method"/);
+      assert.match(html, /role="status"/);
+      assert.match(html, /data-agent-execution-choice-id=/);
       assert.ok(html.includes(`${executionLabels[props.selectedMode]} selected.`));
       assert.equal((html.match(/data-selected="true"/g) ?? []).length, 1);
       assert.doesNotMatch(html, /will continue/);
+    } else {
+      assert.equal((html.match(/<button[^>]*disabled/g) ?? []).length, 3);
     }
     if (props.superseded) {
       assert.match(html, /replaced this one/);
@@ -416,6 +421,18 @@ test("saved selections and superseded method cards are read-only and model text 
   const html = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { choice: choice({ summary: '<script>alert("unsafe")</script>' }), onChoose: () => false }));
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script/);
+});
+
+test("method choice dismissal is available only in the composer dock without adding another selection step", () => {
+  const props = { choice: choice(), onChoose: () => true, onDismiss: () => {} };
+  const inline = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, props));
+  assert.equal((inline.match(/<button/g) ?? []).length, 3);
+  assert.doesNotMatch(inline, /Dismiss method choices|type="radio"|role="radio"/);
+
+  const docked = renderToStaticMarkup(React.createElement(ExecutionChoiceCard, { ...props, docked: true }));
+  assert.match(docked, /class="(?:[^" ]+ )*docked(?: [^" ]+)*"/);
+  assert.match(docked, /aria-label="Dismiss method choices and write a message"/);
+  assert.equal((docked.match(/<button/g) ?? []).length, 4);
 });
 
 test("only the next real server-stamped selection restores its mode, across routine results", () => {
@@ -438,9 +455,9 @@ test("replacement requests, typed selection text and arbitrary later matches can
     assert.deepEqual(plain(getExecutionChoiceHistoryState(messages, 1)), { selectedMode: null, superseded: true });
     assert.equal(getExecutionSelectionMode(messages, 4), null);
   }
-  const unavailable = choice({ options: choice().options.map(option => option.id === "browserbase" ? { ...option, available: false } : option) });
+  const unavailable = choice({ options: choice().options.map(option => option.id === "steel" ? { ...option, available: false } : option) });
   assert.deepEqual(plain(getExecutionChoiceHistoryState([...prefix.slice(0, 1), { ...prefix[1], executionChoice: unavailable },
-    message(3, "user", executionSelectionText("browserbase"), { automatic: true })], 1)), { selectedMode: null, superseded: true });
+    message(3, "user", executionSelectionText("steel"), { automatic: true })], 1)), { selectedMode: null, superseded: true });
 });
 
 test("legacy selection text requires the immediately following saved assistant task to match", () => {
@@ -464,13 +481,13 @@ test("chat keeps question answer state separate and displays saved method select
   assert.match(replaced, /replaced this one/);
   assert.doesNotMatch(replaced, /Method selected|data-selected="true"/);
   const selected = renderToStaticMarkup(React.createElement(ChatPanel, { ...base, pending: true,
-    messages: [...prefix, message(3, "user", executionSelectionText("browserbase"), { automatic: true })] }));
-  assert.match(selected, /Cloud Browserbase selected\./);
-  assert.match(selected, /data-agent-execution-selection="browserbase"/);
+    messages: [...prefix, message(3, "user", executionSelectionText("steel"), { automatic: true })] }));
+  assert.match(selected, /Cloud Steel selected\./);
+  assert.match(selected, /data-agent-execution-selection="steel"/);
   assert.doesNotMatch(selected, /Tools connected|replaced this one/);
   assert.equal((selected.match(/data-selected="true"/g) ?? []).length, 1);
   const retained = renderToStaticMarkup(React.createElement(ChatPanel, { ...base,
-    messages: [message(3, "user", executionSelectionText("browserbase"), { automatic: true }), message(4, "assistant", "The task is finished.")] }));
-  assert.ok(retained.includes(executionSelectionText("browserbase")));
+    messages: [message(3, "user", executionSelectionText("steel"), { automatic: true }), message(4, "assistant", "The task is finished.")] }));
+  assert.ok(retained.includes(executionSelectionText("steel")));
   assert.doesNotMatch(retained, /Tools connected|data-agent-execution-selection|data-agent-auto-continuation/);
 });

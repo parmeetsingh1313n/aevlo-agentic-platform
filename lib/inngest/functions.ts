@@ -21,6 +21,24 @@ export const cleanupAgentHistory = inngest.createFunction(
   },
 );
 
+export const cleanupSteelBrowsers = inngest.createFunction(
+  { id: "cleanup-steel-browsers", name: "Reconcile Steel Browser Sessions", retries: 2, concurrency: 1 },
+  { cron: "* * * * *" },
+  async ({ step }) => {
+    const outcome = { checked: 0, closed: 0, uncertain: 0, failed: 0 };
+    // Give each potentially slow release its own durable invocation budget.
+    for (let batch = 0; batch < 2; batch++) {
+      const result = await step.run(`close-idle-or-interrupted-cloud-session-${batch}`, async () => {
+        const { reconcileSteelBrowserSessions } = await import("@/lib/browser-runtime");
+        return reconcileSteelBrowserSessions(1);
+      });
+      for (const field of ["checked", "closed", "uncertain", "failed"] as const) outcome[field] += result[field];
+      if (!result.checked) break;
+    }
+    return outcome;
+  },
+);
+
 export const scheduleRoutineRuns = inngest.createFunction(
   { id: "schedule-routine-runs", name: "Discover Due Routines", retries: 3, concurrency: 1 },
   { cron: "* * * * *" },

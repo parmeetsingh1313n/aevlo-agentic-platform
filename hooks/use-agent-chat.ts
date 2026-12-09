@@ -5,8 +5,10 @@ import {
   agentPreviewReducer,
   createAgentPreview,
   getPreviewMessageContent,
+  isRetiredExecutionRetry,
   MAX_ASSISTANT_MESSAGE_LENGTH,
   type AgentPreviewAction,
+  type PreviewMessage,
 } from "@/lib/agent-preview";
 import { parseAgentInteraction } from "@/lib/agent-interaction";
 import { parseRoutineProposal, parseDisplaySuggestions, validTimezone } from "@/lib/agent-routine";
@@ -15,13 +17,24 @@ import type { ToolsSnapshot } from "@/lib/agent-tools-client";
 import { parseRoutineFeedbackEvent, routineFeedbackDraft, ROUTINE_EDIT_FEEDBACK_EVENT, type RoutineFeedbackEvent } from "@/lib/agent-routine-feedback-client";
 import { useAgentTools } from "./use-agent-tools";
 import { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, getFailedExecutionSelection, isExecutionChoiceExpired, parseChatHistorySnapshot, type ChatHistorySnapshot } from "@/lib/agent-chat-history";
-import { parseExecutionChoice, executionSelectionText, type ExecutionMode } from "@/lib/agent-execution-choice";
-import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "@/lib/browser-login-types";
+import { parseExecutionChoice, executionSelectionText, isRetiredExecutionMode, type ExecutionMode } from "@/lib/agent-execution-choice";
+import { parseBrowserLoginChallenge, parseBrowserLoginPage, type BrowserLoginPage, type HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
 import { parseBrowserSession } from "@/lib/browser-client";
+import { useBrowser } from "@/components/custom/agent-space/browser-provider";
 
-export type BrowserLoginSubmission = { ok: true; verificationRequired: boolean; continued: boolean } | { ok: false; error: string };
-export type SubmitBrowserLogin = (challenge: BrowserLoginChallenge, username: string, password: string, clearCredentials: () => void, captcha?: string) => Promise<BrowserLoginSubmission>;
+export type BrowserLoginSubmission = ({ ok: true; verificationRequired: boolean; continued: boolean; page?: BrowserLoginPage | null; message?: string } | { ok: false; error: string; unavailable?: boolean }) & { browserClosed?: string };
+export type GetBrowserLoginResult = (id: string) => BrowserLoginSubmission | undefined;
+export type SubmitBrowserLogin = (challenge: HistoricalBrowserLoginChallenge, username: string, password: string, clearCredentials: () => void, captcha?: string) => Promise<BrowserLoginSubmission>;
 export const BROWSER_LOGIN_CONTINUE_TEXT = "Continue my original task using the selected browser and verify the current page.";
+
+/** Routine sign-in cards grant no routine authority and retire after a new user turn. */
+export function getCurrentBrowserLoginMessage(messages: PreviewMessage[]) {
+  const index = messages.findLastIndex(message => !message.example && message.role === "assistant" && Boolean(message.browserLogin));
+  const message = messages[index];
+  if (!message?.browserLogin || isRetiredExecutionMode(message.browserLogin.provider) || message.browserLogin.retired) return undefined;
+  if (messages.slice(index + 1).some(next => !next.example && !next.source && (!message.source || next.role === "user"))) return undefined;
+  return message;
+}
 
 const replyError = "We couldn’t get a reply. Retry or send a new message.";
 const unconfirmedResult = "We couldn’t confirm the result. Check any connected service for completed actions before repeating this task. You can send a new message.";
@@ -41,6 +54,15 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   let stopRequest: Promise<boolean> | null = null;
   let loginRequest: AbortController | null = null;
   const claimedLogins = new Set<string>();
+  // Component remounts may move a submitted card into history. Keep only a
+  // small per-session display cache; it is never serialized or sent to models.
+  const loginResults = new Map<string, BrowserLoginSubmission>();
+  function rememberLoginResult(id: string, result: BrowserLoginSubmission) {
+    const closed = loginResults.get(id)?.browserClosed;
+    loginResults.delete(id);
+    loginResults.set(id, closed ? { ...result, browserClosed: closed } : result);
+    if (loginResults.size > 8) loginResults.delete(loginResults.keys().next().value!);
+  }
   let unavailableChoiceId: string | undefined;
   const claimedContinuations = new Set<string>();
   let waitForReadinessChange = false;
@@ -121,7 +143,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       const history = parseChatHistorySnapshot(body?.history);
       if (!history) throw new Error("History is unavailable.");
       const notice = response.ok ? method === "DELETE" ? "New conversation. Messages are saved for three days." : "Routine editing ended." : "The saved conversation changed. Review the latest messages before continuing.";
-      if (response.ok && method === "DELETE") unavailableChoiceId = undefined;
+      if (response.ok && method === "DELETE") { unavailableChoiceId = undefined; loginResults.clear(); }
       restore(history, notice, response.ok ? "" : notice);
       if (response.ok && method === "DELETE") { queuedRoutineFeedback = undefined; reportedRoutineIssues.clear(); }
       return response.ok;
@@ -133,7 +155,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   function update(action: AgentPreviewAction, continuation?: AgentContinuation) {
     const next = agentPreviewReducer(state, action);
     if (next === state) return false;
-    if (action.type === "clear" || action.type === "example") unavailableChoiceId = undefined;
+    if (action.type === "clear" || action.type === "example") { unavailableChoiceId = undefined; loginResults.clear(); }
     state = { ...state, ...next, errorReason: action.type === "toggle" ? state.errorReason : undefined,
       syncNotice: action.type === "toggle" ? state.syncNotice : "", waitingForTools: action.type === "reply" ? continuation :
       ["clear", "example", "fail"].includes(action.type) ? undefined : state.waitingForTools };
@@ -141,7 +163,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     listeners.forEach((listener) => listener());
     return true;
   }
-  async function execute(controller: AbortController, requestId: string, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }) {
+  async function execute(controller: AbortController, requestId: string, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }, steeringRequestId?: string) {
     // Routine edit requests only collect details and produce drafts. They never
     // dispatch connected actions, so a lost reply can be retried safely.
     const editingRoutineId = continuationId ? undefined : state.editRoutineId;
@@ -158,7 +180,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(selection ? { agentId, executionChoiceId: selection.choiceId, executionMode: selection.mode } : continuationId ? { agentId, continuationId } : { agentId, messages, timezone,
-          ...(state.editRoutineId ? { editRoutineId: state.editRoutineId } : {}),
+          ...(state.editRoutineId ? { editRoutineId: state.editRoutineId } : {}), ...(steeringRequestId && !state.editRoutineId ? { steeringRequestId } : {}),
           ...(state.messages.at(-1)?.routineEditFeedback ? { routineEditFeedback: state.messages.at(-1)?.routineEditFeedback } : {}) }),
           requestId, ...(persistHistory ? { historyRevision } : {}) }),
         cache: "no-store",
@@ -234,7 +256,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       }
     }
   }
-  function begin(action: Extract<AgentPreviewAction, { type: "send" }> | { type: "retry" }, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }) {
+  function begin(action: Extract<AgentPreviewAction, { type: "send" }> | { type: "retry" }, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }, steeringRequestId?: string) {
     if (request || loginRequest || stopRequest || state.stopping || state.pending || persistHistory && (state.historyLoading || state.historyError || !historyRevision)) return false;
     const next = agentPreviewReducer(state, action);
     if (!next.pending) {
@@ -251,7 +273,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       state = { ...state, waitingForTools: undefined };
     } else if (action.type === "send") cancelWaiting(!persistHistory);
     update(action);
-    if (request === controller) void execute(controller, requestId, continuationId, selection);
+    if (request === controller) void execute(controller, requestId, continuationId, selection, steeringRequestId);
     return true;
   }
   function stop(): Promise<boolean> {
@@ -372,18 +394,60 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     return flushRoutineFeedback();
   }
   function currentLogin(id: string) {
-    const latest = state.messages.findLast(message => !message.source && !message.example);
-    return latest?.role === "assistant" && latest.browserLogin?.id === id ? latest.browserLogin : undefined;
+    const latest = getCurrentBrowserLoginMessage(state.messages);
+    return latest?.browserLogin?.id === id ? latest : undefined;
+  }
+  /** Real provider status invalidates only cards for that browser, never a timer guess. */
+  function synchronizeBrowserStatus(raw: unknown, freshlyCheckedCardId?: string) {
+    const browser = parseBrowserSession(raw);
+    if (!browser || !["stopped", "expired", "running"].includes(browser.status)) return false;
+    const terminal = browser.status === "stopped" || browser.status === "expired";
+    const current = getCurrentBrowserLoginMessage(state.messages);
+    let changed = false;
+    for (const message of state.messages) {
+      const challenge = message.browserLogin;
+      if (!challenge || challenge.retired || challenge.provider !== browser.provider) continue;
+      const closedSession = terminal && (challenge.sessionId ? challenge.sessionId === browser.closedSessionId
+        : challenge.id === freshlyCheckedCardId && current?.browserLogin?.id === challenge.id);
+      // Cached running snapshots can predate a new card. Only its own fresh
+      // check can confirm that a bound request belongs to a replaced session.
+      const replacedSession = browser.status === "running" && Boolean(browser.sessionId) && Boolean(challenge.sessionId) &&
+        challenge.sessionId !== browser.sessionId && challenge.id === freshlyCheckedCardId && current?.browserLogin?.id === challenge.id;
+      if (!closedSession && !replacedSession) continue;
+      const previous = loginResults.get(challenge.id);
+      if (previous?.browserClosed) continue;
+      const closed = replacedSession
+        ? "This sign-in request belongs to a browser session that has been replaced. Send your task again to request a fresh secure sign-in card."
+        : browser.message.trim().slice(0, 1000) || "The browser is closed. Send your task again to open it and request a fresh sign-in card.";
+      claimedLogins.add(challenge.id);
+      rememberLoginResult(challenge.id, previous?.ok ? { ...previous, browserClosed: closed } : { ok: false, error: closed, unavailable: true, browserClosed: closed });
+      changed = true;
+    }
+    if (changed) { state = { ...state }; publish(); }
+    return changed;
   }
   function continueBrowserLogin(id: string) {
-    if (!currentLogin(id)) return false;
-    return begin({ type: "send", automatic: true, text: BROWSER_LOGIN_CONTINUE_TEXT });
+    const message = currentLogin(id);
+    if (!message?.browserLogin || loginResults.get(id)?.browserClosed) return false;
+    const challenge = message.browserLogin;
+    const text = message.source
+      ? `Use ${challenge.provider === "steel" ? "Cloud Steel" : "Local Playwright"} to verify sign-in at ${challenge.origin}. This is sign-in only. If necessary, show a fresh secure sign-in card. Do not resume the routine, perform routine work or website submissions beyond sign-in, or send reports. Keep the selected browser open and report the actual current page and any remaining sign-in requirement.`
+      : BROWSER_LOGIN_CONTINUE_TEXT;
+    return begin({ type: "send", automatic: true, text });
   }
   const submitBrowserLogin: SubmitBrowserLogin = async (rawChallenge, username, password, clearCredentials, captcha) => {
+    if (isRetiredExecutionMode(rawChallenge.provider) || rawChallenge.retired) {
+      clearCredentials();
+      return { ok: false, error: "This saved sign-in request can no longer be used. Send your task again to choose Cloud Steel and get a fresh sign-in request." };
+    }
     const challenge = parseBrowserLoginChallenge(rawChallenge);
     const authoritative = challenge && currentLogin(challenge.id);
-    if (!challenge || !authoritative || JSON.stringify(authoritative) !== JSON.stringify(challenge) || claimedLogins.has(challenge.id) ||
-      request || loginRequest || historyRead || state.pending || !state.active || state.error || state.capacityReached || state.historyLoading || state.historyError)
+    const closed = challenge && loginResults.get(challenge.id)?.browserClosed;
+    if (closed) { clearCredentials(); return { ok: false, error: closed, unavailable: true, browserClosed: closed }; }
+    // A current routine card authorizes sign-in only, independently of an
+    // earlier chat failure. Keep that failure visible and never retry its work.
+    if (!challenge || !authoritative || JSON.stringify(authoritative.browserLogin) !== JSON.stringify(challenge) || claimedLogins.has(challenge.id) ||
+      request || loginRequest || historyRead || state.pending || !state.active || (state.error && !authoritative.source) || state.capacityReached || state.historyLoading || state.historyError)
       return { ok: false, error: "This sign-in request is no longer available. Continue your task to request a new sign-in form." };
     if (!username.trim() || username.length > 320 || !password || password.length > 1024)
       return { ok: false, error: "Enter your website ID and password to continue." };
@@ -410,11 +474,20 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       if (!browser || browser.provider !== challenge.provider || typeof body.submitted !== "boolean" || typeof body.verificationRequired !== "boolean" ||
         !body.submitted && !body.verificationRequired) throw new Error("Unverified result");
       clearCredentials();
+      const outcome: Extract<BrowserLoginSubmission, { ok: true }> = {
+        ok: true, verificationRequired: body.verificationRequired, continued: false,
+        ...(body.page !== undefined ? { page: parseBrowserLoginPage(body.page) } : {}),
+        ...(typeof body.message === "string" && body.message.length <= 1000 ? { message: body.message } : {}),
+      };
+      rememberLoginResult(challenge.id, outcome);
       // Release the request lock only after the form has discarded its values.
       loginRequest = null;
       state = { ...state, browserLoginPending: false }; publish();
-      const continued = body.submitted && !body.verificationRequired ? continueBrowserLogin(challenge.id) : false;
-      return { ok: true, verificationRequired: body.verificationRequired, continued };
+      const continued = !authoritative.source && body.submitted && !body.verificationRequired ? continueBrowserLogin(challenge.id) : false;
+      const result = { ...outcome, continued };
+      rememberLoginResult(challenge.id, result);
+      state = { ...state }; publish();
+      return loginResults.get(challenge.id) ?? result;
     } catch {
       return { ok: false, error: "Website sign-in could not be confirmed. Check the browser, then continue your task." };
     } finally {
@@ -440,8 +513,9 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       if (state.pending && !activeRequestId) return false;
       if (request || state.pending || activeRequestId) {
         // Accept one correction and preserve it if shutdown or history sync fails.
+        const steeringRequestId = activeRequestId;
         void stop().then(stopped => {
-          if (!stopped || !begin({ type: "send", text })) {
+          if (!stopped || !begin({ type: "send", text }, undefined, undefined, steeringRequestId)) {
             state = { ...state, recoveredDraft: text, syncNotice: "Your correction was not sent. Review the current request and resend your draft." }; publish();
           } else { reportedRoutineIssues.clear(); queuedRoutineFeedback = undefined; }
         });
@@ -453,12 +527,14 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     },
     chooseExecution: (choiceId: string, mode: ExecutionMode) => {
       const latest = state.messages.findLast(message => !message.source && !message.example);
-      if (latest?.role !== "assistant" || latest.executionChoice?.id !== choiceId || !latest.executionChoice.options.some(option => option.id === mode && option.available)) return false;
+      if (latest?.role !== "assistant" || latest.executionChoice?.id !== choiceId || latest.executionChoice.options.some(option => isRetiredExecutionMode(option.id)) ||
+        latest.executionChoice.retired || !latest.executionChoice.options.some(option => option.id === mode && option.available)) return false;
       if (request || state.pending || state.error) return false;
       if (isExecutionChoiceExpired(latest)) { markChoiceUnavailable(choiceId); return false; }
       return begin({ type: "send", text: executionSelectionText(mode), automatic: true, executionMode: mode }, undefined, { choiceId, mode });
     },
     retry: () => {
+      if (isRetiredExecutionRetry(state.messages)) return false;
       const selection = getFailedExecutionSelection(state);
       const card = currentExecutionChoice(state.messages);
       if (state.error && state.retryable && !state.pending && !state.editRoutineId && card?.executionChoice &&
@@ -492,13 +568,26 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     cancel,
     stop,
     submitBrowserLogin,
+    synchronizeBrowserStatus,
+    getBrowserLoginResult: (id: string) => loginResults.get(id),
+    clearBrowserLoginResults: () => loginResults.clear(),
     continueBrowserLogin,
   };
 }
 
 export function useAgentChat(agentId: string) {
-  const [session] = useState(() => createAgentChatSession(agentId, undefined, true));
+  const [sessionForAgent, setSessionForAgent] = useState(() => ({ agentId, session: createAgentChatSession(agentId, undefined, true) }));
+  if (sessionForAgent.agentId !== agentId) setSessionForAgent({ agentId, session: createAgentChatSession(agentId, undefined, true) });
+  const session = sessionForAgent.session;
   const conversation = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const browser = useBrowser();
+  const browserRefresh = browser?.refresh;
+  const localStatus = browser?.states.playwright.session;
+  const cloudStatus = browser?.states.steel.session;
+  const loginMessage = getCurrentBrowserLoginMessage(conversation.messages);
+  const loginChallenge = loginMessage?.browserLogin;
+  const loginProvider = loginChallenge && !loginChallenge.retired && !session.getBrowserLoginResult(loginChallenge.id)?.browserClosed ? loginChallenge.provider : undefined;
+  const loginId = loginChallenge?.id;
   const { state: toolState, loading: toolsLoading, refreshing: toolsRefreshing, busy: toolsBusy, error: toolsError, authorization } = useAgentTools(agentId);
   useEffect(() => {
     void session.loadHistory();
@@ -509,9 +598,26 @@ export function useAgentChat(agentId: string) {
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
   }, [session]);
   useEffect(() => {
+    if (localStatus) session.synchronizeBrowserStatus(localStatus);
+    if (cloudStatus) session.synchronizeBrowserStatus(cloudStatus);
+  }, [session, localStatus, cloudStatus, conversation.messages]);
+  useEffect(() => {
+    if (!browserRefresh || !loginProvider || !loginId) return;
+    let cancelled = false;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      void browserRefresh(loginProvider).then(status => { if (!cancelled && status) session.synchronizeBrowserStatus(status, loginId); });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+  }, [session, browserRefresh, loginProvider, loginId]);
+  useEffect(() => {
     session.resumeWaiting({ state: toolState, loading: toolsLoading, refreshing: toolsRefreshing, busy: toolsBusy, error: toolsError, authorization });
   }, [session, toolState, toolsLoading, toolsRefreshing, toolsBusy, toolsError, authorization, conversation]);
-  useEffect(() => () => session.cancel(), [session]);
+  useEffect(() => () => { session.cancel(); session.clearBrowserLoginResults(); }, [session]);
   useEffect(() => {
     const receive = (event: Event) => session.reportRoutineFeedback((event as CustomEvent).detail);
     window.addEventListener(ROUTINE_EDIT_FEEDBACK_EVENT, receive);
