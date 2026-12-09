@@ -5,13 +5,14 @@ import { CalendarClock, Check, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAgentRoutines } from "@/hooks/use-agent-routines";
 import { useAgentTools } from "@/hooks/use-agent-tools";
-import type { RoutineProposal } from "@/lib/agent-routine";
+import { routineBrowserSchema, type RoutineBrowser, type RoutineProposal } from "@/lib/agent-routine";
 import { sameRoutineSchedule } from "@/lib/agent-routines-validation";
 import { routineScheduleIssues } from "@/lib/routine-schedule-editor";
 import { routineEditDraftIssues, routineFeedbackDraft, ROUTINE_EDIT_FEEDBACK_EVENT } from "@/lib/agent-routine-feedback-client";
 import type { RoutineEditFeedback } from "@/lib/agent-routine-feedback";
 import { RoutineScheduleEditor, RoutineWeekdayBoxes } from "./routine-schedule-editor";
 import styles from "./agent-routine-card.module.css";
+import editorStyles from "./routine-schedule-editor.module.css";
 
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -29,7 +30,10 @@ function formatDate(date: string): string {
     .format(new Date(`${date}T00:00:00Z`));
 }
 
-export function AgentRoutineCard({ routine, agentId, disabled = false }: { routine: RoutineProposal; agentId?: string; disabled?: boolean }) {
+export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisabled = false, onDraftChange }: {
+  routine: RoutineProposal; agentId?: string; disabled?: boolean; saveDisabled?: boolean;
+  onDraftChange?: (draft: RoutineProposal) => void;
+}) {
   const headingId = useId();
   const records = useAgentRoutines(agentId);
   const connections = useAgentTools(agentId);
@@ -37,10 +41,19 @@ export function AgentRoutineCard({ routine, agentId, disabled = false }: { routi
   const current = records.routines.find((item) => item.routineId === targetId);
   const saved = Boolean(current && (!routine.edit || records.savedProposals[routine.id]));
   const displayed = saved && current ? current : routine;
-  const [local, setLocal] = useState({ id: routine.id, schedule: routine.schedule, edited: false });
+  const [local, setLocal] = useState({ id: routine.id, schedule: routine.schedule, browser: routine.browser, edited: false });
   const schedule = local.id === routine.id && local.edited ? local.schedule : saved && current ? current.schedule : routine.schedule;
+  const browser = local.id === routine.id && local.edited ? local.browser : displayed.browser;
+  const browserErrors = browser && !routineBrowserSchema.safeParse(browser).success ? ["Use 1–60 planning/actions and a time limit of 30–600 seconds."] : [];
   const scheduleChanged = !sameRoutineSchedule(schedule, saved && current ? current.schedule : routine.schedule);
-  const draft = { ...routine, schedule };
+  const draft = { ...routine, schedule, browser };
+  if (!browser) delete draft.browser;
+  const updateLocal = (value: typeof local) => {
+    setLocal(value);
+    const next = { ...routine, schedule: value.schedule, browser: value.browser };
+    if (!value.browser) delete next.browser;
+    onDraftChange?.(next);
+  };
   const scheduleNeedsFuture = routine.edit && current ? !sameRoutineSchedule(schedule, current.schedule) : !saved || scheduleChanged;
   const scheduleErrors = agentId ? routineScheduleIssues(schedule, new Date(), scheduleNeedsFuture) : [];
   const required = displayed.tools.map((tool) => connections.state.tools.find((item) => item.slug === tool.slug));
@@ -62,12 +75,13 @@ export function AgentRoutineCard({ routine, agentId, disabled = false }: { routi
     if (!agentId || !routine.edit || saved || disabled || checking || records.busy) return;
     const diagnostics = JSON.parse(issueKey) as RoutineEditFeedback["issues"];
     if (diagnostics.length) window.dispatchEvent(new CustomEvent(ROUTINE_EDIT_FEEDBACK_EVENT, { detail: {
-      agentId, routineId: routine.edit.routineId, proposalId: routine.id, feedback: { draft: routineFeedbackDraft({ ...routine, schedule }), issues: diagnostics },
+      agentId, routineId: routine.edit.routineId, proposalId: routine.id, feedback: { draft: routineFeedbackDraft({ ...routine, schedule, ...(browser ? { browser } : {}) }), issues: diagnostics },
     } }));
-  }, [agentId, routine, schedule, saved, disabled, checking, records.busy, issueKey]);
+  }, [agentId, routine, schedule, browser, saved, disabled, checking, records.busy, issueKey]);
   const save = async () => {
+    if (saveDisabled) return;
     const okay = saved && current ? await records.updateSchedule(current, schedule) : await records.save(draft);
-    if (okay) setLocal({ id: routine.id, schedule, edited: false });
+    if (okay) setLocal({ id: routine.id, schedule, browser, edited: false });
     if (okay && routine.edit) {
       window.dispatchEvent(new CustomEvent("aevlo:routine-updated", { detail: { agentId, routineId: routine.edit.routineId } }));
     }
@@ -88,16 +102,28 @@ export function AgentRoutineCard({ routine, agentId, disabled = false }: { routi
         <div><dt>Time</dt><dd>{schedule.time || "Choose a time"}</dd></div>
         <div><dt>Time zone</dt><dd>{schedule.timezone || "Choose a time zone"}</dd></div>
         {schedule.endDate && <div><dt>End date</dt><dd>{schedule.endDate}</dd></div>}
+        {browser && <><div><dt>Browser</dt><dd>{browser.provider === "steel" ? "Cloud Steel" : "Local Playwright"}</dd></div><div><dt>Limits</dt><dd>{browser.maxActions} planning/actions · {browser.timeoutSeconds} seconds</dd></div></>}
       </dl>
-      {agentId ? <RoutineScheduleEditor schedule={schedule} showPreview={scheduleNeedsFuture || !(routine.edit && current && !saved)} disabled={disabled || checking || Boolean(records.busy)} onChange={(value) => setLocal({ id: routine.id, schedule: value, edited: true })} /> : <RoutineWeekdayBoxes schedule={schedule} />}
+      {agentId ? <RoutineScheduleEditor schedule={schedule} showPreview={scheduleNeedsFuture || !(routine.edit && current && !saved)} disabled={disabled || checking || Boolean(records.busy)} onChange={(value) => updateLocal({ id: routine.id, schedule: value, browser, edited: true })} /> : <RoutineWeekdayBoxes schedule={schedule} />}
+      {agentId && !saved && browser && <div className={styles.instructions} role="group" aria-label="Browser settings">
+        <h4>Browser settings</h4>
+        <div className={editorStyles.fields}>
+          <label className={editorStyles.wide}><span>Browser method</span><select value={browser.provider} disabled={disabled || checking || Boolean(records.busy)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, provider: event.target.value as RoutineBrowser["provider"] }, edited: true })}><option value="steel">Cloud Steel</option><option value="playwright">Local Playwright</option></select></label>
+          <label><span>Maximum planning/actions</span><input type="number" min={1} max={60} step={1} value={browser.maxActions} disabled={disabled || checking || Boolean(records.busy)} aria-invalid={Boolean(browserErrors.length)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, maxActions: Number(event.target.value) }, edited: true })} /></label>
+          <label><span>Time limit (seconds)</span><input type="number" min={30} max={600} step={1} value={browser.timeoutSeconds} disabled={disabled || checking || Boolean(records.busy)} aria-invalid={Boolean(browserErrors.length)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, timeoutSeconds: Number(event.target.value) }, edited: true })} /></label>
+        </div>
+        <p className={editorStyles.hint}>{browser.provider === "steel" ? "Cloud Steel uses this agent’s saved browser profile." : "Local Playwright runs on the app host and must be enabled there."} Each run uses the reviewed method.</p>
+        {browserErrors.map((message) => <p key={message} className={styles.error} role="alert">{message}</p>)}
+      </div>}
       <div className={styles.instructions}>
         <h4>Instructions</h4>
         <p>{displayed.instructions}</p>
       </div>
       <p className={styles.notice}>{saved ? current?.isActive ? "Active. Runs in the background at the saved schedule." : "Saved and inactive. Activate it in Schedule when you’re ready." : "This draft is not saved or scheduled. Create it, then activate it in Schedule."}{saved && scheduleChanged ? " Schedule changes are not saved yet." : ""}</p>
+      {browser && <p className={editorStyles.hint}>Activate and Run now authorize the saved browser instructions, including website actions.</p>}
       {agentId && <div className={styles.actions}>
-        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoaderCircle size={15} className={styles.spinner} aria-hidden="true" />}{saving ? "Saving…" : action}</Button>}
-        {saved && scheduleChanged && <Button type="button" variant="ghost" className={styles.save} disabled={disabled || Boolean(records.busy)} onClick={() => setLocal({ id: routine.id, schedule: current!.schedule, edited: false })}>Cancel changes</Button>}
+        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || Boolean(browserErrors.length) || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoaderCircle size={15} className={styles.spinner} aria-hidden="true" />}{saving ? "Saving…" : action}</Button>}
+        {saved && scheduleChanged && <Button type="button" variant="ghost" className={styles.save} disabled={disabled || Boolean(records.busy)} onClick={() => updateLocal({ id: routine.id, schedule: current!.schedule, browser: current!.browser, edited: false })}>Cancel changes</Button>}
         {!saved && checking && <p className={styles.notice} role="status">Checking saved routines and tool access…</p>}
         {!routine.edit && !saved && !checking && !toolsReady && <p className={styles.notice}>Enable and connect the required tools below before saving this routine.</p>}
       </div>}

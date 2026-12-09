@@ -42,5 +42,5 @@ export function routineScheduleIssues(schedule: RoutineSchedule, now = new Date(
 
 export function routineScheduleUpdateProposal(routine: RoutineSummary, schedule: RoutineSchedule): RoutineProposal {
   return { id: routine.routineId, name: routine.name, goal: routine.goal, instructions: routine.instructions, schedule,
-    tools: routine.tools };
+    tools: routine.tools, ...(routine.browser ? { browser: routine.browser } : {}) };
 }

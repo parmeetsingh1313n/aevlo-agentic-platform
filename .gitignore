@@ -55,6 +55,8 @@ next-env.d.ts
 /.local-browser-profiles/
 /.playwright-cli/
 /output/
+/.presentation-draft/
+/debug.log
 
 # supplied HTML webpage, not a usable font
 /fonts/BricolageGrotesque-Italic.ttf

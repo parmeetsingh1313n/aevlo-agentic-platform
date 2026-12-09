@@ -14,10 +14,11 @@ import type { RoutineEditFeedback } from "./agent-routine-feedback";
 import { createEmailRouting, DuplicateEmailSendError, validateEmailToolArguments } from "./agent-email-safety";
 import { ComposioError } from "./composio";
 import { buildScheduledAgentInstructions, combineScheduledStatuses, scheduledAgentResultSchema, scheduledToolEvidence, type ScheduledAgentContext, type ScheduledAgentResult } from "./scheduled-agent";
-import type { ExecutionTask } from "./agent-execution-choice";
+import { parseExecutionTask, type ExecutionTask } from "./agent-execution-choice";
 import { ExecutionScopeError, readExecutionScope } from "./agent-execution-scope";
 import { browserToolNames, checkedBrowserTaskReceipt, browserReceiptText, browserReceiptInteraction, type BrowserTaskReceipt } from "./browser-task-receipt";
 import { DEFAULT_AGENT_BASE_URL, DEFAULT_AGENT_MODEL, getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
+import { createModelRetryFetch } from "./model-request-retry";
 
 export const AGENT_MODEL = DEFAULT_AGENT_MODEL;
 export const AGENT_BASE_URL = DEFAULT_AGENT_BASE_URL;
@@ -25,8 +26,8 @@ export const AGENT_TIMEOUT_MS = 960_000;
 export const SCHEDULED_AGENT_MAX_TURNS = 20;
 const readOnlyDiscoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 export type ExecutableAgent = { name: string; description: string | null };
-export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask };
-export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; awaitingBrowserInput?: true };
+export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; routinePlanningOnly?: boolean; routinePlanningSource?: string; steering?: boolean };
+export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; awaitingBrowserInput?: true; browserWorkflowComplete?: true };
 
 type Options = {
   getApiKey?: () => string | undefined;
@@ -112,6 +113,11 @@ function checkModelResponse(result: ModelResponse): ModelResponse {
 export function createAgentExecutor(options: Options = {}) {
   const runner = new Runner({ tracingDisabled: true, traceIncludeSensitiveData: false });
   return async (savedAgent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, externalTools: Tool[] = [], planning?: AgentPlanningContext, scheduled?: ScheduledAgentContext): Promise<AgentExecutorReply> => {
+    const planningOnly = !scheduled && planning?.routinePlanningOnly === true;
+    if (planningOnly && planning?.executionTask)
+      throw new AgentChatError("Routine planning cannot execute a website task. Open a fresh routine draft.", 409, false);
+    if (planning?.executionTask && !parseExecutionTask(planning.executionTask))
+      throw new AgentChatError("This task's saved instructions are unavailable. Start the task again to choose an execution method.", 409, false);
     const apiKey = options.getApiKey
       ? options.getApiKey()?.trim()
       : process.env.AGENT_API_KEY?.trim() || process.env.NEW_API_KEY?.trim();
@@ -124,10 +130,19 @@ export function createAgentExecutor(options: Options = {}) {
     let externalInvoked = false;
     let browserStopped = false;
     let browserReceipt: BrowserTaskReceipt | undefined;
+    const mixedWorkflow = !scheduled && planning?.executionTask?.workflow === "browser_and_tools";
     // Editing only produces questions and an unsaved draft. External task
     // execution belongs in a separate conversation, after leaving edit mode.
     // Legacy desktop tools are retained separately and cannot enter agent flow.
-    const executableTools = planning?.editingRoutine ? [] : externalTools.filter((tool) => tool.type !== "function" || tool.name !== "desktop_task");
+    const executableTools = planning?.editingRoutine || planningOnly ? [] : externalTools.filter((tool) => tool.type !== "function" || tool.name !== "desktop_task");
+    if (mixedWorkflow && planning.executionTask!.mode !== "automatic") {
+      const mode = planning.executionTask!.mode;
+      const browsers = executableTools.filter(item => item.type === "function" && browserToolNames.has(item.name));
+      if (browsers.length !== 1 || browsers[0]?.type !== "function" ||
+          browsers[0].name === "local_browser_task" && mode !== "playwright" ||
+          browsers[0].name === "cloud_browser_task" && mode !== "steel")
+        throw new AgentChatError("The selected browser could not be verified. Check its setup and choose the method again.", 503, false);
+    }
     // A model-authored browser subtask cannot grant itself new permission.
     // Populate its authority from actual user messages (or the saved routine
     // instructions supplied as the scheduled user message), before the Runner.
@@ -152,6 +167,7 @@ export function createAgentExecutor(options: Options = {}) {
     }
     const feedback = planning?.editingRoutine ? planning.routineEditFeedback : undefined;
     const emailRouting = createEmailRouting(messages, [
+      ...(planningOnly && planning?.routinePlanningSource ? [planning.routinePlanningSource] : []),
       ...(planning?.editingRoutine ? [planning.editingRoutine.name, planning.editingRoutine.goal, planning.editingRoutine.instructions] : []),
       ...(feedback ? [JSON.stringify(feedback)] : []),
     ]);
@@ -178,7 +194,7 @@ export function createAgentExecutor(options: Options = {}) {
         apiKey,
         timeout: AGENT_TIMEOUT_MS,
         maxRetries: 0,
-        ...(options.fetch ? { fetch: options.fetch } : {}),
+        fetch: createModelRetryFetch(options.fetch),
       });
       let askedQuestions = false;
       let structuredDraft = false;
@@ -197,7 +213,9 @@ export function createAgentExecutor(options: Options = {}) {
         tool({ name: "propose_routine", description: "Present a complete validated routine draft for review. Supply the routine fields directly, including empty tools [] and monthDay null where applicable. This does not save, schedule, or execute it.", parameters: nativeRoutineDraftSchema, errorFunction: null,
           execute: async (input) => {
             const { repeatEvery, endDate, ...schedule } = input.schedule;
-            const envelope = { response: "Here is a routine draft to review.", routine: { ...input, schedule: {
+            const { browser, ...routine } = input;
+            const browserFields = browser ? Object.fromEntries(Object.entries(browser).filter(([, value]) => value != null)) : undefined;
+            const envelope = { response: "Here is a routine draft to review.", routine: { ...routine, ...(browserFields ? { browser: browserFields } : {}), schedule: {
               ...schedule, ...(repeatEvery != null ? { repeatEvery } : {}), ...(endDate != null ? { endDate } : {}),
             } } };
             parseAgentReply(JSON.stringify(envelope), planning.toolCatalog);
@@ -222,14 +240,20 @@ export function createAgentExecutor(options: Options = {}) {
         instructions: [scheduled ? buildScheduledAgentInstructions(savedAgent, scheduled, serverTime) : buildAgentInstructions(savedAgent, { availableTools: executableTools.flatMap((tool) => tool.type === "function" ? [tool.name] : []), nativeQuestionTool: true,
           ...(planning?.browserAvailability ? { browserAvailability: planning.browserAvailability } : {}),
           ...(planning?.executionTask ? { executionTask: planning.executionTask } : {}),
+          ...(planning?.executionPreference ? { executionPreference: planning.executionPreference } : {}), ...(planning?.steering ? { steering: true } : {}),
           ...(planning?.resumingTask ? { resumingTask: planning.resumingTask } : {}),
           ...(planning ? { routinePlanning: { catalog: planning.toolCatalog, timezone: validTimezone(planning.timezone) ? planning.timezone : "UTC",
-            toolReadiness: planning.toolReadiness, editingRoutine: routedEditingRoutine, routineEditFeedback: routedFeedback, serverTime } } : {}) }), emailRouting.instructions].filter(Boolean).join("\n\n"),
+            toolReadiness: planning.toolReadiness, editingRoutine: routedEditingRoutine, routineEditFeedback: routedFeedback, planningOnly,
+            ...(planningOnly && planning.routinePlanningSource ? { source: emailRouting.routeText(planning.routinePlanningSource) } : {}), serverTime } } : {}) }), emailRouting.instructions].filter(Boolean).join("\n\n"),
         tools: [...executableTools.map((external) => external.type === "function" ? { ...external, invoke: async (...args: Parameters<typeof external.invoke>) => {
           // Once a prerequisite or acknowledgement fails, only completion may
           // continue. In particular, an uncertain send cannot be replayed.
           if (scheduledHalt) throw new ScheduledToolStoppedError("The routine has already stopped on an unconfirmed tool outcome.");
           if (browserStopped) throw new AgentChatError("The browser task stopped for user input or an unconfirmed result. Review it before continuing.", 409, false);
+          if (mixedWorkflow && browserToolNames.has(external.name) && browserReceipt)
+            throw new AgentChatError("The verified browser collector has already completed. Continue with its saved report rather than repeating website work.", 409, false);
+          if (mixedWorkflow && !browserReceipt && !browserToolNames.has(external.name) && !readOnlyDiscoveryTools.has(external.name))
+            throw new AgentChatError("Complete the verified browser collector before delivering its report through a connected tool.", 409, false);
           args[1] = emailRouting.restoreArguments(args[1]);
           validateEmailToolArguments(external.name, args[1], messages, emailSends);
           const dispatch = (external as typeof external & { executionState?: { dispatched: boolean } }).executionState;
@@ -242,7 +266,9 @@ export function createAgentExecutor(options: Options = {}) {
             const result = await external.invoke(...args);
             if (browserToolNames.has(external.name)) {
               browserReceipt = checkedBrowserTaskReceipt(result, external.name);
-              browserStopped = true;
+              if (mixedWorkflow && planning!.executionTask!.mode !== "automatic" && browserReceipt.provider !== planning!.executionTask!.mode)
+                throw new AgentChatError("The selected browser returned an unconfirmed result. Check its page before continuing.", 502, false);
+              browserStopped = !mixedWorkflow || browserReceipt.resultType !== "completed";
             }
             if (scheduled && !discoveryOnly) {
               const evidence = scheduledToolEvidence(external.name, args[1], result, scheduled.requiredToolkits);
@@ -254,7 +280,12 @@ export function createAgentExecutor(options: Options = {}) {
           }
           finally { if (dispatch?.dispatched && !discoveryOnly) externalInvoked = true; }
         } } : external), ...(complete ? [complete] : [questions]), ...planningTools],
-        toolUseBehavior: { stopAtToolNames: [complete?.name ?? questions.name, ...planningTools.map((tool) => tool.name),
+        toolUseBehavior: mixedWorkflow ? (_context, results) => {
+          const stoppingNames = new Set([questions.name, ...planningTools.map(item => item.name)]);
+          const stopping = results.find(item => stoppingNames.has(item.tool.name) || browserToolNames.has(item.tool.name) && browserStopped);
+          return stopping?.type === "function_output" ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: typeof stopping.output === "string" ? stopping.output : JSON.stringify(stopping.output) }
+            : { isFinalOutput: false, isInterrupted: undefined };
+        } : { stopAtToolNames: [complete?.name ?? questions.name, ...planningTools.map((tool) => tool.name),
           ...(!scheduled ? [...browserToolNames] : [])] },
         model: modelConfig.api === "responses" ? new CheckedResponsesModel(client, modelConfig.model)
           : new CheckedChatModel(client, modelConfig.model, { strictFeatureValidation: true }),
@@ -263,12 +294,12 @@ export function createAgentExecutor(options: Options = {}) {
       });
       // The user already selected this browser. Invoke its sole server-loaded
       // adapter directly rather than spending a model turn routing the task.
-      if (!scheduled && !planning?.editingRoutine && planning?.executionTask && planning.executionTask.mode !== "automatic") {
+      if (!scheduled && !mixedWorkflow && !planning?.editingRoutine && planning?.executionTask && planning.executionTask.mode !== "automatic") {
         const mode = planning.executionTask.mode;
         const selectedTools = agent.tools.filter(item => item.type === "function" && browserToolNames.has(item.name));
         const selected = selectedTools[0];
         if (executableTools.length !== 1 || selectedTools.length !== 1 || selected?.type !== "function" ||
-            selected.name === "local_browser_task" && mode !== "playwright" || selected.name === "cloud_browser_task" && mode !== "browserbase") {
+            selected.name === "local_browser_task" && mode !== "playwright" || selected.name === "cloud_browser_task" && mode !== "steel") {
           throw new AgentChatError("The selected browser could not be verified. Check its setup and choose the method again.", 503, false);
         }
         combinedSignal.throwIfAborted();
@@ -283,7 +314,7 @@ export function createAgentExecutor(options: Options = {}) {
       // Cancellation can arrive after the SDK has produced its final result.
       // Keep that late result from confirming a stopped task or enabling retry.
       combinedSignal.throwIfAborted();
-      if (browserReceipt && !scheduled) return browserExecutorReply(browserReceipt);
+      if (browserReceipt && !scheduled && (!mixedWorkflow || browserStopped)) return browserExecutorReply(browserReceipt);
       const response = result.finalOutput;
       // The SDK can stringify malformed upstream content into "[object Object]".
       let hasText = false;
@@ -323,6 +354,12 @@ export function createAgentExecutor(options: Options = {}) {
       }
       const reply = parseAgentReply(emailRouting.restoreText(response), planning?.toolCatalog);
       if (externalInvoked) delete reply.resumeAfterConnection;
+      if (mixedWorkflow && browserReceipt?.resultType === "completed") {
+        const verifiedReport = emailRouting.restoreText(browserReceiptText(browserReceipt));
+        const reportLimit = Math.max(0, MAX_ASSISTANT_MESSAGE_LENGTH - reply.response.length - 2);
+        return { ...reply, response: reply.response.includes(browserReceipt.response) ? reply.response : `${verifiedReport.slice(0, reportLimit)}\n\n${reply.response}`,
+          browserWorkflowComplete: true };
+      }
       return reply;
     } catch (error) {
       let failure: unknown = error;

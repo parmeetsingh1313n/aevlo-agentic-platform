@@ -46,6 +46,31 @@ test("once, daily and monthly proposals expose their intended frequency", () => 
   assert.match(everyDay, /Daily · Every day/);
 });
 
+test("browser drafts show the reviewed method and limits with editable controls only for owned drafts", () => {
+  const browser = { provider: "playwright", maxActions: 40, timeoutSeconds: 300 };
+  const readOnly = render(AgentRoutineCard, { routine: { ...routine, browser } });
+  assert.match(readOnly, /Local Playwright/);
+  assert.match(readOnly, /40 planning\/actions/);
+  assert.match(readOnly, /300 seconds/);
+  assert.doesNotMatch(readOnly, /<input|<select/);
+  const draft = render(AgentRoutineCard, { agentId: "owned-agent", routine: { ...routine, browser } });
+  assert.match(draft, /Browser method/);
+  assert.match(draft, /Cloud Steel/);
+  assert.match(draft, /Maximum planning\/actions/);
+  assert.match(draft, /type="number" min="1" max="60"/);
+  assert.match(draft, /type="number" min="30" max="600"/);
+  assert.match(draft, /Activate.*Run now.*authorize/);
+});
+
+test("Schedule identifies the saved browser method and its limits separately from connected tools", () => {
+  const saved = { ...routine, routineId: "22222222-2222-4222-8222-222222222222", agentId: "owned-agent", version: "100", isActive: false,
+    nextRunAt: null, createdAt: "2026-11-29T00:00:00.000Z", browser: { provider: "steel", maxActions: 28, timeoutSeconds: 180 } };
+  const html = render(RoutineList, { routines: [saved], disabled: false, onEdit() {}, onConfirm() {} });
+  assert.match(html, /Cloud Steel/);
+  assert.match(html, /28 planning\/actions.*180 seconds/);
+  assert.doesNotMatch(html, /Browser method.*<select/);
+});
+
 test("routine output is inert text and cannot inject model-authored markup", () => {
   const text = '<script>alert("model")</script>';
   const html = render(AgentRoutineCard, { routine: { ...routine, name: text, goal: text, instructions: text } });

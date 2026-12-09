@@ -16,7 +16,7 @@ runInNewContext(compiled.outputText, { module: target, exports: target.exports, 
   require(name) { if (name === "server-only") return {}; if (name === "./agent-model-config") return { getAgentModelConfig: legacyConfig };
     if (name === "./browser-runtime") return { getBrowserSession() { throw new Error("Inject session"); }, startBrowserSession() { throw new Error("Inject start"); }, performBrowserAction() { throw new Error("Inject action"); } };
     if (name.startsWith("./")) return loadModule(`lib/${name.slice(2)}.ts`); return nativeRequire(name); } }, { filename });
-const { createBrowserActionPlanner, createBrowserTaskExecutor, loadBrowserTools, BROWSER_TASK_MAX_STEPS,
+const { createBrowserActionPlanner, createBrowserTaskExecutor, createManagedBrowserTaskExecutor, loadBrowserTools, BROWSER_TASK_MAX_STEPS,
   BROWSER_ACTION_TIMEOUT_MS, BROWSER_ACTION_MAX_TOKENS, BROWSER_TASK_TIMEOUT_MS } = target.exports;
 const OpenAI = nativeRequire("openai").default;
 const { BrowserRuntimeError } = loadModule("lib/browser-types.ts");
@@ -39,12 +39,366 @@ function fixture(plans = [complete()], overrides = {}) {
 }
 const controls = calls => calls.filter(([name, action]) => name === "act" && !["read_page", "screenshot"].includes(action.type));
 
+test("a busy interactive browser reports its observed page without starting another task", async () => {
+  for (const provider of ["playwright", "steel"]) {
+    const f = fixture(); const observed = [];
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => { throw new Error("Do not close"); },
+      observe: async (...args) => { observed.push(args); return { url: "https://student.example.test/Home/Index", title: "Student Corner", text: "Attendance dashboard is visible", observedAt: "2026-12-08T08:20:00.000Z" }; } },
+      async () => { throw new BrowserRuntimeError("Another task is using this browser. Try again shortly.", 409, "BROWSER_BUSY"); });
+    const result = await execute("Show what the browser is showing", context({ provider }));
+    assert.equal(result.resultType, "blocked"); assert.equal(result.actions, 0);
+    assert.match(result.response, /Student Corner/); assert.match(result.response, /Attendance dashboard is visible/);
+    assert.match(result.response, /2026-12-08T08:20:00.000Z/);
+    assert.equal(observed.length, 1); assert.deepEqual(observed[0].slice(0, 3), [email, agentId, provider]);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test("busy page observations cannot bypass scheduled work, missing permission or cancellation", async () => {
+  for (const input of [scheduledContext(), context({ authorizedScope: "" }), context({ signal: AbortSignal.abort() })]) {
+    const f = fixture(); let observations = 0;
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => session,
+      observe: async () => { observations++; throw new Error("Must not observe"); } },
+      async () => { throw new BrowserRuntimeError("Another task is using this browser. Try again shortly.", 409, "BROWSER_BUSY"); });
+    assert.equal((await execute("Show the page", input)).resultType, "blocked"); assert.equal(observations, 0); assert.deepEqual(f.calls, []);
+  }
+});
+
+test("an unavailable or invalid busy observation preserves the original task-lock result", async () => {
+  for (const observe of [async () => null, async () => { throw new Error("private provider detail"); }, async () => ({ url: "javascript:alert(1)", title: "Invalid", text: "private detail", observedAt: "invalid" })]) {
+    const f = fixture(); const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => session, observe },
+      async () => { throw new BrowserRuntimeError("Another task is using this browser. Try again shortly.", 409, "BROWSER_BUSY"); });
+    const result = await execute("Show the page", context());
+    assert.equal(result.response, "Another task is using this browser. Try again shortly."); assert.deepEqual(f.calls, []);
+  }
+});
+
+const scheduledContext = (overrides = {}) => context({ scheduled: true, maxActions: 8, timeoutSeconds: 30,
+  authorizedScope: createExecutionScope(["Submit the reviewed status Available on https://example.com/."]),
+  beforeAction: async () => {}, ...overrides });
+
+test("reviewed scheduled browser tasks allow interactive actions using saved limits and full authorization", async () => {
+  let authorized = 0;
+  const f = fixture([{ type: "inspect_page" }, { type: "click", x: 20, y: 30 }, complete()]);
+  const result = await f.execute("Submit the reviewed status", scheduledContext({ beforeAction: async () => { authorized++; } }));
+  assert.equal(result.resultType, "completed");
+  assert.equal(result.actions, 1);
+  assert.equal(controls(f.calls).length, 1);
+  assert.ok(authorized >= 3);
+  assert.ok(f.calls.filter(([name]) => name === "model").every(([, input]) => input.authorizedScope.includes("Submit the reviewed status Available")));
+});
+
+test("background login and verification without a recognizable form remain ordinary blockers", async () => {
+  for (const type of ["needs_login", "needs_verification"]) {
+    const f = fixture(Array.from({ length: type === "needs_login" ? 2 : 1 }, () => ({ type, response: "Access expired" })), {
+      prepareLogin: async () => { throw new BrowserRuntimeError("No form", 409, "BROWSER_LOGIN_FORM_REQUIRED"); },
+      revealLogin: async () => false,
+    });
+    const result = await f.execute("Read the saved portal", scheduledContext());
+    assert.equal(result.resultType, "blocked");
+    assert.equal(type === "needs_login" ? result.needsLogin : result.needsVerification, true);
+    assert.equal(result.browserLogin, undefined);
+    assert.equal(result.canContinue, undefined);
+    assert.match(result.response, /next run/i);
+  }
+});
+
+test("scheduled login hands off the same CAPTCHA card and retains only its bounded live browser", async () => {
+  for (const provider of ["playwright", "steel"]) {
+    const challenge = { id: "12345678-1234-4234-8234-123456789abc", provider, origin: "https://example.com", siteLabel: "example.com", captcha: { kind: "image" } };
+    let held = false, closed = 0, opened = false;
+    const f = fixture([], {
+      prepareLogin: async () => { if (!opened) throw new BrowserRuntimeError("No form", 409, "BROWSER_LOGIN_FORM_REQUIRED"); return challenge; },
+      revealLogin: async () => { opened = true; return true; },
+      next: () => assert.fail("A recognized login must not require model planning"),
+    });
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => { closed++; return { ...session, provider, status: "stopped", sessionId: null }; } },
+      async (options, run) => { held = true; try { const outcome = await run(options.signal); await options.cleanup(new AbortController().signal); return outcome; } finally { held = false; } });
+    const result = await execute("Open the saved portal login", scheduledContext({ provider }));
+    assert.equal(result.resultType, "blocked"); assert.equal(result.needsLogin, true);
+    assert.deepEqual(result.browserLogin, challenge); assert.equal(result.canContinue, undefined);
+    assert.equal(closed, 0); assert.equal(held, false); assert.equal(controls(f.calls).length, 0);
+    assert.match(result.response, /five minutes/i);
+  }
+});
+
+test("cancellation after preparing a scheduled credential card closes the browser and removes the handoff", async () => {
+  const stop = new AbortController(); let closed = 0;
+  const challenge = { id: "12345678-1234-4234-8234-123456789abc", provider: "steel", origin: "https://example.com", siteLabel: "example.com", captcha: { kind: "image" } };
+  const f = fixture([], { prepareLogin: async () => challenge });
+  const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => { closed++; return { ...session, provider: "steel", status: "stopped", sessionId: null }; } },
+    async (options, run) => { const result = await run(options.signal); stop.abort(); await options.cleanup(new AbortController().signal); return result; });
+  const result = await execute("Open portal login", scheduledContext({ provider: "steel", signal: stop.signal }));
+  assert.equal(closed, 1); assert.equal(result.browserLogin, undefined); assert.notEqual(result.resultType, "completed");
+});
+
+test("scheduled limits are enforced and invalid limits never start a browser", async () => {
+  const f = fixture(Array.from({ length: 3 }, () => ({ type: "scroll", direction: "down", amount: 1 })));
+  const result = await f.execute("Read the portal", scheduledContext({ maxActions: 2 }));
+  assert.equal(result.resultType, "blocked"); assert.equal(result.actions, 2);
+  assert.equal(controls(f.calls).length, 2);
+  assert.match(result.response, /saved action limit.*new run/i);
+  assert.doesNotMatch(result.response, /current page|preserved|resume|continue/i);
+  for (const config of [{ maxActions: 0 }, { maxActions: 61 }, { timeoutSeconds: 29 }, { timeoutSeconds: 601 }, { beforeAction: undefined }]) {
+    const invalid = fixture();
+    assert.equal((await invalid.execute("Read", scheduledContext(config))).resultType, "blocked");
+    assert.equal(invalid.calls.length, 0);
+  }
+});
+
+test("scheduled planning failures describe a new reviewed run instead of continuing a preserved page", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const failures = [
+    { body: { ...responseEnvelope(), status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } },
+    { body: { ...responseEnvelope(), output: [] } },
+    { body: responseEnvelope("fixture-private-invalid-json") },
+    { body: { error: { message: "fixture-private-key" } }, status: 401 },
+    { body: { error: { message: "fixture-private-request" } }, status: 413 },
+    { timeout: true },
+  ];
+  for (const provider of ["steel", "playwright"]) for (const failure of failures) {
+    const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async () => {
+      if (failure.timeout) throw new OpenAI.APIConnectionTimeoutError();
+      return Response.json(failure.body, { status: failure.status ?? 200, ...(failure.status ? { headers: { "x-should-retry": "false" } } : {}) });
+    } });
+    let closed = 0;
+    const f = fixture([], { next: planner });
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => {
+      closed++; return { ...session, provider, status: "stopped", sessionId: null };
+    } }, async (options, callback) => {
+      const result = await callback(options.signal); await options.cleanup(new AbortController().signal); return result;
+    });
+    const result = await execute("Read the website", scheduledContext({ provider }));
+    assert.equal(result.resultType, "failed");
+    assert.equal(result.canContinue, undefined);
+    assert.match(result.response, /model/i);
+    assert.match(result.response, /review.*completed.*new run/i);
+    assert.doesNotMatch(result.response, /browser is open|page is preserved|current page|continue|resume|fixture-private/i);
+    assert.equal(closed, 1);
+    assert.equal(controls(f.calls).length, 0);
+  }
+});
+
+test("scheduled deadlines require reviewing the time limit and completed actions before a new run", async (t) => {
+  t.mock.method(console, "error", () => {});
+  t.mock.method(AbortSignal, "timeout", () => {
+    const stop = new AbortController();
+    queueMicrotask(() => stop.abort(new DOMException("Deadline exceeded", "TimeoutError")));
+    return stop.signal;
+  });
+  const f = fixture();
+  const result = await f.execute("Read website", scheduledContext());
+  assert.equal(result.resultType, "blocked");
+  assert.match(result.response, /time limit.*review.*completed.*new run/i);
+  assert.doesNotMatch(result.response, /current page|preserved|resume|continue/i);
+  assert.equal(result.canContinue, undefined);
+});
+
+test("scheduled read aborts distinguish saved deadlines from user cancellation", async (t) => {
+  for (const mode of ["deadline", "cancellation"]) await t.test(mode, async (t) => {
+    t.mock.method(console, "error", () => {});
+    const deadline = new AbortController(), stop = new AbortController();
+    t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+    const f = fixture([{ type: "open_url", url: "https://example.com/details" }]);
+    const act = f.dependencies.act; let reads = 0;
+    f.dependencies.act = async (...args) => {
+      if (args[3].type === "read_page" && ++reads === 2) {
+        (mode === "deadline" ? deadline : stop).abort();
+        throw new BrowserRuntimeError("Browser work was stopped.", 499, "BROWSER_CANCELLED");
+      }
+      return act(...args);
+    };
+    const result = await f.execute("Read website", scheduledContext({ provider: "steel", signal: stop.signal }));
+    assert.equal(result.resultType, "blocked");
+    assert.match(result.response, mode === "deadline" ? /saved time limit.*review.*completed.*new run/i : /task was cancelled.*review.*completed.*new run/i);
+    assert.doesNotMatch(result.response, /Browser work was stopped|current page|preserved|resume|continue/i);
+    assert.equal(result.canContinue, undefined);
+    assert.equal(result.actions, 1, "Completed actions remain counted when the next read is interrupted");
+    assert.equal(reads, 2);
+    assert.equal(controls(f.calls).length, 1, "An interrupted read must not replay the completed navigation");
+    assert.equal(f.calls.filter(([name]) => name === "model").length, 1);
+  });
+});
+
+test("scheduled aborts preserve uncertain in-flight actions and unrelated provider 499 messages", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const deadline = new AbortController();
+  let taskTimeout = deadline.signal;
+  t.mock.method(AbortSignal, "timeout", () => taskTimeout);
+  const f = fixture([{ type: "open_url", url: "https://example.com/details" }]);
+  const act = f.dependencies.act;
+  f.dependencies.act = async (...args) => {
+    if (args[3].type === "open_url") {
+      deadline.abort();
+      throw new BrowserRuntimeError("Browser work was stopped.", 499, "BROWSER_CANCELLED");
+    }
+    return act(...args);
+  };
+  const uncertain = await f.execute("Read website", scheduledContext());
+  assert.equal(uncertain.resultType, "uncertain");
+  assert.match(uncertain.response, /action may have completed.*reconcile.*new run/i);
+  assert.doesNotMatch(uncertain.response, /saved time limit|task was cancelled/i);
+
+  taskTimeout = new AbortController().signal;
+  const providerMessage = "The provider stopped this browser operation.";
+  const other = fixture([], { act: async () => { throw new BrowserRuntimeError(providerMessage, 499, "BROWSER_CANCELLED"); } });
+  const result = await other.execute("Read website", scheduledContext());
+  assert.equal(result.resultType, "blocked");
+  assert.equal(result.response, providerMessage, "A provider 499 without task cancellation retains its own diagnosis");
+});
+
+test("scheduled browser failures require status and website review before a new run", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const stage of ["start", "read_page"]) {
+    const f = fixture([], { [stage === "start" ? "start" : "act"]: async () => { throw new Error("fixture-private-error"); } });
+    const result = await f.execute("Read website", scheduledContext());
+    assert.equal(result.resultType, stage === "start" ? "uncertain" : "failed");
+    assert.doesNotMatch(result.response, /current browser|preserved|resume|continue|fixture-private/i);
+    assert.match(result.response, /review.*website.*new run/i);
+  }
+});
+
+test("scheduled sessions close inside the task fence and cleanup failures preserve evidence as uncertainty", async () => {
+  const { createBrowserTaskLeaseRunner } = loadModule("lib/browser-task-lease.ts");
+  for (const mode of ["scheduled", "chat", "close-failed", "cancelled"]) {
+    let held = false, closed = 0;
+    const stop = new AbortController();
+    const f = fixture(mode === "cancelled" ? [] : [complete()], mode === "cancelled" ? { next: async () => { stop.abort(); return complete(); } } : {});
+    const withLease = createBrowserTaskLeaseRunner({ store: {
+      acquire: async () => { assert.equal(held, false); held = true; return { taskLeaseId: "fixture-task" }; },
+      renew: async () => {}, release: async () => { held = false; },
+    } });
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async (_owner, _id, provider, signal) => {
+      assert.equal(held, true, "No other task can acquire the profile before close");
+      assert.equal(signal.aborted, false, "Cleanup uses a separate deadline after cancellation");
+      closed++;
+      if (mode === "close-failed") throw new Error("private close body");
+      return { ...session, provider, status: "stopped", sessionId: null };
+    } }, withLease);
+    const result = await execute("Read website", mode === "chat" ? context() : scheduledContext({ signal: stop.signal }));
+    assert.equal(held, false);
+    assert.equal(closed, mode === "chat" ? 0 : 1);
+    assert.equal(result.resultType, mode === "close-failed" ? "uncertain" : mode === "cancelled" ? "blocked" : "completed");
+    if (mode === "close-failed") { assert.equal(result.cleanupFailed, true); assert.ok(result.evidence.length); }
+    assert.doesNotMatch(JSON.stringify(result), /private close/);
+  }
+});
+
 const plannerInput = (overrides = {}) => ({ task: "Read the page", authorizedScope: "Read only", provider: "playwright", screenshot: image.data,
   screenshotWidth: image.width, screenshotHeight: image.height, page: { url: "https://example.com/", title: "Example", text: "Available", links: [{ url: "https://example.com/details", label: "Details" }] },
   previousActions: [], signal: new AbortController().signal, ...overrides });
 const responseEnvelope = (content = JSON.stringify(complete())) => ({ id: "resp-browser-fixture", object: "response", status: "completed", error: null, incomplete_details: null,
   output: [{ type: "reasoning", summary: [{ type: "summary_text", text: "fixture-private-reasoning" }] },
     { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: content, annotations: [] }] }] });
+
+test("scheduled browser planning receives occurrence authorization without removing task approval gates", async () => {
+  const requests = [];
+  const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async (input, init) => {
+    requests.push(JSON.parse(await new Request(input, init).text()));
+    return Response.json(responseEnvelope());
+  } });
+  const scope = "Read attendance. Ask for approval before changing records. This draft does not authorize immediate execution.";
+  for (const scheduled of [true, false]) await planner(plannerInput({ scheduled, authorizedScope: createExecutionScope([scope]), task: scope, visual: false }));
+  const scheduledPrompt = requests[0].input[0].content[0].text;
+  assert.match(scheduledPrompt, /activation or explicit Run now.*authorized this occurrence/i);
+  assert.match(scheduledPrompt, /draft.*authoring phase.*do not undo/i);
+  assert.match(scheduledPrompt, /task-specific approval.*scope.*required inputs/i);
+  assert.doesNotMatch(requests[1].input[0].content[0].text, /authorized this occurrence/i);
+  assert.ok(requests.every(request => request.input[1].content[0].text.includes(scope)), "Preserve substantive saved task constraints for both execution modes");
+});
+
+test("HTTP retry recovers scheduled browser planning without repeating its completed click", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const status of [401, 429, 523, 524]) {
+    let requests = 0;
+    const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async () => {
+      requests++;
+      if (requests === 3) return Response.json({ error: "temporary rejection" }, { status });
+      return Response.json(responseEnvelope(JSON.stringify(requests === 1 ? { type: "inspect_page" } : requests === 2 ? { type: "click", x: 20, y: 30 } : complete())));
+    } });
+    const f = fixture([], { next: planner });
+    const result = await f.execute("Read the reviewed page", scheduledContext());
+    assert.equal(result.resultType, "completed"); assert.equal(requests, 4);
+    assert.equal(controls(f.calls).length, 1); assert.equal(result.actions, 1);
+  }
+});
+
+test("one incomplete planning retry refreshes evidence without replaying a prior browser action", async (t) => {
+  const logs = []; t.mock.method(console, "error", (...args) => logs.push(args));
+  for (const scheduled of [false, true]) {
+    const bodies = [responseEnvelope(JSON.stringify({ type: "inspect_page" })), responseEnvelope(JSON.stringify({ type: "click", x: 20, y: 30 })),
+      { ...responseEnvelope(JSON.stringify({ type: "click", x: 40, y: 50 })), status: "incomplete" }, responseEnvelope()];
+    const prompts = [];
+    const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async (input, init) => {
+      const request = new Request(input, init); const body = JSON.parse(await request.text()); prompts.push(body.input[1].content[0].text);
+      assert.ok(bodies.length); return Response.json(bodies.shift());
+    } });
+    const f = fixture([], { next: planner }); let reads = 0;
+    const act = f.dependencies.act;
+    f.dependencies.act = async (...args) => { const result = await act(...args); if (args[3].type === "read_page") result.text = `Available, fresh observation ${++reads}`; return result; };
+    const result = await f.execute("Read website", scheduled ? scheduledContext({ maxActions: 4 }) : context());
+    assert.equal(result.resultType, "completed");
+    assert.equal(prompts.length, 4);
+    assert.match(prompts[2], /fresh observation 3/); assert.match(prompts[3], /fresh observation 4/);
+    assert.equal(f.calls.filter(([name]) => name === "start").length, 1);
+    assert.equal(controls(f.calls).length, 1);
+    assert.equal(result.actions, 1);
+    assert.deepEqual(controls(f.calls).map(([, action]) => action.type), ["click"]);
+  }
+  assert.ok(logs.some(([, metadata]) => JSON.parse(metadata).reason === "response_status"));
+});
+
+test("planning retries stop after one incomplete response or the saved step budget", async (t) => {
+  const logs = []; t.mock.method(console, "error", (...args) => logs.push(args));
+  for (const maxActions of [1, 2, 5]) {
+    let requests = 0;
+    const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async () => {
+      requests++; return Response.json({ ...responseEnvelope(), output: [{ ...responseEnvelope().output.at(-1), status: "incomplete" }] });
+    } });
+    const f = fixture([], { next: planner });
+    const result = await f.execute("Read website", scheduledContext({ maxActions }));
+    assert.equal(result.resultType, "failed");
+    assert.match(result.response, /provider_incomplete/);
+    assert.equal(requests, Math.min(maxActions, 2));
+    assert.equal(controls(f.calls).length, 0);
+    assert.equal(JSON.parse(logs.at(-1)[1]).reason, "message_status");
+    assert.equal(result.canContinue, undefined);
+  }
+});
+
+test("cancellation and deadline prevent an incomplete planning retry", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const mode of ["cancellation", "deadline"]) {
+    const stop = new AbortController(), deadline = new AbortController(); let requests = 0;
+    if (mode === "deadline") t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+    const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async () => {
+      requests++; (mode === "cancellation" ? stop : deadline).abort();
+      return Response.json({ ...responseEnvelope(), status: "incomplete" });
+    } });
+    const f = fixture([], { next: planner });
+    const result = await f.execute("Read website", scheduledContext({ signal: stop.signal }));
+    assert.equal(result.resultType, "blocked");
+    assert.equal(requests, 1);
+    assert.equal(controls(f.calls).length, 0);
+    if (mode === "deadline") t.mock.restoreAll();
+  }
+});
+
+test("the fresh planning step rechecks occurrence authorization before issuing a retry", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let requests = 0, checks = 0;
+  const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async () => {
+    requests++; return Response.json({ ...responseEnvelope(), status: "incomplete" });
+  } });
+  const f = fixture([], { next: planner });
+  const result = await f.execute("Read website", scheduledContext({ beforeAction: async () => {
+    if (++checks === 3) throw new AgentChatError("This routine was stopped.", 499);
+  } }));
+  assert.equal(result.resultType, "blocked");
+  assert.equal(checks, 3);
+  assert.equal(requests, 1);
+  assert.equal(f.calls.filter(([name, action]) => name === "act" && action.type === "read_page").length, 1);
+});
 
 test("Responses browser planner sends current page links and uses image input only when visual inspection is requested", async () => {
   for (const visual of [false, true]) {
@@ -99,14 +453,15 @@ test("Responses browser failures preserve the page, never dispatch controls and 
     { body: responseEnvelope(JSON.stringify({ type: "shell", command: "fixture-private-command" })), category: "provider_action" },
     { body: { error: { message: "fixture-private-key" } }, status: 401, category: "provider_http" },
   ];
-  for (const provider of ["playwright", "browserbase"]) for (const current of cases) {
+  for (const provider of ["playwright", "steel"]) for (const current of cases) {
     let requests = 0;
     const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async () => {
-      requests++; return Response.json(current.body, { status: current.status ?? 200 });
+      requests++; return Response.json(current.body, { status: current.status ?? 200, ...(current.status ? { headers: { "x-should-retry": "false" } } : {}) });
     } });
     const f = fixture([], { next: planner });
     const result = await f.execute("Read the page", context({ provider }));
-    assert.equal(result.resultType, "failed"); assert.equal(result.canContinue, true); assert.equal(controls(f.calls).length, 0); assert.equal(requests, 1);
+    assert.equal(result.resultType, "failed"); assert.equal(result.canContinue, true); assert.equal(controls(f.calls).length, 0);
+    assert.equal(requests, current.category === "provider_incomplete" ? 2 : 1);
     assert.equal(JSON.parse(logs.at(-1)[1]).category, current.category); assert.doesNotMatch(JSON.stringify(result), /fixture-private/);
   }
   assert.doesNotMatch(JSON.stringify(logs), /fixture-private/);
@@ -161,7 +516,7 @@ test("browser planner uses the configured default and honors an explicit vision 
 });
 
 test("browser planning accepts replies after the former 25-second cutoff, bounds waiting and cancels immediately", async (t) => {
-  assert.equal(BROWSER_ACTION_TIMEOUT_MS, 180_000);
+  assert.equal(BROWSER_ACTION_TIMEOUT_MS, 360_000);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const mode of ["success", "deadline", "cancel"]) {
     let started, release;
@@ -257,16 +612,67 @@ test("browser work can pass the former task cutoff, expires at fifteen minutes a
 test("browser tool discovery does not start browsers and ignores missing, mismatched and scheduled providers", async () => {
   for (const status of ["not_configured", "starting"]) { const f = fixture([], { getSession: async () => ({ ...session, status }) }); assert.equal((await loadBrowserTools(email, agentId, context(), { getSession: f.dependencies.getSession })).length, 0); assert.deepEqual(f.calls, []); }
   const f = fixture(); assert.equal((await loadBrowserTools(email, agentId, context({ scheduled: true }), { getSession: f.dependencies.getSession })).length, 0); assert.deepEqual(f.calls, []);
-  assert.equal((await loadBrowserTools(email, agentId, context({ provider: "browserbase" }), { getSession: async () => session })).length, 0);
+  assert.equal((await loadBrowserTools(email, agentId, context({ provider: "steel" }), { getSession: async () => session })).length, 0);
   const tools = await loadBrowserTools(email, agentId, context(), { getSession: f.dependencies.getSession, execute: f.execute }); assert.equal(tools.length, 1); assert.equal(tools[0].name, "browser_task"); assert.deepEqual(f.calls.map(([name]) => name), ["session"]);
+});
+
+test("known browser availability interruptions remain resumable while ownership failures stay hidden", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { BrowserRuntimeError } = loadModule("lib/browser-types.ts");
+  for (const status of [402, 429, 409]) {
+    const message = status === 429 ? "Steel temporarily limited browser status checks. Wait a minute, then retry."
+      : status === 409 ? "The browser status changed during this check. Refresh its status before continuing."
+      : "Steel rejected the request because of insufficient credits. Add credits or choose local Playwright.";
+    let inspected = 0;
+    const f = fixture([], { getSession: async () => { inspected++; throw new BrowserRuntimeError(message, status, status === 409 ? "BROWSER_STATUS_CHANGED" : status === 402 ? "BROWSER_CREDITS_REQUIRED" : "BROWSER_LIMIT_REACHED"); } });
+    const tools = await loadBrowserTools(email, agentId, context({ provider: "steel" }), { getSession: f.dependencies.getSession, execute: f.execute });
+    assert.equal(tools.length, 1, "A temporary limit must reach the executor instead of becoming a generic unavailable-browser error.");
+    const [tool] = tools; tool.setAuthorizedScope("Read the page");
+    const result = JSON.parse(await invoke(tool, "Read the page"));
+    assert.equal(result.resultType, "blocked"); assert.equal(result.response, message); assert.equal(result.canContinue, true);
+    assert.equal(tool.executionState.dispatched, false); assert.equal(inspected, 2); assert.equal(f.calls.length, 0);
+  }
+  for (const error of [new BrowserRuntimeError("Forbidden", 403, "BROWSER_OWNER_MISMATCH"), new BrowserRuntimeError("Unavailable", 503, "BROWSER_PROVIDER_ERROR"), new BrowserRuntimeError("Stopped", 409, "BROWSER_STOPPED"), new BrowserRuntimeError("Unavailable", 503, "BROWSER_STATUS_CHANGED"), Object.assign(new Error("private rejection"), { status: 429 })]) {
+    assert.equal((await loadBrowserTools(email, agentId, context({ provider: "steel" }), { getSession: async () => { throw error; } })).length, 0);
+  }
+  const stop = new AbortController();
+  assert.equal((await loadBrowserTools(email, agentId, context({ provider: "steel", signal: stop.signal }), { getSession: async () => { stop.abort(); throw new BrowserRuntimeError("Limited", 429, "BROWSER_LIMIT_REACHED"); } })).length, 0);
 });
 
 test("browser execution requires original scope, rejects background work and binds every dispatch to chosen provider", async () => {
   const missing = fixture(); assert.equal((await missing.execute("Read the page", context({ authorizedScope: "" }))).resultType, "blocked"); assert.deepEqual(missing.calls, []);
   const scheduled = fixture(); assert.equal((await scheduled.execute("Read the page", context({ scheduled: true }))).resultType, "blocked"); assert.deepEqual(scheduled.calls, []);
-  for (const provider of ["playwright", "browserbase"]) {
+  for (const provider of ["playwright", "steel"]) {
     const f = fixture(); const result = await f.execute("Read the page", context({ provider })); assert.equal(result.resultType, "completed"); assert.equal(result.provider, provider);
     assert.ok(f.calls.filter(([name]) => ["session", "start"].includes(name)).every(([, , , selected]) => selected === provider)); assert.ok(f.calls.filter(([name]) => name === "act").every(([, , , , selected]) => selected === provider));
+  }
+});
+
+test("browser availability interruptions report recovery without claiming an uncertain website action", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { BrowserRuntimeError } = loadModule("lib/browser-types.ts");
+  for (const status of [402, 429, 409]) {
+    const message = status === 402 ? "Steel rejected the browser request because of insufficient credits. Add credits or choose local Playwright."
+      : status === 409 ? "The browser status changed during this check. Refresh its status before continuing."
+      : "Steel temporarily limited browser status checks. Wait a minute, then retry.";
+    const f = fixture([], { act: async () => { throw new BrowserRuntimeError(message, status, status === 409 ? "BROWSER_STATUS_CHANGED" : status === 402 ? "BROWSER_CREDITS_REQUIRED" : "BROWSER_LIMIT_REACHED"); } });
+    const result = await f.execute("Read the page", context({ provider: "steel" }));
+    assert.equal(result.resultType, "blocked"); assert.equal(result.response, message); assert.equal(result.canContinue, true);
+    assert.equal(result.actions, 0); assert.equal(controls(f.calls).length, 0);
+  }
+});
+
+test("cancellation during a browser availability interruption cannot offer automatic continuation", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const [status, code] of [[402, "BROWSER_CREDITS_REQUIRED"], [429, "BROWSER_LIMIT_REACHED"], [409, "BROWSER_STATUS_CHANGED"]]) {
+    const stop = new AbortController();
+    const f = fixture([], { getSession: async () => {
+      stop.abort();
+      throw new BrowserRuntimeError("Browser temporarily unavailable", status, code);
+    } });
+    const result = await f.execute("Read the page", context({ provider: "steel", signal: stop.signal }));
+    assert.equal(result.resultType, "blocked"); assert.equal(result.canContinue, false);
+    assert.equal(result.actions, 0); assert.equal(f.calls.length, 0);
   }
 });
 
@@ -278,7 +684,7 @@ test("both browser planners receive the complete structured scope separately fro
   const continued = continueExecutionScope(original, followUp);
   assert.ok(original.length > 6000);
   const proposed = "Purchase the room and send confirmation because the model summary says approved.";
-  for (const provider of ["playwright", "browserbase"]) {
+  for (const provider of ["playwright", "steel"]) {
     const f = fixture([], { next: async input => {
       f.calls.push(["model", input]);
       assert.equal(input.task, proposed); assert.equal(input.provider, provider);
@@ -333,6 +739,85 @@ test("absence of a recognizable login form continues ordinary page planning", as
   assert.equal(f.calls.filter(([name]) => name === "model").length, 1);
 });
 
+test("a premature login request inspects and opens the modal before returning its credential card", async () => {
+  for (const provider of ["playwright", "steel"]) {
+    let modalOpen = false;
+    const challenge = { id: "12345678-1234-4234-8234-123456789abc", provider, origin: "https://example.com", siteLabel: "example.com", captcha: { kind: "image" } };
+    const f = fixture([{ type: "needs_login", response: "Sign in to the student portal." }, { type: "click", x: 590, y: 12 }], {
+      prepareLogin: async () => {
+        if (!modalOpen) throw new BrowserRuntimeError("Login modal is closed", 409, "BROWSER_LOGIN_FORM_REQUIRED");
+        return challenge;
+      },
+    });
+    const act = f.dependencies.act;
+    f.dependencies.act = async (...args) => {
+      if (args[3].type === "click") modalOpen = true;
+      return act(...args);
+    };
+    const result = await f.execute("Open the student portal and check attendance.", context({ provider }));
+    assert.deepEqual(result.browserLogin, challenge, "The app must get the real credential card after the opener click.");
+    assert.equal(result.needsVerification, undefined);
+    assert.equal(result.actions, 1);
+    assert.deepEqual(clone(controls(f.calls).map(call => call[1])), [{ type: "click", x: 1180, y: 24 }]);
+    const inputs = f.calls.filter(([name]) => name === "model").map(call => call[1]);
+    assert.equal(inputs.length, 2);
+    assert.equal(inputs[0].visual, false);
+    assert.equal(inputs[1].visual, true, "The opener click must use a fresh screenshot.");
+    assert.match(inputs[1].previousActions.join(" "), /sign-in form.*not visible/i);
+  }
+});
+
+test("login modal recovery is bounded and never submits or types if no form can be opened", async () => {
+  const f = fixture(Array.from({ length: 2 }, () => ({ type: "needs_login", response: "Website sign-in is needed." })), {
+    prepareLogin: async () => { throw new BrowserRuntimeError("No form", 409, "BROWSER_LOGIN_FORM_REQUIRED"); },
+  });
+  const result = await f.execute("Check attendance.", context());
+  assert.equal(result.needsLogin, true);
+  assert.equal(result.browserLogin, undefined);
+  assert.equal(result.actions, 0);
+  assert.equal(f.calls.filter(([name]) => name === "model").length, 2);
+  assert.equal(controls(f.calls).length, 0);
+});
+
+test("a recognized login modal is opened before waiting for model planning on either provider", async () => {
+  for (const provider of ["playwright", "steel"]) {
+    let opened = false, openerCalls = 0;
+    const challenge = { id: "12345678-1234-4234-8234-123456789abc", provider, origin: "https://example.com", siteLabel: "example.com" };
+    const f = fixture([], {
+      prepareLogin: async () => {
+        if (!opened) throw new BrowserRuntimeError("Modal closed", 409, "BROWSER_LOGIN_FORM_REQUIRED");
+        return challenge;
+      },
+      revealLogin: async (owner, id, chosen) => { assert.equal(owner, email); assert.equal(id, agentId); assert.equal(chosen, provider); openerCalls++; opened = true; return true; },
+      next: async () => assert.fail("Opening a known login modal must not wait for the model."),
+    });
+    const result = await f.execute("Check my attendance.", context({ provider }));
+    assert.deepEqual(result.browserLogin, challenge);
+    assert.equal(result.actions, 1);
+    assert.equal(openerCalls, 1);
+  }
+});
+
+test("search pages without a login modal do not consume portal login discovery", async () => {
+  let url = 'https://www.google.com/search?q=student+portal', opened = false;
+  const checked = [];
+  const portal = 'https://example.com/portal';
+  const challenge = { id: agentId, provider: 'steel', origin: 'https://example.com', siteLabel: 'example.com' };
+  const f = fixture([{ type: 'open_url', url: portal }], {
+    prepareLogin: async () => { if (opened) return challenge; throw new BrowserRuntimeError('No visible form', 409, 'BROWSER_LOGIN_FORM_REQUIRED'); },
+    revealLogin: async () => { checked.push(url); opened = url === portal; return opened; },
+  });
+  const act = f.dependencies.act;
+  f.dependencies.act = async (...args) => {
+    if (args[3].type === 'open_url') url = args[3].url;
+    return { ...await act(...args), url };
+  };
+  const result = await f.execute('Find the student portal and check attendance.', context({ provider: 'steel' }));
+  assert.deepEqual(result.browserLogin, challenge);
+  assert.deepEqual(checked, ['https://www.google.com/search?q=student+portal', portal]);
+  assert.equal(f.calls.filter(([name]) => name === 'model').length, 1);
+});
+
 test("strict plans, screenshot bounds and JPEG byte limits stop before unsafe control/model calls", async () => {
   for (const plan of [{ type: "click", x: 640, y: 0 }, { type: "click", x: -1, y: 0 }, { type: "click", x: 1.5, y: 0 }, { type: "press_key", key: "Return; command" },
     { type: "shell", command: "unsafe" }, { ...complete(), extra: true }, { type: "scroll", direction: "down", amount: 11 }]) {
@@ -354,7 +839,7 @@ test("clicks scale from compressed screenshot and action trail excludes typed da
 });
 
 test("text-only coordinate clicks are discarded and replanned with a current screenshot before dispatch", async () => {
-  for (const provider of ["playwright", "browserbase"]) {
+  for (const provider of ["playwright", "steel"]) {
     const f = fixture([{ type: "click", x: 1, y: 1 }, { type: "click", x: 320, y: 200 }, complete()]);
     const result = await f.execute("Read the page", context({ provider }));
     assert.equal(result.resultType, "completed");
@@ -369,7 +854,7 @@ test("text-only coordinate clicks are discarded and replanned with a current scr
   }
 });
 
-test("planner output and provider failures preserve either browser and permit a fresh continuation without retries", async (t) => {
+test("planner output and provider failures preserve either browser without replaying actions", async (t) => {
   const logs = [];
   t.mock.method(console, "error", (...args) => logs.push(args));
   const envelope = (content, finish_reason = "stop") => ({ choices: [{ index: 0, message: { role: "assistant", content, reasoning_content: "fixture-private-planner-reasoning" }, finish_reason }] });
@@ -382,11 +867,11 @@ test("planner output and provider failures preserve either browser and permit a 
     { category: "provider_http", status: 401, body: { error: { message: "fixture-private-provider-key" } } },
     { category: "provider_http", status: 413, body: { error: { message: "fixture-private-provider-size" } } },
   ];
-  for (const provider of ["playwright", "browserbase"]) for (const failure of failures) {
+  for (const provider of ["playwright", "steel"]) for (const failure of failures) {
     let requests = 0;
     const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", fetch: async () => {
       requests++;
-      return Response.json(failure.body, { status: failure.status ?? 200 });
+      return Response.json(failure.body, { status: failure.status ?? 200, ...(failure.status ? { headers: { "x-should-retry": "false" } } : {}) });
     } });
     const f = fixture([], { next: planner });
     const result = await f.execute("Read the page", context({ provider }));
@@ -395,7 +880,7 @@ test("planner output and provider failures preserve either browser and permit a 
     assert.equal(result.canContinue, true);
     assert.match(result.response, /page is preserved/);
     assert.equal(result.actions, 0);
-    assert.equal(requests, 1);
+    assert.equal(requests, failure.category === "provider_incomplete" ? 2 : 1);
     assert.equal(controls(f.calls).length, 0);
     const metadata = JSON.parse(logs.at(-1)[1]);
     assert.equal(metadata.category, failure.category);
@@ -433,6 +918,6 @@ test("action limit ends unfinished browser work without invented completion", as
 test("cancellation rejects late model success and concurrent providers share one task lock", async () => {
   let finish; let started; const modelStarted = new Promise(resolve => { started = resolve; }); const controller = new AbortController();
   const first = fixture([], { next: async () => { started(); return new Promise(resolve => { finish = resolve; }); } }); const running = first.execute("Read the page", context({ signal: controller.signal })); await modelStarted;
-  const second = fixture(); assert.equal((await second.execute("Read another page", context({ provider: "browserbase", email: ` ${email.toUpperCase()} ` }))).resultType, "blocked"); assert.deepEqual(second.calls, []);
+  const second = fixture(); assert.equal((await second.execute("Read another page", context({ provider: "steel", email: ` ${email.toUpperCase()} ` }))).resultType, "blocked"); assert.deepEqual(second.calls, []);
   controller.abort(); finish(complete()); assert.equal((await running).resultType, "blocked"); assert.equal((await second.execute("Read another page", context())).resultType, "completed");
 });

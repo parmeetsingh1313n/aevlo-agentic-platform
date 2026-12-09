@@ -1,32 +1,25 @@
-.form {
-  width: 100%;
-  min-width: 0;
-  margin-top: 16px;
-  padding: 18px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--foreground);
-  white-space: normal;
-  text-align: left;
-}
-.heading { display: flex; align-items: center; gap: 8px; }
-.heading h3 { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; }
-.heading svg { flex: 0 0 auto; color: var(--muted-foreground); }
-.destination { margin: 6px 0 4px; font-size: 12px; line-height: 1.6; font-weight: 550; overflow-wrap: anywhere; }
-.hint { margin: 0; font-size: 11px; line-height: 1.6; color: var(--muted-foreground); }
-.fields { display: grid; gap: 16px; min-width: 0; margin: 20px 0 0; padding: 0; border: 0; }
+.form { min-width: 0; }
+.destination { margin: 6px 0 4px; font-size: 13px; line-height: 1.6; font-weight: 600; overflow-wrap: anywhere; }
+.privacy { display: flex; align-items: flex-start; gap: 6px; }
+.privacy svg { flex: 0 0 auto; margin-top: 3px; }
+.fields { gap: 20px; padding: 0; border: 0; }
 .field { display: grid; min-width: 0; gap: 6px; }
-.field label { font-size: 12px; line-height: 1.6; font-weight: 600; }
-.field input { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--input); border-radius: 8px; background: var(--background); color: var(--foreground); font: inherit; font-size: 14px; caret-color: var(--primary); }
-.field input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.field[hidden] { display: none; }
+.field label { font-size: 13px; line-height: 1.6; font-weight: 600; }
 .field input:disabled { opacity: 0.55; }
 .field input::selection { background: var(--primary); color: var(--primary-foreground); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.footer { justify-content: flex-end; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .button { min-height: 44px; font-size: 12px; }
-.status { margin: 16px 0 0; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.status { margin: 14px 0 0; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .result { min-width: 0; }
+.result .actions { margin-top: 12px; }
 .captchaImage { display: grid; justify-items: start; gap: 8px; min-height: 80px; }
 .captchaRaster { display: block; max-width: 100%; width: 240px; height: auto; object-fit: contain; }
 .imageHint { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted-foreground); }
-@media (max-width: 480px) { .form { padding: 14px; } .actions { align-items: stretch; } .button { flex: 1 1 auto; } }
+@media (max-width: 480px) {
+  .form button[aria-label^="Dismiss"] { min-width: 44px; min-height: 44px; }
+  .field label { font-size: 14px; }
+  .actions { width: 100%; align-items: stretch; }
+  .button { flex: 1 1 auto; }
+}

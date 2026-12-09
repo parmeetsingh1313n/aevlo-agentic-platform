@@ -10,7 +10,7 @@ import { BROWSER_IDLE_SECONDS, type BrowserProvider } from "@/lib/browser-types"
 import { useBrowser } from "./browser-provider";
 import styles from "./browser-panel.module.css";
 
-const labels = { playwright: "Local Playwright", browserbase: "Cloud Browserbase" };
+const labels = { playwright: "Local Playwright", steel: "Cloud Steel" };
 const statuses: Record<string, string> = { not_configured: "Setup needed", stopped: "Waiting for a task", starting: "Starting", running: "Running", expired: "Session ended", error: "Unavailable" };
 
 export function BrowserPreview() {
@@ -19,7 +19,7 @@ export function BrowserPreview() {
   return <section className={styles.preview} aria-label="Agent browsers">
     <h3>Browsers</h3>
     <p>Choose a method in chat before the agent starts a website task.</p>
-    {(["playwright", "browserbase"] as BrowserProvider[]).map(provider => {
+    {(["playwright", "steel"] as BrowserProvider[]).map(provider => {
       const state = browser.states[provider]; const Icon = provider === "playwright" ? Monitor : Cloud;
       return <button type="button" key={provider} className={styles.providerRow} onClick={() => { browser.inspect(provider); browser.setOpen(true); }}>
         <Icon size={18} aria-hidden="true" /><span><strong>{labels[provider]}</strong><small>{provider === "playwright" ? "On the computer running this app" : "Cloud browser with live view"}</small></span>
@@ -45,6 +45,8 @@ export function BrowserOverlay() {
   const { provider, browser: session, busy, loading } = browser;
   const local = provider === "playwright";
   const running = session?.status === "running";
+  const closePending = session?.status === "error" && Boolean(session.sessionId);
+  const canClose = running || closePending;
   const canReconnect = running && !local;
   const configured = Boolean(session && session.status !== "not_configured");
   return <Dialog open={browser.open} onOpenChange={open => { browser.setOpen(open); setReset(false); }}>
@@ -53,9 +55,9 @@ export function BrowserOverlay() {
         <div className={styles.identity}><Globe size={22} aria-hidden="true" /><div><DialogTitle>Browser</DialogTitle><p>{browser.agentName}</p></div></div>
         <div className={styles.controls}>
           <label className={styles.providerLabel}>Method<select aria-label="Browser method" value={provider} disabled={Boolean(busy)} onChange={event => { browser.inspect(event.target.value as BrowserProvider); setAddress(""); setReset(false); }}>
-            <option value="playwright">Local Playwright</option><option value="browserbase">Cloud Browserbase</option>
+            <option value="playwright">Local Playwright</option><option value="steel">Cloud Steel</option>
           </select></label>
-          <Button variant="outline" size="sm" disabled={!running || loading || Boolean(busy)} onClick={() => void browser.act("close")}><Square />Stop browser</Button>
+          <Button variant="outline" size="sm" disabled={!canClose || loading || Boolean(busy)} onClick={() => void browser.act("close")}><Square />Stop browser</Button>
           <Button ref={closeButtonRef} variant="ghost" size="icon-lg" aria-label="Close browser panel" onClick={() => { setReset(false); browser.setOpen(false); }}><X /></Button>
         </div>
       </header>
@@ -72,21 +74,21 @@ export function BrowserOverlay() {
           {failedFrame !== browser.frame && <Image unoptimized width={1280} height={800} src={`/api/agent/browser/preview?agentId=${encodeURIComponent(browser.agentId)}&provider=playwright&frame=${browser.frame}`} alt="Current local Playwright browser page" onError={() => setFailedFrame(browser.frame)} />}
         </div> : <div className={styles.empty}>
           {busy || loading ? <LoaderCircle className="animate-spin motion-reduce:animate-none" size={36} aria-hidden="true" /> : local ? <Monitor size={36} aria-hidden="true" /> : <Cloud size={36} aria-hidden="true" />}
-          <h3>{busy === "reconnect" ? "Reconnecting your live view" : busy ? "Updating your browser" : loading ? "Checking your browser" : !configured ? `${labels[provider]} needs setup` : running ? "Reconnect the cloud live view" : "Assign a website task in chat"}</h3>
-          <p>{!configured ? local ? "Run this app on your PC, enable local Playwright in server setup, and install Chromium. The browser opens in a separate window on that computer." : "Add your Browserbase API key and project ID in server setup, then refresh status here." : running ? "Restore the live view for this browser session, then sign in on the website if needed." : `Choose ${labels[provider]} for a task in chat. Your agent starts the browser when website work is needed. Website logins are saved separately for this agent and method.`}</p>
+          <h3>{busy === "reconnect" ? "Reconnecting your live view" : busy ? "Updating your browser" : loading ? "Checking your browser" : closePending ? "Finish closing this browser" : !configured ? `${labels[provider]} needs setup` : running ? "Reconnect the cloud live view" : "Assign a website task in chat"}</h3>
+          <p>{closePending ? "Choose Stop browser to retry the pending close before assigning another website task or using a fresh profile." : !configured ? local ? "Run this app on your PC, enable local Playwright in server setup, and install Chromium. The browser opens in a separate window on that computer." : "Add your Steel API key in server setup, then refresh status here." : running ? "Restore the live view for this browser session, then sign in on the website if needed." : `Choose ${labels[provider]} for a task in chat. Your agent starts the browser when website work is needed. Website logins are saved separately for this agent and method.`}</p>
           <Button variant="outline" disabled={Boolean(busy) || loading} onClick={() => void (canReconnect ? browser.act("reconnect") : browser.refresh())}><RefreshCw />{canReconnect ? "Reconnect live view" : "Refresh status"}</Button>
         </div>}
       </div>
       {reset && <div id={resetId} className={styles.reset} role="group" aria-labelledby={`${resetId}-title`} aria-describedby={`${resetId}-description`}>
-        <p role="alert"><strong id={`${resetId}-title`}>Reset {labels[provider]}?</strong> <span id={`${resetId}-description`}>This removes this agent&apos;s saved website logins for this method.</span></p>
+        <p role="alert"><strong id={`${resetId}-title`}>{local ? `Reset ${labels[provider]}?` : "Use a fresh Steel login profile?"}</strong> <span id={`${resetId}-description`}>{local ? "This removes this agent’s saved website logins for this method." : "This agent will stop using its saved logins and start with a fresh profile."}</span></p>
         <div><Button ref={keepProfileRef} variant="outline" disabled={Boolean(busy)} onClick={() => { setReset(false); resetTriggerRef.current?.focus(); }}>Keep profile</Button>
-          <Button variant="destructive" disabled={Boolean(busy)} onClick={() => { setReset(false); closeButtonRef.current?.focus(); void browser.act("reset"); }}>Reset profile</Button></div>
+          <Button variant="destructive" disabled={Boolean(busy) || closePending} onClick={() => { setReset(false); closeButtonRef.current?.focus(); void browser.act("reset"); }}>{local ? "Reset profile" : "Use fresh profile"}</Button></div>
       </div>}
-      <footer className={styles.footer}><span>Closes after {BROWSER_IDLE_SECONDS / 60} idle minutes. Enter passwords and verification codes on the website.</span><div>
-        {session?.viewerUrl && <a href={session.viewerUrl} target="_blank" rel="noopener noreferrer">Open live view<ExternalLink size={13} aria-hidden="true" /></a>}
+      <footer className={styles.footer}><span>{local ? `Closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes.` : `Closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes or at its fixed session deadline. Routine cleanup can close it earlier, except during a secure sign-in handoff.`} Enter passwords and verification codes on the website.</span><div>
+        {running && session?.viewerUrl && <a href={session.viewerUrl} target="_blank" rel="noopener noreferrer">Open live view<ExternalLink size={13} aria-hidden="true" /></a>}
         {canReconnect && session.viewerUrl && <button type="button" onClick={() => void browser.act("reconnect")} disabled={Boolean(busy) || loading}>Reconnect live view</button>}
         <button type="button" onClick={() => void browser.refresh()} disabled={Boolean(busy)}>Refresh status</button>
-        {configured && <button ref={resetTriggerRef} type="button" aria-expanded={reset} aria-controls={resetId} onClick={() => setReset(true)} disabled={Boolean(busy)}>Reset profile</button>}
+        {configured && <button ref={resetTriggerRef} type="button" aria-expanded={reset} aria-controls={resetId} onClick={() => setReset(true)} disabled={Boolean(busy) || closePending}>{local ? "Reset profile" : "Use fresh login profile"}</button>}
       </div></footer>
     </DialogContent>
   </Dialog>;

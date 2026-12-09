@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { agentSpacePath, buildCreateAgentRequest } from "@/lib/agent-space";
 import { getAgentAvatarUrl } from "@/lib/workspace-ui";
 import { isAgentId, MAX_AGENT_DESCRIPTION_LENGTH, MAX_AGENT_NAME_LENGTH, type AgentFieldErrors } from "@/lib/agent-validation";
+import { prepareAgentStarters } from "@/lib/agent-starters-client";
 
 const motionQuery = "(prefers-reduced-motion: reduce)";
 function subscribeMotionPreference(callback: () => void) {
@@ -78,6 +79,8 @@ export function CreateAgentForm() {
       if (!isAgentId(result?.agent?.agentId)) throw new Error("Invalid creation response");
       const destination = agentSpacePath(result.agent.agentId);
       if (!destination) throw new Error("Invalid creation response");
+      await prepareAgentStarters(result.agent.agentId, details, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       router.push(destination);
       router.refresh();
     } catch {
@@ -143,7 +146,7 @@ export function CreateAgentForm() {
             className={cn(buttonVariants({ variant: "outline", size: "lg" }), saving && "pointer-events-none opacity-50")}>Cancel</Link>
           <Button type="submit" size="lg" disabled={saving || !name.trim()}>
             {saving && <Loader2 aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />}
-            {saving ? "Creating…" : "Create agent"}
+            {saving ? "Creating agent…" : "Create agent"}
           </Button>
         </div>
         {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}

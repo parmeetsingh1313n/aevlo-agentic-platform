@@ -9,9 +9,9 @@ import { AgentChatError } from "@/lib/agent-chat-validation";
 import { createAgentChatToolsLoader } from "@/lib/agent-chat-tools";
 import { getRoutineForUser } from "@/db/routines";
 import { saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
-import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution } from "@/db/agent-chat-history";
+import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution, recordAgentChatExecution } from "@/db/agent-chat-history";
 import { assessAgentTask } from "@/lib/agent-task-assessment";
-import { browserProviderConfigured } from "@/lib/browser-runtime";
+import { browserProviderConfigured, getBrowserSession, closeBrowserSession } from "@/lib/browser-runtime";
 import { loadBrowserTools } from "@/lib/browser-tools";
 import type { BrowserProvider } from "@/lib/browser-types";
 
@@ -45,14 +45,16 @@ export const POST = createAgentChatHandler({
   getExecutionChoice: getAgentExecutionChoice,
   getActiveExecution: getAgentActiveExecution,
   browserConfigured: browserProviderConfigured,
+  getBrowserSession,
+  closeBrowserSession,
   getBrowserTools: async (email, agentId, mode, signal) => {
     if (mode !== "automatic") return loadBrowserTools(email, agentId, { provider: mode, signal });
-    const providers: BrowserProvider[] = ["playwright", "browserbase"];
+    const providers: BrowserProvider[] = ["playwright", "steel"];
     const results = await Promise.all(providers.filter(browserProviderConfigured).map(async provider => {
       const tools = await loadBrowserTools(email, agentId, { provider, signal });
       return tools.map(tool => tool.type === "function" ? { ...tool,
         name: provider === "playwright" ? "local_browser_task" : "cloud_browser_task",
-        description: `${provider === "playwright" ? "Local Playwright on the app server" : "Cloud Browserbase"}: ${tool.description}`,
+        description: `${provider === "playwright" ? "Local Playwright on the app server" : "Cloud Steel"}: ${tool.description}`,
       } : tool);
     }));
     return results.flat();
@@ -65,6 +67,7 @@ export const POST = createAgentChatHandler({
   discardContinuation: discardAgentContinuation,
   revokeContinuations: revokeAgentContinuations,
   reserveHistory: reserveAgentChatTurn,
+  recordExecution: recordAgentChatExecution,
   finishHistory: finishAgentChatTurn,
   failHistory: failAgentChatTurn,
   cancelHistory: cancelAgentChatTurn,

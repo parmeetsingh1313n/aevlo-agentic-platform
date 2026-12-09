@@ -8,11 +8,11 @@ type RoutineDatabase = Pick<typeof db, "insert" | "select" | "update" | "delete"
 const version = sql<string>`${routines}.${sql.identifier("xmin")}::text`;
 const selection = { routineId: routines.routineId, agentId: routines.agentId, name: routines.name, goal: routines.goal,
   instructions: routines.instructions, schedule: routines.schedule, tools: routines.tools, isActive: routines.isActive,
-  nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version") };
+  nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version"), browser: routines.browser };
 const ownerScope = (email: string, agentId: string) => and(eq(routines.userEmail, email.trim().toLowerCase()), eq(routines.agentId, agentId));
 const notFound = () => new RoutineError("This routine is unavailable.", 404, "ROUTINE_NOT_FOUND");
 const conflict = () => new RoutineError("This routine changed since it was loaded. Reload it before saving.", 409, "ROUTINE_CONFLICT");
-const mutableFields = (input: RoutineFields) => ({ name: input.name, goal: input.goal, instructions: input.instructions, schedule: input.schedule, tools: input.tools });
+const mutableFields = (input: RoutineFields) => ({ name: input.name, goal: input.goal, instructions: input.instructions, schedule: input.schedule, tools: input.tools, browser: input.browser ?? null });
 
 export async function listRoutinesForUser(email: string, agentId: string, database: RoutineDatabase = db) {
   return database.select(selection).from(routines).where(ownerScope(email, agentId)).orderBy(desc(routines.createdAt), desc(routines.id));
@@ -35,7 +35,11 @@ export async function createRoutineForUser(input: CreateRoutineInput, email: str
 }
 export async function updateRoutineForUser(input: UpdateRoutineInput, email: string, nextRunAt: Date | null | undefined, database: RoutineDatabase = db) {
   return database.transaction(async (transaction) => {
-  const fields = { ...(input.routine ? mutableFields(input.routine) : { isActive: input.isActive }),
+  const fields = { ...(input.routine ? { ...mutableFields(input.routine),
+      // Saving browser instructions/provider/limits requires reviewed activation.
+      // Keep the established active-edit behavior for integration-only routines.
+      isActive: input.routine.browser ? false : sql<boolean>`case when ${routines.browser} is not null then false else ${routines.isActive} end`,
+    } : { isActive: input.isActive }),
     ...(nextRunAt !== undefined ? { nextRunAt } : {}) };
   const [record] = await transaction.update(routines).set(fields)
     .where(and(ownerScope(email, input.agentId), eq(routines.routineId, input.routineId), eq(version, input.expectedVersion))).returning(selection);

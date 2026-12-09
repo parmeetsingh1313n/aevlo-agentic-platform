@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import {
   CalendarClock,
   History,
@@ -35,8 +36,15 @@ export function ConfigurationTabs({
   prefix: string;
   agentId?: string;
 }) {
+  const [section, setSection] = useState("general");
+  useEffect(() => {
+    const reveal = () => { if (window.location.hash === "#routines") setSection("schedule"); };
+    reveal();
+    window.addEventListener("hashchange", reveal);
+    return () => window.removeEventListener("hashchange", reveal);
+  }, []);
   return (
-    <Tabs defaultValue="general" className="gap-0">
+    <Tabs value={section} onValueChange={(value) => { if (typeof value === "string") setSection(value); }} className="gap-0">
       <TabsList
         activateOnFocus
         aria-label="Agent configuration sections"

@@ -1,14 +1,15 @@
 import { isAgentId, isAgentVersion } from "./agent-validation";
-import { parseRoutineProposal, type RoutineProposal, type RoutineSchedule, type ToolSuggestion } from "./agent-routine";
+import { parseRoutineProposal, type RoutineBrowser, type RoutineProposal, type RoutineSchedule, type ToolSuggestion } from "./agent-routine";
 import type { ToolCatalogItem } from "./tool-catalog";
 export type { RoutineSchedule } from "./agent-routine";
 
-export type RoutineFields = { name: string; goal: string; instructions: string; schedule: RoutineSchedule; tools: string[] };
+// Persisted legacy rows use SQL null; reviewed drafts represent that as omission.
+export type RoutineFields = { name: string; goal: string; instructions: string; schedule: RoutineSchedule; tools: string[]; browser?: RoutineBrowser | null };
 export type RoutineRecordSummary = RoutineFields & {
   routineId: string; agentId: string; isActive: boolean; nextRunAt: Date | string | null; createdAt: Date | string; version: string;
 };
-export type RoutineSummary = Omit<RoutineRecordSummary, "tools" | "nextRunAt" | "createdAt"> & {
-  tools: ToolSuggestion[]; nextRunAt: string | null; createdAt: string;
+export type RoutineSummary = Omit<RoutineRecordSummary, "tools" | "nextRunAt" | "createdAt" | "browser"> & {
+  tools: ToolSuggestion[]; nextRunAt: string | null; createdAt: string; browser?: RoutineBrowser;
 };
 export type CreateRoutineInput = RoutineFields & { agentId: string; routineId: string };
 export type UpdateRoutineInput = { agentId: string; routineId: string; expectedVersion: string } &
@@ -47,7 +48,7 @@ function fields(value: unknown): { proposal: RoutineProposal; value: RoutineFiel
   if (!proposal) throw new RoutineError("Check the routine name, instructions, schedule and required tools.", 400, "INVALID_ROUTINE");
   return { proposal, value: { name: proposal.name, goal: proposal.goal, instructions: proposal.instructions,
     schedule: { ...proposal.schedule, days: [...proposal.schedule.days].sort((a, b) => a - b) },
-    tools: proposal.tools.map((tool) => tool.slug).sort() } };
+    tools: proposal.tools.map((tool) => tool.slug).sort(), ...(proposal.browser ? { browser: proposal.browser } : {}) } };
 }
 export function validateCreateRoutineInput(body: unknown): CreateRoutineInput {
   const input = object(body); keys(input, ["agentId", "routine"]);
@@ -75,11 +76,15 @@ export function sameRoutineSchedule(record: RoutineSchedule, desired: RoutineSch
 }
 export function sameRoutineFields(record: RoutineFields, desired: RoutineFields): boolean {
   return record.name === desired.name && record.goal === desired.goal && record.instructions === desired.instructions &&
-    sameRoutineSchedule(record.schedule, desired.schedule) && JSON.stringify([...record.tools].sort()) === JSON.stringify([...desired.tools].sort());
+    sameRoutineSchedule(record.schedule, desired.schedule) && sameRoutineBrowser(record.browser, desired.browser) && JSON.stringify([...record.tools].sort()) === JSON.stringify([...desired.tools].sort());
+}
+export function sameRoutineBrowser(record: RoutineBrowser | null | undefined, desired: RoutineBrowser | null | undefined): boolean {
+  if (!record || !desired) return !record && !desired;
+  return record.provider === desired.provider && record.maxActions === desired.maxActions && record.timeoutSeconds === desired.timeoutSeconds;
 }
 export function routineSummary(record: RoutineRecordSummary, catalog: ToolCatalogItem[]): RoutineSummary {
-  const { tools, nextRunAt, createdAt, ...fields } = record;
-  return { ...fields, nextRunAt: nextRunAt === null ? null : new Date(nextRunAt).toISOString(), createdAt: new Date(createdAt).toISOString(),
+  const { tools, nextRunAt, createdAt, browser, ...fields } = record;
+  return { ...fields, ...(browser ? { browser } : {}), nextRunAt: nextRunAt === null ? null : new Date(nextRunAt).toISOString(), createdAt: new Date(createdAt).toISOString(),
     tools: tools.map((slug) => {
       const item = catalog.find((tool) => tool.slug === slug);
       return { slug, name: item?.name ?? slug, description: item?.description ?? "This integration is unavailable.", reason: "Required by this routine." };

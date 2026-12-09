@@ -50,6 +50,27 @@
       "when": 1796142208039,
       "tag": "0006_normal_mercury",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796548325543,
+      "tag": "0007_firecrawl_browser_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796563651982,
+      "tag": "0008_steel_browser_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796640849212,
+      "tag": "0009_quiet_kabuki",
+      "breakpoints": true
     }
   ]
 }

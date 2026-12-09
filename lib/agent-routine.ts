@@ -36,17 +36,28 @@ export const toolSuggestionInputSchema = z.object({
   slug: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
   reason: z.string().trim().min(1).max(500),
 }).strict();
+export const routineBrowserSchema = z.object({
+  provider: z.enum(["steel", "playwright"]).default("steel"),
+  maxActions: z.number().int().min(1).max(60).default(28),
+  timeoutSeconds: z.number().int().min(30).max(600).default(180),
+}).strict();
 export const routineDraftSchema = z.object({
   name: z.string().trim().min(1).max(120),
   goal: z.string().trim().min(1).max(1000),
   instructions: z.string().trim().min(1).max(4000),
   schedule: routineScheduleSchema,
   tools: z.array(toolSuggestionInputSchema).max(7).describe("Always include the required catalog integrations with reasons; use [] when this routine needs none."),
+  browser: routineBrowserSchema.optional().describe("Include for interactive website work. Cloud Steel is the default; Local Playwright runs on the app host. Omit for integration-only routines. Never supply a profile or fallback."),
 }).strict();
 // Some compatible providers omit semantically empty required arguments. Only
 // native tool parsing supplies these empty values; display/text envelopes remain
 // strict, and schedule refinements still reject missing meaningful choices.
 export const nativeRoutineDraftSchema = routineDraftSchema.extend({
+  browser: z.object({
+    provider: routineBrowserSchema.shape.provider.nullable(),
+    maxActions: routineBrowserSchema.shape.maxActions.nullable(),
+    timeoutSeconds: routineBrowserSchema.shape.timeoutSeconds.nullable(),
+  }).strict().nullable().optional(),
   schedule: z.object({
     ...routineScheduleSchema.shape,
     days: routineScheduleSchema.shape.days.default([]),
@@ -84,6 +95,7 @@ export function parseAgentContinuation(value: unknown): AgentContinuation | null
 }
 
 export type RoutineSchedule = z.infer<typeof routineScheduleSchema>;
+export type RoutineBrowser = z.infer<typeof routineBrowserSchema>;
 export type RoutineDraft = z.infer<typeof routineDraftSchema>;
 export type ToolSuggestion = z.infer<typeof toolSuggestionInputSchema> & { name: string; description: string };
 export type RoutineEditTarget = { routineId: string; expectedVersion: string };
@@ -110,11 +122,11 @@ export function parseDisplaySuggestions(value: unknown): ToolSuggestion[] | null
 export function parseRoutineProposal(value: unknown): RoutineProposal | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !["id", "name", "goal", "instructions", "schedule", "tools", "edit"].includes(key))) return null;
+  if (Object.keys(record).some((key) => !["id", "name", "goal", "instructions", "schedule", "tools", "browser", "edit"].includes(key))) return null;
   if (typeof record.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(record.id)) return null;
   const tools = parseDisplaySuggestions(record.tools);
   const parsed = routineDraftSchema.safeParse({ name: record.name, goal: record.goal, instructions: record.instructions, schedule: record.schedule,
-    tools: tools?.map(({ slug, reason }) => ({ slug, reason })) });
+    tools: tools?.map(({ slug, reason }) => ({ slug, reason })), ...(record.browser !== undefined ? { browser: record.browser } : {}) });
   let edit: RoutineEditTarget | undefined;
   if (record.edit !== undefined) {
     const target = z.object({ routineId: z.string().uuid(), expectedVersion: z.string().regex(/^\d{1,20}$/) }).strict().safeParse(record.edit);
@@ -133,7 +145,7 @@ export function describeRoutineSchedule(schedule: RoutineSchedule): string {
   return `${frequency}${repeat}; starts ${schedule.startDate} at ${schedule.time}, ${schedule.timezone}${schedule.endDate ? `; ends ${schedule.endDate} (inclusive)` : ""}`;
 }
 export function formatRoutinePrompt(routine: RoutineProposal): string {
-  return `Routine draft (not saved or scheduled): ${routine.name}\nGoal: ${routine.goal}\nInstructions: ${routine.instructions}\nSchedule: ${describeRoutineSchedule(routine.schedule)}\nRequired tools: ${routine.tools.map((tool) => `${tool.name}: ${tool.reason}`).join("; ") || "None"}`;
+  return `Routine draft (not saved or scheduled): ${routine.name}\nGoal: ${routine.goal}\nInstructions: ${routine.instructions}\nSchedule: ${describeRoutineSchedule(routine.schedule)}${routine.browser ? `\nBrowser: ${routine.browser.provider === "steel" ? "Cloud Steel" : "Local Playwright"}; maximum ${routine.browser.maxActions} planning/actions; ${routine.browser.timeoutSeconds} seconds` : ""}\nRequired tools: ${routine.tools.map((tool) => `${tool.name}: ${tool.reason}`).join("; ") || "None"}`;
 }
 export function formatSuggestionPrompt(tools: ToolSuggestion[]): string {
   return `Suggested integrations (connection status must be checked):\n${tools.map((tool) => `- ${tool.name}: ${tool.reason}`).join("\n")}`;

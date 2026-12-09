@@ -9,8 +9,9 @@
 import { formatInteractionPrompt, type AgentInteraction } from "./agent-interaction";
 import { formatRoutinePrompt, formatSuggestionPrompt, type RoutineProposal, type ToolSuggestion } from "./agent-routine";
 import type { RoutineEditFeedback } from "./agent-routine-feedback";
-import { executionLabels, formatExecutionChoicePrompt, type ExecutionChoice, type ExecutionMode, type ExecutionTask } from "./agent-execution-choice";
-import type { BrowserLoginChallenge } from "./browser-login-types";
+import { executionLabels, isRetiredExecutionMode, formatExecutionChoicePrompt, type ExecutionChoice, type ExecutionMode, type HistoricalExecutionChoice, type HistoricalExecutionTask, type HistoricalExecutionMode } from "./agent-execution-choice";
+import type { BrowserLoginChallenge, HistoricalBrowserLoginChallenge } from "./browser-login-types";
+import { isBrowserResumeAcknowledgement } from "./agent-browser-resume";
 
 export type AgentDraft = {
   name: string;
@@ -27,9 +28,11 @@ export type PreviewMessage = {
   interaction?: AgentInteraction;
   routine?: RoutineProposal;
   suggestedTools?: ToolSuggestion[];
-  executionChoice?: ExecutionChoice;
-  executionTask?: ExecutionTask;
-  browserLogin?: BrowserLoginChallenge;
+  executionChoice?: HistoricalExecutionChoice;
+  executionTask?: HistoricalExecutionTask;
+  executionContext?: HistoricalExecutionTask;
+  executionPreference?: HistoricalExecutionMode;
+  browserLogin?: HistoricalBrowserLoginChallenge;
   createdAt?: string;
   source?: { type: "routine"; runId: string; name: string };
 };
@@ -52,6 +55,18 @@ export const MAX_PREVIEW_MESSAGE_LENGTH = 4000;
 export const MAX_PREVIEW_MESSAGES = 100;
 export const MAX_ASSISTANT_MESSAGE_LENGTH = 16000;
 export const MAX_CHAT_HISTORY_LENGTH = 64000;
+
+/** A saved continuation cannot turn a retired provider pause into a new run. */
+export function isRetiredExecutionRetry(messages: PreviewMessage[]): boolean {
+  const retired = (message: PreviewMessage | undefined) => Boolean(message?.executionTask?.retired || message?.executionContext?.retired ||
+    isRetiredExecutionMode(message?.executionTask?.mode) || isRetiredExecutionMode(message?.executionContext?.mode) ||
+    isRetiredExecutionMode(message?.executionPreference) || message?.executionChoice?.retired || message?.browserLogin?.retired ||
+    isRetiredExecutionMode(message?.browserLogin?.provider) || message?.executionChoice?.options.some(option => isRetiredExecutionMode(option.id)));
+  const turns = messages.filter(message => !message.source && !message.example);
+  const latest = turns.at(-1);
+  return retired(latest) || latest?.role === "user" && !latest.routineEditFeedback &&
+    (latest.automatic === true || isBrowserResumeAcknowledgement(latest.text)) && retired(turns.at(-2));
+}
 
 /** Questions remain part of model history while the interface renders their controls separately. */
 export function getPreviewMessageContent(message: Pick<PreviewMessage, "role" | "text" | "interaction" | "routine" | "suggestedTools" | "executionChoice">): string {

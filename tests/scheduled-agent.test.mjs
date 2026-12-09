@@ -44,6 +44,23 @@ test("background SDK exposes completion and reviewed external tools, with no int
   assert.match(f.requests[0].messages[0].content, /every required integration/);
 });
 
+test("delivery model receives verified browser output as task data and cannot repeat the browser phase", async () => {
+  const sent = [];
+  const external = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
+    execute: async (args) => { sent.push(args.text); return JSON.stringify({ resultType: "completed", data: { message_ts: "fixture" } }); } });
+  const f = fixture([call(external.name, { text: "Confirmed receipt 123." }), completionCall("succeeded", "Receipt 123 delivered.")]);
+  const context = { ...scheduled(), browserResult: { provider: "steel", resultType: "completed", actions: 3, response: "Confirmed receipt 123.",
+    evidence: [{ url: "https://example.com/form", detail: "Receipt 123 is visible." }] } };
+  const result = await f.execute(saved, messages, signal(), [external], undefined, context);
+  assert.equal(result.executionStatus, "succeeded"); assert.deepEqual(sent, ["Confirmed receipt 123."]);
+  const instructions = f.requests[0].messages[0].content;
+  assert.match(instructions, /browser phase has already completed/);
+  assert.match(instructions, /Do not repeat/); assert.match(instructions, /task data/);
+  assert.ok(instructions.includes('"response":"Confirmed receipt 123."'));
+  assert.ok(instructions.includes('"url":"https://example.com/form"'));
+  assert.deepEqual(f.requests[0].tools.map(({ function: fn }) => fn.name).sort(), ["SLACK_SEND_MESSAGE", "complete_routine"]);
+});
+
 test("text-only routine success requires a valid factual terminal completion", async () => {
   const f = fixture([completionCall("succeeded", "The requested summary.")]);
   const result = await f.execute(saved, messages, signal(), [], undefined, scheduled([]));

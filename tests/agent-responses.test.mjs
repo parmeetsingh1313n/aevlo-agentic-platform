@@ -158,11 +158,11 @@ test("Responses propagates Stop to the pending request without another call", as
   assert.equal(f.requests.length, 1); assert.equal(f.requests[0].signal.aborted, true);
 });
 
-test("Responses auth and quota failures are sanitized with no endpoint fallback", async (t) => {
+test("Responses auth and provider no-retry failures are sanitized with no endpoint fallback", async (t) => {
   const privateDetail = "fixture-private-key-and-prompt";
   const logs = []; t.mock.method(console, "error", (...args) => logs.push(JSON.stringify(args)));
   for (const [status, expected] of [[401, 503], [403, 503], [429, 429], [500, 502]]) {
-    const f = fixture([async () => Response.json({ error: { message: privateDetail } }, { status })]);
+    const f = fixture([async () => Response.json({ error: { message: privateDetail } }, { status, headers: { "x-should-retry": "false" } })]);
     await assert.rejects(() => f.execute(saved, history, signal()), error => error instanceof AgentChatError && error.status === expected && !error.message.includes(privateDetail));
     assert.equal(f.requests.length, 1); assert.equal(f.requests[0].url, "https://freegg.app/v1/responses");
   }

@@ -28,7 +28,7 @@ function fixture({ isActive, nextRunAt, input }) {
   return { database, queries };
 }
 
-test("unchanged-schedule content edits omit activation and next-run columns from the owned version-guarded SQL update", async () => {
+test("unchanged-schedule tool-only edits preserve activation and omit next-run changes in the owned version-guarded update", async () => {
   for (const isActive of [false, true]) {
     for (const nextRunAt of [null, new Date("2026-11-01T04:00:00Z")]) {
       const input = { agentId, routineId, expectedVersion: "42", routine };
@@ -36,7 +36,8 @@ test("unchanged-schedule content edits omit activation and next-run columns from
       const result = await updateRoutineForUser(input, " OWNER@EXAMPLE.TEST ", undefined, f.database);
       assert.equal(f.queries.length, 2);
       const { sql, params } = f.queries[0], setClause = sql.split(" where ")[0];
-      assert.doesNotMatch(setClause, /"isActive"|"nextRunAt"/);
+      assert.doesNotMatch(setClause, /"nextRunAt"/);
+      assert.match(setClause, /"isActive" = case when "routines"\."browser" is not null then false else "routines"\."isActive" end/);
       assert.match(setClause, /"name" = /);
       assert.match(sql, /"userEmail" = \$\d+/); assert.match(sql, /"agentId" = \$\d+/);
       assert.match(sql, /"routineId" = \$\d+/); assert.match(sql, /"xmin"::text = \$\d+/);
@@ -58,7 +59,8 @@ test("explicit rescheduling and deactivation still write their chosen next-run s
     const result = await updateRoutineForUser(action.input, email, action.nextRunAt, f.database);
     const setClause = f.queries[0].sql.split(" where ")[0];
     assert.match(setClause, /"nextRunAt" = /);
-    assert.equal(setClause.includes('"isActive"'), action.changesActivation);
+    if (action.changesActivation) assert.match(setClause, /"isActive" = \$\d+/);
+    else assert.match(setClause, /else "routines"\."isActive" end/);
     assert.equal(result.nextRunAt?.getTime() ?? null, action.nextRunAt?.getTime() ?? null);
   }
 });

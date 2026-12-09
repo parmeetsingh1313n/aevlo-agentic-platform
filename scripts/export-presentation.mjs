@@ -228,14 +228,14 @@ createRoot(document.getElementById("presentation-root")).render(<PresentationDec
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<meta name="description" content="Aevlo — an interactive walkthrough of agents, connected apps, and everyday routines.">
+<meta name="description" content="Team 16: Aevlo — AI Agentic Platform. A 20-slide academic presentation covering research, methodology, app workflow, technology, evaluation and IEEE references.">
 <meta name="theme-color" content="#191c1a">
-<title>Product presentation</title>
+<title>Aevlo | Team 16 Academic Project Presentation</title>
 <style>${escapeInlineStyle(css)}</style>
 </head>
 <body>
 <div id="presentation-root"></div>
-<noscript><main style="max-width:42rem;margin:10vh auto;padding:2rem"><h1>Inside the agent.</h1><p>This interactive Aevlo presentation needs JavaScript. Open this HTML file in a browser with JavaScript enabled to explore the slides, demos, and presenter notes. Everything is included in this file; an internet connection is not required.</p></main></noscript>
+<noscript><main style="max-width:42rem;margin:10vh auto;padding:2rem"><h1>Aevlo — AI Agentic Platform</h1><p>This interactive Aevlo presentation needs JavaScript. Open this HTML file in a browser with JavaScript enabled to explore the slides, demos, and presenter notes. Everything is included in this file; an internet connection is not required.</p></main></noscript>
 <script>${escapeInlineScript(javascript.text)}</script>
 </body>
 </html>

@@ -238,6 +238,7 @@ test("client waits for confirmed Stop before dispatching a correction and ignore
   await flush();
   assert.equal(requests.length, 3);
   assert.notEqual(requests[2].body.requestId, requests[0].body.requestId);
+  assert.equal(requests[2].body.steeringRequestId, requests[0].body.requestId);
   assert.deepEqual(requests[2].body.messages.map(item => item.content), ["Check the previous semester.", "Correction: use my current semester."]);
   requests[0].gate.resolve(Response.json({ response: "Unwanted previous-semester result." }));
   await flush();
@@ -247,6 +248,27 @@ test("client waits for confirmed Stop before dispatching a correction and ignore
   await flush();
   assert.equal(session.getSnapshot().pending, false);
   assert.equal(session.getSnapshot().messages.at(-1).text, "Verified current-semester result.");
+});
+
+test("browser-close text waits for executor shutdown before sending its separate lifecycle turn", async () => {
+  const { session, requests } = clientFixture();
+  session.send("Check my attendance with cloud Steel.");
+  const originalId = requests[0].body.requestId;
+  assert.equal(session.send("Stop the browser now"), true);
+  await flush();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.cancelRequestId, originalId);
+  assert.equal(session.getSnapshot().stopping, true);
+  requests[1].gate.resolve(Response.json({ cancelled: true, stopped: true }));
+  await flush();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].body.steeringRequestId, originalId);
+  assert.equal(requests[2].body.messages.at(-1).content, "Stop the browser now");
+  requests[0].gate.resolve(Response.json({ response: "Stale website result" }));
+  requests[2].gate.resolve(Response.json({ response: "Cloud Steel: The browser is closed." }));
+  await flush();
+  assert.equal(session.getSnapshot().messages.at(-1).text, "Cloud Steel: The browser is closed.");
+  assert.equal(session.getSnapshot().messages.some(message => message.text === "Stale website result"), false);
 });
 
 test("client preserves a correction and active ID when Stop fails or shutdown is incomplete", async (t) => {
@@ -293,6 +315,7 @@ test("client can stop a restored pending request and uses the new history revisi
   assert.equal(requests.length, 2);
   assert.equal(requests[1].body.historyRevision, stoppedHistory.revision);
   assert.notEqual(requests[1].body.requestId, pendingId);
+  assert.equal(requests[1].body.steeringRequestId, pendingId);
   requests[1].gate.resolve(Response.json({ response: "Current result.", history: history([
     ...initial.messages, message(2, "user", "Use the current semester."), message(3, "assistant", "Current result."),
   ]) }));
@@ -486,4 +509,88 @@ test("an unavailable CAPTCHA image can request a fresh card before any credentia
   assert.equal(requests.length, 2); assert.equal(requests[1].url, "/api/agent/chat");
   requests[1].gate.resolve(Response.json({ response: "Fresh sign-in card.", browserLogin: { ...challenge, id: randomUUID() } }));
   await flush();
+});
+
+test("scheduled CAPTCHA submission stays separate from chat and never resumes routine work", async () => {
+  const challenge = { id: randomUUID(), provider: "steel", origin: "https://portal.example.test", siteLabel: "Student portal", captcha: { kind: "image" } };
+  const source = { type: "routine", runId: randomUUID(), name: "Attendance routine" };
+  const { session, requests } = clientFixture(history([message(1, "assistant", "Sign in before the next occurrence.", { source, browserLogin: challenge })]));
+  assert.equal(await session.loadHistory(), true);
+  assert.equal((await session.submitBrowserLogin(challenge, "fixture-user", "fixture-pass", () => {})).ok, false);
+  assert.equal(requests.length, 0, "Missing CAPTCHA must not claim the card.");
+  let cleared = 0;
+  const submission = session.submitBrowserLogin(challenge, "fixture-user", "fixture-pass", () => { cleared++; }, "fixture-captcha");
+  assert.equal(requests[0]?.url, "/api/agent/browser/login");
+  requests[0].gate.resolve(Response.json({ browser: { provider: "steel", status: "running", sessionId: "owned-fixture", viewerUrl: null, startedAt: null, lastActivityAt: null, idleTimeoutSeconds: 600, message: "Running", capabilities: [] }, submitted: true, verificationRequired: false }));
+  assert.deepEqual(plain(await submission), { ok: true, verificationRequired: false, continued: false });
+  assert.equal(requests.length, 1, "Submitting sign-in must not dispatch the routine or a chat task.");
+  assert.ok(cleared >= 1);
+  for (const secret of ["fixture-user", "fixture-pass", "fixture-captcha"]) assert.equal(JSON.stringify(session.getSnapshot()).includes(secret), false);
+  assert.equal((await session.submitBrowserLogin(challenge, "fixture-user", "fixture-pass", () => {}, "fixture-captcha")).ok, false);
+  assert.equal(requests.length, 1, "A source sign-in card remains single use.");
+});
+
+test("a newer routine credential card can sign in after an unrelated stopped chat without repeating the stopped task", async () => {
+  const challenge = { id: randomUUID(), provider: "steel", origin: "https://portal.example.test", siteLabel: "Student portal", captcha: { kind: "image" } };
+  const stoppedError = "Stopped. Any action already submitted may have completed. Check its result before repeating it.";
+  const messages = [message(1, "user", "Check my portal."), message(2, "assistant", "Sign in before the scheduled run.", {
+    source: { type: "routine", runId: randomUUID(), name: "Attendance" }, browserLogin: challenge,
+  })];
+  const { session, requests } = clientFixture(history(messages, { error: stoppedError, retryable: false }));
+  assert.equal(await session.loadHistory(), true);
+  const submission = session.submitBrowserLogin(challenge, "fixture-user", "fixture-pass", () => {}, "fixture-captcha");
+  assert.equal(requests[0]?.url, "/api/agent/browser/login", "Current scheduled sign-in is independent of the stopped chat error.");
+  requests[0].gate.resolve(Response.json({ browser: { provider: "steel", status: "running", sessionId: "owned-fixture", viewerUrl: null, startedAt: null, lastActivityAt: null, idleTimeoutSeconds: 600, message: "Running", capabilities: [] }, submitted: true, verificationRequired: false }));
+  assert.equal((await submission).ok, true);
+  assert.equal(requests.length, 1, "Secure sign-in must not retry the stopped chat or dispatch routine work.");
+  assert.equal(session.getSnapshot().error, stoppedError);
+  assert.equal(session.getSnapshot().retryable, false);
+  for (const secret of ["fixture-user", "fixture-pass", "fixture-captcha"]) assert.equal(JSON.stringify(session.getSnapshot()).includes(secret), false);
+  const interactive = clientFixture(history(messages.map(item => item.browserLogin ? { ...item, source: undefined } : item), { error: stoppedError, retryable: false }));
+  await interactive.session.loadHistory();
+  assert.equal((await interactive.session.submitBrowserLogin(challenge, "fixture-user", "fixture-pass", () => {}, "fixture-captcha")).ok, false);
+  assert.equal(interactive.requests.length, 0, "The old interactive task's card is not implicitly reauthorized.");
+});
+
+test("scheduled sign-in continuation checks login with the browser kept open and without routine authority", async () => {
+  for (const provider of ["steel", "playwright"]) {
+    const challenge = { id: randomUUID(), provider, origin: "https://portal.example.test", siteLabel: "Student portal", captcha: { kind: "image" } };
+    const { session, requests } = clientFixture(history([message(1, "assistant", "Scheduled attendance and reporting are blocked.", {
+      source: { type: "routine", runId: randomUUID(), name: "Attendance and reporting" }, browserLogin: challenge,
+    })]));
+    assert.equal(await session.loadHistory(), true);
+    assert.equal(session.continueBrowserLogin(challenge.id), true);
+    assert.equal(requests.length, 1); assert.equal(requests[0].url, "/api/agent/chat");
+    const text = requests[0].body.messages.at(-1).content;
+    assert.match(text, provider === "steel" ? /Cloud Steel/ : /Local Playwright/);
+    assert.match(text, /verify sign-in at https:\/\/portal\.example\.test/);
+    assert.match(text, /sign-in only/i);
+    assert.match(text, /Do not resume.*routine/i);
+    assert.match(text, /submissions.*report/i);
+    assert.match(text, /keep.*browser.*open/i);
+    assert.doesNotMatch(text, /(?:then|after|and) close|save.*profile/i);
+    assert.equal(requests[0].body.messages.some(item => item.content.includes("Scheduled attendance and reporting are blocked.")), false);
+    assert.equal(session.continueBrowserLogin(challenge.id), false, "The explicit continuation is not replayed.");
+    requests[0].gate.resolve(Response.json({ history: history([message(2, "user", text), message(3, "assistant", "Sign-in verified. The browser is open.")]) }));
+    await flush();
+  }
+});
+
+test("scheduled credential cards reject replaced challenges, changed destinations and subsequent ordinary user turns", async () => {
+  const challenge = { id: randomUUID(), provider: "steel", origin: "https://portal.example.test", siteLabel: "Student portal" };
+  const original = message(1, "assistant", "Scheduled sign-in required.", { source: { type: "routine", runId: randomUUID(), name: "Attendance" }, browserLogin: challenge });
+  for (const later of [
+    message(2, "assistant", "A newer scheduled sign-in is needed.", { source: { type: "routine", runId: randomUUID(), name: "New occurrence" }, browserLogin: { ...challenge, id: randomUUID() } }),
+    message(2, "user", "Use another portal."),
+  ]) {
+    const { session, requests } = clientFixture(history([original, later]));
+    assert.equal(await session.loadHistory(), true);
+    assert.equal((await session.submitBrowserLogin(challenge, "fixture-user", "fixture-pass", () => {})).ok, false);
+    assert.equal(session.continueBrowserLogin(challenge.id), false);
+    assert.equal(requests.length, 0);
+  }
+  const { session, requests } = clientFixture(history([original]));
+  await session.loadHistory();
+  assert.equal((await session.submitBrowserLogin({ ...challenge, origin: "https://another.example.test" }, "fixture-user", "fixture-pass", () => {})).ok, false);
+  assert.equal(requests.length, 0);
 });

@@ -60,7 +60,7 @@ export function AppSidebar({ agents = [], activeAgentId }: { agents?: AgentListE
             <DropdownMenuTrigger aria-label="Open account menu"
               className="flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring">
               <Avatar>
-                {user?.image && <AvatarImage src={user.image} alt="" />}
+                {user?.image && <AvatarImage src={user.image} alt="" referrerPolicy="no-referrer" />}
                 <AvatarFallback>{getProfileInitials(user?.name, user?.email)}</AvatarFallback>
               </Avatar>
               <span className="min-w-0 flex-1">

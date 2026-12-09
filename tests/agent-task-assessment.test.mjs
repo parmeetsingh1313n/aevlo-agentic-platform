@@ -46,6 +46,17 @@ function captureDiagnostics(t) {
   return logged;
 }
 
+test("HTTP retry recovers task assessment on the configured endpoint", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const status of [401, 429, 523, 524]) {
+    let attempts = 0;
+    const f = fixture(async () => ++attempts === 1 ? Response.json({ error: "temporary rejection" }, { status }) : Response.json(completion()));
+    assert.deepEqual(plain(await f.assess(messages, { tools: [] }, signal())), assessment);
+    assert.equal(f.requests.length, 2); assert.equal(f.requests[0].url, f.requests[1].url);
+    assert.deepEqual(f.requests[0].body, f.requests[1].body);
+  }
+});
+
 const responseEnvelope = (content = JSON.stringify(assessment)) => ({ id: "resp-assessment-fixture", object: "response", status: "completed", error: null, incomplete_details: null,
   output: [ { type: "reasoning", summary: [{ type: "summary_text", text: "fixture-private-assessment-reasoning" }] },
     { type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: content, annotations: [] }] } ] });
@@ -155,8 +166,9 @@ test("assessment uses the configured model and bounded JSON mode without executa
   const f = fixture();
   const activeTask = { mode: "playwright", summary: "Check portal attendance", scope: "Server-owned task scope" };
   const context = { tools: [functionTool("account_read")], activeTask,
-    catalog: [{ slug: "ready", name: "Ready account", description: "Read account data" }, { slug: "disconnected", name: "Other account", description: "Read account data" }],
-    readiness: [{ slug: "ready", enabled: true, connection: "ready" }, { slug: "disconnected", enabled: true, connection: "missing" }],
+    catalog: [{ slug: "ready", name: "Ready account", description: "Read account data", category: "Knowledge", isActive: true },
+      { slug: "disconnected", name: "Other account", description: "Read account data", category: "Knowledge", isActive: true }],
+    readiness: [{ slug: "ready", enabled: true, connection: "ready" }, { slug: "disconnected", enabled: true, connection: "not_connected" }],
   };
   assert.deepEqual(plain(await f.assess(messages, context, signal())), assessment);
   assert.equal(f.requests.length, 1);
@@ -172,6 +184,8 @@ test("assessment uses the configured model and bounded JSON mode without executa
   assert.deepEqual(payload.activeTask, activeTask);
   assert.deepEqual(payload.executableTools.map(({ name }) => name), ["account_read"]);
   assert.deepEqual(payload.readyIntegrations.map(({ slug }) => slug), ["ready"]);
+  assert.deepEqual(payload.availableIntegrations, context.catalog.map(({ slug, name, description, category }) => ({ slug, name, description, category })));
+  assert.deepEqual(payload.integrationReadiness, context.readiness);
 });
 
 test("checked assessment retains strict schema, exact tool allowlist and continuation type", () => {
@@ -186,6 +200,89 @@ test("checked assessment retains strict schema, exact tool allowlist and continu
     { ...valid, kind: "conversation", matchingTools: ["unavailable"] },
   ]) {
     assert.throws(() => checkedTaskAssessment(invalid, tools), (error) => error instanceof AgentChatError && error.status === 502);
+  }
+});
+
+test("assessment retains an explicit browser switch and connected planning intent without executable authority", () => {
+  const tools = [functionTool("account_read")];
+  for (const requestedMode of ["automatic", "playwright", "steel"]) {
+    const input = { ...assessment, continuesTask: true, requestedMode, prefersConnectedTools: false };
+    assert.deepEqual(plain(checkedTaskAssessment(input, tools)), input);
+  }
+  const connected = { ...assessment, matchingTools: ["account_read"], prefersConnectedTools: true };
+  assert.deepEqual(plain(checkedTaskAssessment(connected, tools)), connected);
+  assert.equal(checkedTaskAssessment({ ...assessment, prefersConnectedTools: true }, []).prefersConnectedTools, true);
+  const disconnected = { ...assessment, prefersConnectedTools: true, requiresBrowser: false };
+  assert.deepEqual(plain(checkedTaskAssessment(disconnected, [])), disconnected);
+  assert.throws(() => checkedTaskAssessment({ ...disconnected, matchingTools: ["account_read"] }, []),
+    error => error instanceof AgentChatError && error.status === 502);
+  for (const invalid of [{ ...assessment, requestedMode: "chrome" }, { ...assessment, requestedMode: true },
+    { ...assessment, prefersConnectedTools: "true" }, { ...assessment, requiresBrowser: "true" }]) {
+    assert.throws(() => checkedTaskAssessment(invalid, tools), (error) => error instanceof AgentChatError && error.status === 502);
+  }
+});
+
+test("mixed assessment preserves the explicit browser collector and connected delivery intent", () => {
+  const mixed = { ...assessment, summary: "Use Steel to read attendance and send the report through Gmail",
+    requestedMode: "steel", prefersConnectedTools: true, requiresBrowser: true };
+  assert.deepEqual(plain(checkedTaskAssessment(mixed, [])), mixed);
+  assert.deepEqual(plain(checkedTaskAssessment(assessment, [])), assessment, "An omitted browser requirement retains existing assessment behavior.");
+});
+
+test("assessment cannot turn retired cloud-provider selections into executable authority", () => {
+  for (const requestedMode of ["firecrawl", "browserbase"]) {
+    assert.throws(() => checkedTaskAssessment({ kind: "task", summary: "Check portal attendance", matchingTools: [], requestedMode }, []),
+      error => error instanceof AgentChatError && error.status === 502);
+  }
+});
+
+test("explanations cannot grant browser or connected-tool routing through assessment metadata", () => {
+  const result = checkedTaskAssessment({ kind: "conversation", summary: "Explain Playwright", matchingTools: ["account_read"],
+    requestedMode: "playwright", prefersConnectedTools: true, requiresBrowser: true }, [functionTool("account_read")]);
+  assert.deepEqual(plain(result), { kind: "conversation", summary: "Explain Playwright", matchingTools: [] });
+});
+
+test("both assessment APIs expose disconnected integrations for report-delivery planning without authorizing tools", async () => {
+  const conversation = [{ role: "user", content: "Read attendance using Cloud Steel." },
+    { role: "assistant", content: "Your verified attendance report is ready." },
+    { role: "user", content: "Send this report to my mentor email. No need for the Steel browser." }];
+  const delivery = { kind: "task", summary: "Send the attendance report to the mentor by email",
+    matchingTools: [], continuesTask: false, prefersConnectedTools: true, requiresBrowser: false };
+  const catalog = [{ slug: "gmail", name: "Gmail", description: "Read and organize email", category: "Communication", isActive: true },
+    { slug: "retired", name: "Retired service", description: "Unavailable capability", category: "Communication", isActive: false }];
+  const readiness = [{ slug: "gmail", enabled: false, connection: "not_enabled", accountId: "fixture-private-account", email: "fixture-private@example.test" },
+    { slug: "retired", enabled: true, connection: "ready" }];
+  for (const config of [legacyConfig, responsesConfig]) {
+    const output = JSON.stringify(delivery);
+    const f = fixture(async () => Response.json(config === legacyConfig ? completion(output) : responseEnvelope(output)), { getModelConfig: config });
+    assert.deepEqual(plain(await f.assess(conversation, { tools: [], catalog, readiness, executionPreference: "steel" }, signal())), delivery);
+    const body = f.requests[0].body;
+    const payload = JSON.parse(config === legacyConfig ? body.messages[1].content : body.input[1].content[0].text);
+    assert.deepEqual(payload.availableIntegrations, [{ slug: "gmail", name: "Gmail", description: "Read and organize email", category: "Communication" }]);
+    assert.deepEqual(payload.integrationReadiness, [{ slug: "gmail", enabled: false, connection: "not_enabled" }]);
+    assert.deepEqual(payload.readyIntegrations, []);
+    assert.deepEqual(payload.executableTools, []);
+    assert.equal(payload.executionPreference, "steel");
+    assert.doesNotMatch(JSON.stringify(payload), /fixture-private/);
+  }
+});
+
+test("both assessment APIs receive saved preference and steering context with the complete conversation", async () => {
+  const conversation = [{ role: "user", content: "Read this semester's attendance from the official portal." },
+    { role: "assistant", content: "The portal is waiting for your sign-in." },
+    { role: "user", content: "Use the browser agent; I am going." }];
+  const activeTask = { mode: "playwright", summary: "Read official attendance", scope: "Server-owned original attendance instructions" };
+  for (const config of [legacyConfig, responsesConfig]) {
+    const f = fixture(async () => Response.json(config === legacyConfig ? completion() : responseEnvelope()), { getModelConfig: config });
+    await f.assess(conversation, { tools: [], activeTask, executionPreference: "playwright",
+      browserAvailability: { playwright: true, steel: false }, steering: true }, signal());
+    const body = f.requests[0].body;
+    const payload = JSON.parse(config === legacyConfig ? body.messages[1].content : body.input[1].content[0].text);
+    assert.deepEqual(payload.conversation, conversation);
+    assert.deepEqual(payload.activeTask, activeTask);
+    assert.equal(payload.executionPreference, "playwright");
+    assert.deepEqual(payload.browserAvailability, { playwright: true, steel: false });
+    assert.equal(payload.steering, true);
   }
 });
 
@@ -269,15 +366,15 @@ test("invalid assessments log allowlisted field types without exposing values or
   assert.doesNotMatch(JSON.stringify(logged), /fixture-private/);
 });
 
-test("provider auth, quota and HTTP errors have actionable safe errors and no retries or endpoint fallback", async (t) => {
+test("provider no-retry responses have actionable safe errors and no endpoint fallback", async (t) => {
   const logged = captureDiagnostics(t);
   const fallback = t.mock.method(globalThis, "fetch", () => assert.fail("Assessment cannot fall back to a different model endpoint."));
   for (const [status, expected, message] of [[401, 503, /server API key/], [403, 503, /server API key/], [429, 429, /busy or its quota/], [400, 502, /could not assess/], [500, 502, /could not assess/], [503, 502, /could not assess/]]) {
     const f = fixture(async () => Response.json({ error: { message: "fixture-private-prompt Bearer fixture-private-key", code: "fixture-private-code", type: "fixture-private-type" } },
-      { status, headers: { "x-request-id": "fixture-private-request-id" } }));
+      { status, headers: { "x-request-id": "fixture-private-request-id", "x-should-retry": "false" } }));
     await expectSafeError(() => f.assess(messages, { tools: [] }, signal()), expected);
     await assert.rejects(() => f.assess(messages, { tools: [] }, signal()), (error) => { assert.match(error.message, message); return true; });
-    assert.equal(f.requests.length, 2, "Each explicit assessment attempt makes exactly one provider request.");
+    assert.equal(f.requests.length, 2, "The provider's no-retry directive is respected on each explicit assessment attempt.");
     assert.equal(logged.at(-1)[1].category, "provider_http");
     assert.equal(logged.at(-1)[1].status, status);
   }

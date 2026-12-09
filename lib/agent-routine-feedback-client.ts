@@ -9,7 +9,7 @@ export type RoutineFeedbackEvent = { agentId: string; routineId: string; proposa
 
 export function routineFeedbackDraft(proposal: RoutineProposal): RoutineDraft {
   return { name: proposal.name, goal: proposal.goal, instructions: proposal.instructions, schedule: proposal.schedule,
-    tools: proposal.tools.map(({ slug, reason }) => ({ slug, reason })) };
+    tools: proposal.tools.map(({ slug, reason }) => ({ slug, reason })), ...(proposal.browser ? { browser: proposal.browser } : {}) };
 }
 
 export function parseRoutineFeedbackEvent(value: unknown): RoutineFeedbackEvent | null {

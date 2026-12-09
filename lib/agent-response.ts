@@ -4,10 +4,10 @@ import { MAX_ASSISTANT_MESSAGE_LENGTH } from "./agent-preview";
 import { formatInteractionPrompt, parseQuestionRequest, type AgentInteraction } from "./agent-interaction";
 import { formatRoutinePrompt, formatSuggestionPrompt, resolveToolSuggestions, routineToolInputSchema, suggestionToolInputSchema, type RoutineProposal, type ToolSuggestion, type AgentContinuation } from "./agent-routine";
 import type { ToolCatalogItem } from "./tool-catalog";
-import type { ExecutionChoice, ExecutionTask } from "./agent-execution-choice";
+import type { ExecutionChoice, ExecutionTask, ExecutionMode } from "./agent-execution-choice";
 import type { BrowserLoginChallenge } from "./browser-login-types";
 
-export type AgentReply = { response: string; interaction?: AgentInteraction; browserLogin?: BrowserLoginChallenge; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; continuation?: AgentContinuation; resumeAfterConnection?: true; executionChoice?: ExecutionChoice; executionTask?: ExecutionTask };
+export type AgentReply = { response: string; interaction?: AgentInteraction; browserLogin?: BrowserLoginChallenge; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; continuation?: AgentContinuation; resumeAfterConnection?: true; executionChoice?: ExecutionChoice; executionTask?: ExecutionTask; executionPreference?: ExecutionMode };
 
 /** Text remains text; only validated clarification envelopes become UI controls. */
 export function parseAgentReply(text: string, catalog: ToolCatalogItem[] = []): AgentReply {

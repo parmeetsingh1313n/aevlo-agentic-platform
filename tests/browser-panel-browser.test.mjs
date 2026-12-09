@@ -20,13 +20,14 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
     define: { "process.env.NODE_ENV": '"development"' }, banner: { js: "var process = { env: { NODE_ENV: 'development' } };" },
     loader: { ".css": "local-css" }, plugins: shipping ? [shipping.plugin] : [],
     stdin: { resolveDir: root, sourcefile: "browser-recovery-fixture.tsx", loader: "tsx", contents: `
-      import React from "react";
+      import React, { useEffect } from "react";
       import { createRoot } from "react-dom/client";
       import { BrowserProvider, useBrowser } from "./components/custom/agent-space/browser-provider";
       import { BrowserOverlay } from "./components/custom/agent-space/browser-panel";
       function Controls() {
         const browser = useBrowser();
-        return <><button onClick={() => { browser.inspect("browserbase"); browser.setOpen(true); }}>Inspect cloud</button>
+        useEffect(() => { window.fixtureBrowser = browser; }, [browser]);
+        return <><button onClick={() => { browser.inspect("steel"); browser.setOpen(true); }}>Inspect cloud</button>
           <button onClick={() => { browser.inspect("playwright"); browser.setOpen(true); }}>Inspect local</button><BrowserOverlay /></>;
       }
       createRoot(document.getElementById("fixture")).render(
@@ -44,34 +45,49 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
     await mkdir(intended, { recursive: true });
     t.after(() => writeFile(resolve(intended, "report.json"), JSON.stringify({ scope: "Actual BrowserProvider and BrowserOverlay with controlled local API and iframe responses; no DB or external browser service calls.", styles: shipping?.metadata ?? "Source CSS module with fixture base styles.", evidence }, null, 2)));
   }
-  const session = (provider, overrides = {}) => ({ provider, status: "running", sessionId: `${provider}-owned`, viewerUrl: null,
+  const cloudSessionId = "44444444-4444-4444-8444-444444444444";
+  const session = (provider, overrides = {}) => ({ provider, status: "running", sessionId: provider === "steel" ? cloudSessionId : `${provider}-owned`, viewerUrl: null,
     startedAt: "2026-12-03T09:00:00Z", lastActivityAt: "2026-12-03T09:01:00Z", idleTimeoutSeconds: 600,
     message: "Browser session is running.", capabilities: ["browser", "saved_login"], ...overrides });
 
-  async function open({ provider = "browserbase", status = "running", viewport = { width: 1440, height: 900 }, dark = false, failFirst = false } = {}) {
+  async function open({ provider = "steel", status = "running", viewport = { width: 1440, height: 900 }, dark = false, failFirst = false, pendingClose = false, ownedSession = true } = {}) {
     const page = await browser.newPage({ viewport, reducedMotion: "reduce", colorScheme: dark ? "dark" : "light" });
     page.setDefaultTimeout(10_000);
     t.after(() => page.close());
     const requests = [], errors = [];
-    let viewerUrl = null, attempts = 0;
+    let viewerUrl = null, attempts = 0, currentStatus = status;
     const releases = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", async route => {
       const request = route.request(), url = new URL(request.url());
-      if (url.hostname.endsWith("browserbase.com")) return route.fulfill({ contentType: "text/html", body: `<p>Controlled live view ${url.searchParams.get("revision")}</p>` });
+      if (url.hostname === "api.steel.dev") return route.fulfill({ contentType: "text/html", body: `<p>Controlled live view ${url.pathname.split("/").at(-1)}</p>` });
       assert.equal(url.origin, origin, "Only controlled fixture resources may load.");
       if (url.pathname === "/api/agent/browser") {
         const body = request.method() === "GET" ? null : request.postDataJSON();
         requests.push({ method: request.method(), provider: body?.provider ?? url.searchParams.get("provider"), body });
         if (request.method() === "PATCH") {
           attempts++;
-          assert.deepEqual(body, { agentId, provider: "browserbase", action: "reconnect" });
+          if (pendingClose) {
+            if (body.action !== "close") return route.fulfill({ status: 409, json: { error: "The earlier browser close is not confirmed. Retry Close." } });
+            assert.deepEqual(body, { agentId, provider: "steel", action: "close" });
+            await new Promise(resolveRelease => { releases.push(resolveRelease); });
+            currentStatus = "stopped";
+            return route.fulfill({ json: { browser: session("steel", { status: "stopped", sessionId: null, viewerUrl: null, message: "The owned browser is closed." }) } });
+          }
+          assert.deepEqual(body, { agentId, provider: "steel", action: "reconnect" });
           await new Promise(resolveRelease => { releases.push(resolveRelease); });
           if (failFirst && attempts === 1) return route.fulfill({ status: 503, json: { error: "The cloud live view could not reconnect. Try again." } });
-          viewerUrl = `https://www.browserbase.com/devtools/owned-session?revision=${attempts}`;
+          viewerUrl = `https://api.steel.dev/v1/sessions/${cloudSessionId}/player/fixture-revision-${attempts}`;
         }
         const target = body?.provider ?? url.searchParams.get("provider");
-        return route.fulfill({ json: { browser: session(target, { status, viewerUrl: target === "browserbase" ? viewerUrl : null }) } });
+        return route.fulfill({ json: { browser: session(target, { status: currentStatus, viewerUrl: target === "steel" ? viewerUrl : null,
+          ...(pendingClose ? { sessionId: ownedSession && currentStatus === "error" ? cloudSessionId : null,
+            message: currentStatus === "error" ? "The earlier browser close is not confirmed. Retry Close before more browser work." : "The owned browser is closed." } : {}) }) } });
+      }
+      if (url.pathname === "/api/agent/browser/navigate") {
+        const body = request.postDataJSON();
+        requests.push({ method: request.method(), provider: body.provider, body });
+        return route.fulfill({ status: 409, json: { error: "The earlier browser close is not confirmed. Retry Close." } });
       }
       if (url.pathname.startsWith("/api/agent/browser/preview")) return route.fulfill({ status: 204, body: "" });
       if (url.pathname === "/fixture.js") return route.fulfill({ contentType: "text/javascript", body: javascript });
@@ -83,7 +99,7 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
       </style>`}</head><body><div id="fixture"></div><script src="/fixture.js"></script></body></html>` });
     });
     await page.goto(origin);
-    await page.getByRole("button", { name: provider === "browserbase" ? "Inspect cloud" : "Inspect local", exact: true }).click();
+    await page.getByRole("button", { name: provider === "steel" ? "Inspect cloud" : "Inspect local", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Stop browser", exact: true }).waitFor();
     await page.waitForFunction(() => !document.querySelector('[role="status"]').textContent.includes("Checking"));
@@ -119,13 +135,13 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
       assert.equal(await f.dialog.getByRole("combobox", { name: "Browser method" }).isDisabled(), true);
       await f.release();
       assert.equal(f.attempts(), 1);
-      await f.dialog.locator('iframe[src$="revision=1"]').waitFor();
+      await f.dialog.locator('iframe[src$="revision-1"]').waitFor();
       await f.dialog.locator("footer").getByRole("button", { name: "Reconnect live view", exact: true }).click();
       await f.page.waitForFunction(() => document.querySelector('[role="status"]').textContent.includes("Reconnecting cloud"));
       await f.release();
-      await f.dialog.locator('iframe[src$="revision=2"]').waitFor();
-      assert.equal(await f.dialog.getByRole("link", { name: "Open live view", exact: true }).getAttribute("href"), "https://www.browserbase.com/devtools/owned-session?revision=2");
-      assert.deepEqual(f.requests.filter(request => request.method !== "GET").map(request => request.body), Array.from({ length: 2 }, () => ({ agentId, provider: "browserbase", action: "reconnect" })));
+      await f.dialog.locator('iframe[src$="revision-2"]').waitFor();
+      assert.equal(await f.dialog.getByRole("link", { name: "Open live view", exact: true }).getAttribute("href"), `https://api.steel.dev/v1/sessions/${cloudSessionId}/player/fixture-revision-2`);
+      assert.deepEqual(f.requests.filter(request => request.method !== "GET").map(request => request.body), Array.from({ length: 2 }, () => ({ agentId, provider: "steel", action: "reconnect" })));
       assert.deepEqual(f.errors, []);
       await f.page.close();
     });
@@ -142,18 +158,65 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
     await reconnect.click();
     await f.page.waitForFunction(() => document.querySelector('[role="status"]').textContent.includes("Reconnecting cloud"));
     await f.release();
-    await f.dialog.locator('iframe[src$="revision=2"]').waitFor();
+    await f.dialog.locator('iframe[src$="revision-2"]').waitFor();
     assert.equal(await f.dialog.getByRole("alert").count(), 0);
     assert.deepEqual(f.errors, []);
     await f.page.close();
   });
   await t.test("local and ended cloud sessions do not offer cloud live-view recovery", async () => {
-    for (const options of [{ provider: "playwright" }, { provider: "browserbase", status: "stopped" }, { provider: "browserbase", status: "expired" }]) {
+    for (const options of [{ provider: "playwright" }, { provider: "steel", status: "stopped" }, { provider: "steel", status: "expired" }]) {
       const f = await open(options);
       assert.equal(await f.dialog.getByRole("button", { name: "Reconnect live view", exact: true }).count(), 0);
       assert.equal(f.requests.some(request => request.method !== "GET"), false);
       assert.deepEqual(f.errors, []);
       await f.page.close();
     }
+  });
+  await t.test("a fresh reload retains an owned pending close and permits only its Close recovery", async () => {
+    const f = await open({ status: "error", pendingClose: true });
+    await f.page.reload();
+    await f.page.getByRole("button", { name: "Inspect cloud", exact: true }).click();
+    await f.page.waitForFunction(() => document.querySelector('[role="status"]').textContent.includes("Retry Close"));
+    const stop = f.dialog.getByRole("button", { name: "Stop browser", exact: true });
+    assert.equal(await stop.isEnabled(), true);
+    assert.equal(await f.dialog.getByRole("button", { name: "Open page", exact: true }).count(), 0);
+    assert.equal(await f.dialog.getByRole("button", { name: "Reconnect live view", exact: true }).count(), 0);
+    assert.equal(await f.dialog.locator("iframe").count(), 0);
+    const reset = f.dialog.getByRole("button", { name: "Use fresh login profile", exact: true });
+    assert.equal(await reset.count(), 1, "The owned provider stays configured after reload.");
+    assert.equal(await reset.isDisabled(), true, "Reset waits for the pending close to finish.");
+    await stop.click();
+    assert.equal(await stop.isDisabled(), true);
+    await f.release();
+    await f.page.waitForFunction(() => document.querySelector('[role="status"]').textContent.includes("The owned browser is closed"));
+    assert.equal(await stop.isDisabled(), true);
+    assert.equal(await reset.isEnabled(), true);
+    assert.deepEqual(f.requests.filter(request => request.method !== "GET").map(request => request.body), [{ agentId, provider: "steel", action: "close" }]);
+    assert.deepEqual(f.errors, []);
+    await f.page.close();
+  });
+  await t.test("an error without an owned session identity cannot dispatch Close", async () => {
+    const f = await open({ status: "error", pendingClose: true, ownedSession: false });
+    assert.equal(await f.dialog.getByRole("button", { name: "Stop browser", exact: true }).isDisabled(), true);
+    await f.page.waitForFunction(() => window.fixtureBrowser?.browser?.status === "error");
+    assert.equal(await f.page.evaluate(() => window.fixtureBrowser.act("close", "steel")), false);
+    assert.equal(f.requests.some(request => request.method !== "GET"), false);
+    await f.page.close();
+  });
+  await t.test("pending Close guards context calls while read-only refresh remains available", async () => {
+    const f = await open({ status: "error", pendingClose: true });
+    await f.page.waitForFunction(() => window.fixtureBrowser?.browser?.status === "error");
+    const outcomes = await f.page.evaluate(async () => {
+      const browser = window.fixtureBrowser;
+      return [await browser.act("reconnect", "steel"), await browser.act("reset", "steel"),
+        await browser.act("heartbeat", "steel"), await browser.navigate("https://portal.example.test")];
+    });
+    assert.deepEqual(outcomes, [false, false, false, false]);
+    assert.equal(f.requests.some(request => request.method !== "GET"), false, "Pending Close blocks mutations from the context itself.");
+    const checks = f.requests.filter(request => request.method === "GET" && request.provider === "steel").length;
+    await f.page.evaluate(() => window.fixtureBrowser.refresh("steel"));
+    assert.equal(f.requests.filter(request => request.method === "GET" && request.provider === "steel").length, checks + 1);
+    assert.deepEqual(f.errors, []);
+    await f.page.close();
   });
 });

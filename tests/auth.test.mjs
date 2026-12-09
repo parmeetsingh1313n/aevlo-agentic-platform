@@ -57,3 +57,33 @@ test("a failed profile write stops Google and GitHub sign-in without exposing th
   assert.equal(authOptions.pages.error, "/sign-in");
   assert.match(getAuthErrorMessage("AccountPersistence"), /save your account/);
 });
+
+test("the OAuth photo is retained in the JWT and restored to the browser session", async () => {
+  const image = "https://lh3.googleusercontent.com/a/test-photo=s96-c";
+  const token = await authOptions.callbacks.jwt({
+    token: { sub: "provider-user", name: "Person", email: "person@example.com" },
+    user: { id: "provider-user", name: "Person", email: "person@example.com", image },
+    profile: { picture: "https://lh3.googleusercontent.com/a/other-photo=s96-c" },
+  });
+  assert.equal(token.picture, image);
+  const refreshed = await authOptions.callbacks.jwt({ token });
+  assert.equal(refreshed.picture, image, "Checking a session must not erase its saved photo.");
+  const session = await authOptions.callbacks.session({
+    session: { user: { name: "Person", email: "person@example.com" }, expires: "2035-01-01T00:00:00.000Z" },
+    token: { ...refreshed, privateProviderToken: "must-not-leak" },
+  });
+  assert.equal(session.user.image, image);
+  assert.equal(session.user.name, "Person");
+  assert.equal(session.user.email, "person@example.com");
+  assert.equal(JSON.stringify(session).includes("must-not-leak"), false);
+});
+
+test("Google's raw picture recovers a missing normalized OAuth image without clearing an existing photo", async () => {
+  const image = "https://lh3.googleusercontent.com/a/test-photo=s96-c";
+  const token = await authOptions.callbacks.jwt({
+    token: {}, user: { id: "provider-user", image: null }, profile: { picture: image },
+  });
+  assert.equal(token.picture, image);
+  const preserved = await authOptions.callbacks.jwt({ token, user: { id: "provider-user", image: null }, profile: {} });
+  assert.equal(preserved.picture, image);
+});

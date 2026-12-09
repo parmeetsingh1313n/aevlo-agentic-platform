@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+
+const firstId = "11111111-1111-4111-8111-111111111111";
+const secondId = "22222222-2222-4222-8222-222222222222";
+const origin = "https://agent-starters.test";
+const meaningful = { name: "GLA attendance assistant", description: "Check my attendance in the student portal and help me schedule attendance reports." };
+const attendance = [
+  { title: "Check my attendance", prompt: "Open my student portal and report the current attendance for each course." },
+  { title: "Schedule an attendance report", prompt: "Help me set up an attendance report routine. Ask me when it should run." },
+  { title: "Find courses needing attention", prompt: "Review my attendance and help me identify courses that need attention." },
+];
+const alternative = [
+  { title: "Review my study progress", prompt: "Help me review my progress toward my study goals." },
+  { title: "Create a study routine", prompt: "Help me create a study routine and ask for my preferred schedule." },
+  { title: "Prepare for the next class", prompt: "Help me prepare for my next class using the notes I provide." },
+];
+const avatar = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="#777"/></svg>';
+
+test("dynamic starters preserve creation loading and remain scoped to the empty workspace", { timeout: 120_000 }, async t => {
+  const root = process.cwd();
+  const bundle = await build({ absWorkingDir: root, bundle: true, write: false, outdir: "out", format: "iife", platform: "browser", jsx: "automatic", loader: { ".css": "local-css" },
+    define: { "process.env.NODE_ENV": '"development"' }, banner: { js: "var process={env:{NODE_ENV:'development'}};" },
+    stdin: { resolveDir: root, loader: "tsx", contents: `
+      import React, {useState} from "react";
+      import {createRoot} from "react-dom/client";
+      import {AppRouterContext} from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+      import {CreateAgentForm} from "./components/custom/workspace/create-agent-form";
+      import {ChatPanel} from "./components/custom/agent-space/chat-panel";
+      window.fixturePushes=[]; window.fixtureSends=[];
+      const router={back(){},forward(){},refresh(){},replace(){},prefetch:async()=>{},push(path){window.fixturePushes.push(path);history.pushState({},"",path);window.fixtureNavigate(path)}};
+      function Fixture(){
+        const [path,setPath]=useState(location.pathname), [draft,setDraft]=useState("");
+        const [description,setDescription]=useState(${JSON.stringify(meaningful.description)});
+        window.fixtureNavigate=setPath;
+        const generic=path.includes("generic");
+        const agent={name:generic?"Agent":${JSON.stringify(meaningful.name)},description:generic?"":description,agentImage:"/avatar.svg",tools:[]};
+        const agentId=path.split("/").at(-1)||"${firstId}";
+        return path.startsWith("/create")?<CreateAgentForm/>:<>
+          <button type="button" onClick={()=>setDescription("Help me plan my studying and prepare for class.")}>Update description</button>
+          <ChatPanel agentId={agentId} agent={agent} active={true} messages={[]} example={false} pending={false} error="" dirty={false} capacityReached={false} draft={draft}
+            onDraft={setDraft} onSend={text=>{window.fixtureSends.push(text);return true}} onExample={()=>{}} onRetry={()=>false} onNewConversation={()=>{}}/>
+        </>;
+      }
+      createRoot(document.getElementById("fixture")).render(<AppRouterContext.Provider value={router}><Fixture/></AppRouterContext.Provider>);
+    ` } });
+  const javascript = bundle.outputFiles.find(file => file.path.endsWith(".js")).text;
+  const css = bundle.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "";
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+
+  async function fixture(path, options = {}, scope = t) {
+    const context = await browser.newContext({ reducedMotion: "reduce" });
+    scope.after(() => context.close());
+    const page = await context.newPage();
+    const errors = [], creations = [], starterRequests = [];
+    let release;
+    const released = new Promise(resolve => { release = resolve; });
+    let defer = Boolean(options.defer);
+    page.setDefaultTimeout(5000);
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.hostname === "api.dicebear.com") return route.fulfill({ contentType: "image/svg+xml", body: avatar });
+      assert.equal(url.origin, origin, "The test must never contact the app, model, portal or provider.");
+      if (url.pathname === "/api/agent") {
+        assert.equal(route.request().method(), "POST");
+        const agent = route.request().postDataJSON();
+        creations.push(agent);
+        return route.fulfill({ status: 201, json: { message: "Agent saved.", agent: { ...agent, id: 1, description: agent.description || null, createdAt: "2026-12-09T00:00:00.000Z", userEmail: "owner@example.test", version: "1" } } });
+      }
+      if (url.pathname === "/api/agent/starters") {
+        assert.equal(route.request().method(), "POST");
+        const body = route.request().postDataJSON();
+        assert.deepEqual(Object.keys(body), ["agentId"], "Starter generation uses the saved agent, without sending draft instructions separately.");
+        starterRequests.push(body);
+        if (defer) { await page.evaluate(() => { window.fixtureStarterPending = true; }); await released; defer = false; }
+        if (options.failStarters) return route.fulfill({ status: 503, json: { error: "Model unavailable." } });
+        const changed = options.changedAfterFirst && starterRequests.length > 1;
+        return route.fulfill({ json: { starters: body.agentId === secondId || changed ? alternative : attendance, source: "model" } });
+      }
+      if (url.pathname === "/fixture.js") return route.fulfill({ contentType: "text/javascript", body: javascript });
+      if (url.pathname === "/fixture.css") return route.fulfill({ contentType: "text/css", body: css });
+      if (url.pathname === "/avatar.svg") return route.fulfill({ contentType: "image/svg+xml", body: avatar });
+      assert.ok(url.pathname.startsWith("/create") || url.pathname.startsWith("/workspace/") || url.pathname.startsWith("/generic/"), `Unexpected request ${url.pathname}`);
+      return route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="fixture"></div><script src="/fixture.js"></script></body></html>' });
+    });
+    await page.goto(origin + path);
+    return { page, errors, creations, starterRequests, release };
+  }
+
+  await t.test("creation stays busy until starter generation settles and reload reuses its cache", async sub => {
+    const f = await fixture("/create", { defer: true }, sub);
+    sub.after(f.release);
+    await f.page.getByRole("textbox", { name: "Agent name", exact: true }).fill(meaningful.name);
+    await f.page.getByRole("textbox", { name: "Instructions / Description", exact: true }).fill(meaningful.description);
+    await f.page.getByRole("button", { name: "Create agent", exact: true }).click();
+    await f.page.waitForFunction(() => window.fixtureStarterPending || window.fixturePushes.length > 0);
+    assert.deepEqual(await f.page.evaluate(() => window.fixturePushes), [], "Agent creation must not navigate before the model starters finish.");
+    assert.equal(f.starterRequests.length, 1);
+    const form = f.page.getByRole("form", { name: "New agent details" });
+    assert.equal(await form.getAttribute("aria-busy"), "true");
+    assert.equal(await f.page.getByRole("button", { name: /Creating/ }).isDisabled(), true);
+    assert.equal(await f.page.getByRole("textbox", { name: "Agent name", exact: true }).isDisabled(), true);
+    await form.evaluate(element => element.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    assert.equal(f.creations.length, 1, "A second submit must not create another agent while starters are pending.");
+    f.release();
+    await f.page.getByRole("button", { name: attendance[0].title, exact: true }).waitFor();
+    const createdId = f.creations[0].agentId;
+    assert.deepEqual(await f.page.evaluate(() => window.fixturePushes), [`/workspace/${createdId}`]);
+    assert.ok(await f.page.evaluate(id => localStorage.getItem(`agent-starters:v1:${id}`), createdId), "Generated starters are stored in this workspace's browser cache.");
+    await f.page.reload();
+    await f.page.getByRole("button", { name: attendance[0].title, exact: true }).waitFor();
+    assert.equal(f.starterRequests.length, 1, "Reload must reuse cached starters rather than request the model again.");
+    assert.equal(f.creations.length, 1);
+    assert.deepEqual(f.errors, []);
+  });
+
+  await t.test("a generic agent keeps three default starters, fills only the composer and removes the example link", async sub => {
+    const f = await fixture(`/generic/${firstId}`, {}, sub);
+    const conversation = f.page.getByLabel("Conversation messages", { exact: true });
+    await conversation.getByRole("button", { name: "Plan my day", exact: true }).waitFor();
+    assert.equal(await conversation.getByRole("button").count(), 3, "The empty chat should offer exactly three starters without an example-conversation action.");
+    assert.equal(await f.page.getByRole("button", { name: "View an example conversation", exact: true }).count(), 0);
+    await conversation.getByRole("button", { name: "Plan my day", exact: true }).click();
+    assert.match(await f.page.getByRole("textbox", { name: "Message your agent", exact: true }).inputValue(), /today.*priorities/i);
+    assert.deepEqual(await f.page.evaluate(() => window.fixtureSends), [], "Selecting a starter must not send or run it automatically.");
+    assert.deepEqual(f.starterRequests, []);
+    assert.deepEqual(f.errors, []);
+  });
+
+  await t.test("existing workspaces generate relevant starters independently and a custom starter only fills the composer", async sub => {
+    const f = await fixture(`/workspace/${firstId}`, {}, sub);
+    await f.page.getByRole("button", { name: attendance[1].title, exact: true }).waitFor();
+    await f.page.getByRole("button", { name: attendance[1].title, exact: true }).click();
+    assert.equal(await f.page.getByRole("textbox", { name: "Message your agent", exact: true }).inputValue(), attendance[1].prompt);
+    assert.deepEqual(await f.page.evaluate(() => window.fixtureSends), []);
+    assert.equal(f.starterRequests.length, 1);
+    await f.page.goto(`${origin}/workspace/${secondId}`);
+    await f.page.getByRole("button", { name: alternative[0].title, exact: true }).waitFor();
+    assert.equal(await f.page.getByRole("button", { name: attendance[0].title, exact: true }).count(), 0, "Another workspace must not receive the first workspace's cached suggestions.");
+    assert.deepEqual(f.starterRequests.map(request => request.agentId), [firstId, secondId]);
+    await f.page.goto(`${origin}/workspace/${firstId}`);
+    await f.page.getByRole("button", { name: attendance[0].title, exact: true }).waitFor();
+    assert.equal(f.starterRequests.length, 2);
+    assert.deepEqual(f.errors, []);
+  });
+
+  await t.test("editing the agent description refreshes stale cached suggestions", async sub => {
+    const f = await fixture(`/workspace/${firstId}`, { changedAfterFirst: true }, sub);
+    await f.page.getByRole("button", { name: attendance[0].title, exact: true }).waitFor();
+    await f.page.getByRole("button", { name: "Update description", exact: true }).click();
+    await f.page.getByRole("button", { name: alternative[0].title, exact: true }).waitFor();
+    assert.equal(await f.page.getByRole("button", { name: attendance[0].title, exact: true }).count(), 0);
+    assert.deepEqual(f.starterRequests.map(request => request.agentId), [firstId, firstId]);
+    assert.deepEqual(f.errors, []);
+  });
+
+  await t.test("a failed starter endpoint does not fail or duplicate the saved agent", async sub => {
+    const f = await fixture("/create", { failStarters: true }, sub);
+    await f.page.getByRole("textbox", { name: "Agent name", exact: true }).fill(meaningful.name);
+    await f.page.getByRole("textbox", { name: "Instructions / Description", exact: true }).fill(meaningful.description);
+    await f.page.getByRole("button", { name: "Create agent", exact: true }).click();
+    await f.page.getByRole("button", { name: "Plan my day", exact: true }).waitFor();
+    assert.equal(f.creations.length, 1);
+    assert.equal(f.starterRequests.length, 1, "A failed model request must settle with defaults without repeated generation during navigation.");
+    assert.deepEqual(await f.page.evaluate(() => window.fixturePushes), [`/workspace/${f.creations[0].agentId}`]);
+    assert.equal(await f.page.getByRole("form", { name: "New agent details" }).count(), 0);
+    assert.deepEqual(f.errors, []);
+  });
+});

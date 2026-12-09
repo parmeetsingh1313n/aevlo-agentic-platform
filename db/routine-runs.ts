@@ -6,9 +6,10 @@ import { RoutineError, sameRoutineFields, sameRoutineSchedule, type RoutineField
 import { nextRoutineRun } from "@/lib/routine-schedule";
 import { formatRoutineHistoryCursor, ROUTINE_HISTORY_RETENTION_MS, routineRunChatText, type RoutineHistoryCursor } from "@/lib/routine-run-validation";
 import { appendRoutineChatResult } from "@/db/agent-chat-history";
+import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "@/lib/browser-login-types";
 
 export type RoutineRunStatus = RoutineRunRecord["status"];
-export type RoutineRunOutcome = { status: "succeeded" | "blocked" | "failed" | "uncertain"; response?: string; error?: string; code?: string };
+export type RoutineRunOutcome = { status: "succeeded" | "blocked" | "failed" | "uncertain"; response?: string; error?: string; code?: string; browserLogin?: BrowserLoginChallenge };
 export type ClaimedRoutineRun = { runId: string; routineId: string; agentId: string; userEmail: string; scheduledFor: Date; routine: RoutineRecordSummary; trigger: "scheduled" | "manual" };
 type RunDatabase = Pick<typeof db, "select" | "update" | "insert" | "transaction">;
 type RunTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -19,15 +20,15 @@ export const MAX_ROUTINE_LATENESS_MS = 15 * 60_000;
 const version = sql<string>`${routines}.${sql.identifier("xmin")}::text`;
 const routineSelection = { routineId: routines.routineId, agentId: routines.agentId, userEmail: routines.userEmail, name: routines.name,
   goal: routines.goal, instructions: routines.instructions, schedule: routines.schedule, tools: routines.tools, isActive: routines.isActive,
-  nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version") };
+  nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version"), browser: routines.browser };
 const limitBatch = (limit: number) => Math.min(MAX_SCHEDULED_ROUTINE_BATCH, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : MAX_SCHEDULED_ROUTINE_BATCH));
 const validNow = (now: Date) => { if (!Number.isFinite(now.getTime())) throw new Error("A valid scheduler time is required."); return now; };
-const fields = (routine: RoutineFields): RoutineFields => ({ name: routine.name, goal: routine.goal, instructions: routine.instructions, schedule: routine.schedule, tools: routine.tools });
+const fields = (routine: RoutineFields): RoutineFields => ({ name: routine.name, goal: routine.goal, instructions: routine.instructions, schedule: routine.schedule, tools: routine.tools, ...(routine.browser ? { browser: routine.browser } : {}) });
 const runScope = (run: Pick<RoutineRunRecord, "routineId" | "agentId" | "userEmail">) => and(eq(routines.routineId, run.routineId), eq(routines.agentId, run.agentId), eq(routines.userEmail, run.userEmail));
 async function recordTerminalRunChat(run: Pick<RoutineRunRecord, "runId" | "agentId" | "userEmail" | "definition">,
-  status: RoutineRunStatus, response: string | null | undefined, error: string | null | undefined, now: Date, transaction: RunTransaction) {
+  status: RoutineRunStatus, response: string | null | undefined, error: string | null | undefined, now: Date, transaction: RunTransaction, browserLogin?: BrowserLoginChallenge) {
   const name = run.definition?.name || "Routine";
-  await appendRoutineChatResult(run.userEmail, run.agentId, run.runId, routineRunChatText(name, status, response, error), name, now, transaction);
+  await appendRoutineChatResult(run.userEmail, run.agentId, run.runId, routineRunChatText(name, status, response, error), name, now, transaction, { browserLogin });
 }
 
 /** Match the API's default interval without changing previously saved JSON. */
@@ -221,11 +222,13 @@ export async function finishRoutineRun(runId: string, outcome: RoutineRunOutcome
   return database.transaction(async (transaction) => {
     const { run } = await lockRoutineAndRun(runId, transaction);
     if (!run || run.status !== "running") return null;
+    const challenge = !run.cancelRequested && outcome.status === "blocked" && code === "ROUTINE_BROWSER_LOGIN_REQUIRED" ? parseBrowserLoginChallenge(outcome.browserLogin) : null;
+    const browserLogin = challenge && challenge.provider === run.definition?.browser?.provider ? challenge : undefined;
     const [finished] = await transaction.update(routineRuns).set({ status: outcome.status, response: outcome.response?.slice(0, 16_000) ?? null,
       error: outcome.error?.slice(0, 1000) ?? null, code, finishedAt: now }).where(and(eq(routineRuns.runId, runId), eq(routineRuns.status, "running")))
       .returning({ runId: routineRuns.runId, status: routineRuns.status });
     await settleAutomaticSchedule(run, transaction);
-    if (finished) await recordTerminalRunChat(run, outcome.status, outcome.response?.slice(0, 16_000), outcome.error?.slice(0, 1000), now, transaction);
+    if (finished) await recordTerminalRunChat(run, outcome.status, outcome.response?.slice(0, 16_000), outcome.error?.slice(0, 1000), now, transaction, browserLogin);
     return finished ?? null;
   });
 }

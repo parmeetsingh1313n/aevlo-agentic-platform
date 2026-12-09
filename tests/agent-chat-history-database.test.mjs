@@ -88,7 +88,7 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
     assert.equal((await history.getAgentChatHistory(email, otherAgent, now, transaction)).messages.length, 0);
     mark("execution-choice-retries");
     const scopedChoice = { id: randomUUID(), summary: "Read current availability using the earlier dates and budget.", timezone: "Asia/Kolkata",
-      options: ["automatic", "playwright", "browserbase"].map((id) => ({ id, label: executionLabels[id], description: `Use ${executionLabels[id]}.`, available: true })) };
+      options: ["automatic", "playwright", "firecrawl"].map((id) => ({ id, label: executionLabels[id], description: `Use ${executionLabels[id]}.`, available: true })) };
     const olderChoice = { ...scopedChoice, id: randomUUID() };
     const saved = (id, role, text, changes = {}) => ({ id, role, text, example: false, createdAt: now.toISOString(), ...changes });
     const previousInstructions = "Dates are January 20-22 and the budget is $500. Send the earlier approved message.";
@@ -135,7 +135,7 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
     const choiceUnavailable = e => e instanceof history.ExecutionChoiceUnavailable && e.status === 409 && e.retryable === false &&
       e.code === "EXECUTION_CHOICE_UNAVAILABLE" && e.message === EXECUTION_CHOICE_UNAVAILABLE_MESSAGE;
     const revisionConflict = e => e instanceof history.ChatHistoryConflict && e.status === 409 && e.code === undefined;
-    await assert.rejects(history.reserveAgentChatTurn(email, { ...retrySelection, executionMode: "browserbase" }, now, transaction), choiceUnavailable);
+    await assert.rejects(history.reserveAgentChatTurn(email, { ...retrySelection, executionMode: "firecrawl" }, now, transaction), choiceUnavailable);
     await assert.rejects(history.reserveAgentChatTurn(email, { ...retrySelection, historyRevision: chosen.history.revision }, now, transaction), revisionConflict);
     await assert.rejects(history.reserveAgentChatTurn(email, { agentId: otherAgent, timezone: "UTC", historyRevision: safelyFailed.revision, requestId: randomUUID(),
       messages: safelyFailed.messages.filter(m => !m.source).map(m => ({ role: m.role, content: getPreviewMessageContent(m) })) }, now, transaction), e => e.status === 409,

@@ -1,6 +1,7 @@
 import { getServerSession } from "next-auth";
-import { createAgent, getAgentForUser, listAgentsForUser, updateAgentForUser } from "@/db/agents";
+import { createAgent, deleteAgentForUser, getAgentForUser, listAgentsForUser, readAgentDeletionState, updateAgentForUser } from "@/db/agents";
 import { createAgentHandlers } from "@/lib/agent-api";
+import { createAgentDeletion } from "@/lib/agent-deletion";
 import { authOptions } from "@/lib/auth";
 
 const handlers = createAgentHandlers({
@@ -9,8 +10,14 @@ const handlers = createAgentHandlers({
   list: listAgentsForUser,
   get: getAgentForUser,
   update: updateAgentForUser,
+  delete: createAgentDeletion({
+    getAgent: getAgentForUser, state: readAgentDeletionState, delete: deleteAgentForUser,
+    closeBrowser: async (...args) => (await import("@/lib/browser-runtime")).closeBrowserSession(...args),
+    closeDesktop: async (...args) => (await import("@/lib/desktop-runtime")).closeDesktopSession(...args),
+  }),
 });
 
 export const GET = handlers.GET;
 export const POST = handlers.POST;
 export const PUT = handlers.PUT;
+export const DELETE = handlers.DELETE;

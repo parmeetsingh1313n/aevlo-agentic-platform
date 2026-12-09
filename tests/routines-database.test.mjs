@@ -48,7 +48,24 @@ test("routine persistence enforces owner scope, replay safety, optimistic confli
     const on = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: current.version, isActive: true }, email, nextRunAt, nested));
     assert.equal(on.isActive, true);
     assert.notEqual(on.version, changed.version);
-    const off = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: on.version, isActive: false }, email, null, nested));
+    const browser = { provider: "steel", maxActions: 28, timeoutSeconds: 180 };
+    const website = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: on.version,
+      routine: { ...input, browser } }, email, nextRunAt, nested));
+    assert.equal(website.isActive, false, "Adding browser authority pauses an active routine until reviewed activation.");
+    const websiteOn = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: website.version, isActive: true }, email, nextRunAt, nested));
+    const edited = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: websiteOn.version,
+      routine: { ...input, browser, instructions: "Read the fixture website and return its title." } }, email, nextRunAt, nested));
+    assert.equal(edited.isActive, false, "Saving changed browser instructions requires reviewed activation.");
+    const editedOn = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: edited.version, isActive: true }, email, nextRunAt, nested));
+    const removed = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: editedOn.version,
+      routine: input }, email, nextRunAt, nested));
+    assert.equal(removed.isActive, false, "Removing browser authority also pauses the edited workflow.");
+    assert.equal(removed.browser, null);
+    const removedOn = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: removed.version, isActive: true }, email, nextRunAt, nested));
+    const legacyEdited = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: removedOn.version,
+      routine: { ...input, name: "Tool-only rename" } }, email, nextRunAt, nested));
+    assert.equal(legacyEdited.isActive, true, "Legacy tool-only edit behavior is retained.");
+    const off = await transaction.transaction((nested) => updateRoutineForUser({ agentId, routineId, expectedVersion: legacyEdited.version, isActive: false }, email, null, nested));
     assert.equal(off.isActive, false); assert.equal(off.nextRunAt, null);
     assert.notEqual(off.version, on.version);
     await assert.rejects(deleteRoutineForUser({ agentId, routineId, expectedVersion: on.version }, email, transaction), (error) => error instanceof RoutineError && error.status === 409);
@@ -88,7 +105,8 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
     migrations.push(...scoped.split("--> statement-breakpoint").map(statement => statement.trim()).filter(Boolean));
   }
   const schema = loadModule("db/schema.ts");
-  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory];
+  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory,
+    schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions];
   const rollback = new Error("Rollback only the isolated migration verification schema.");
   const [before] = await queryRows(database, sql`select count(*)::int as count from pg_namespace where nspname=${namespace}`);
   assert.equal(before.count, 0);
@@ -157,6 +175,32 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
       }
       assert.deepEqual([...actualConstraints].sort((a, b) => a.name.localeCompare(b.name)), expectedConstraints.sort((a, b) => a.name.localeCompare(b.name)), `${name} constraints`);
     }
+    // Exercise the Steel ownership rules independently of schema metadata:
+    // pending creates can omit IDs, profiles can be reused, and cleanup records
+    // remain available after their owner and agent have been deleted.
+    const email = `steel-migration-${randomUUID()}@example.invalid`, agentId = randomUUID();
+    const creationKey = randomUUID(), sessionId = randomUUID(), profileId = randomUUID();
+    const owner = { userEmail: email, agentId, ownerKey: "a".repeat(64) };
+    await transaction.insert(schema.users).values({ email });
+    await transaction.insert(schema.agentConfig).values({ agentId, name: "Steel migration fixture", agentImage: "fixture", userEmail: email });
+    const [pending] = await transaction.insert(schema.steelBrowserSessions).values({ creationKey, ...owner }).returning();
+    assert.equal(pending.profileId, null); assert.equal(pending.sessionId, null); assert.equal(pending.state, "pending");
+    await transaction.insert(schema.steelBrowserSessions).values([
+      { creationKey: randomUUID(), ...owner, profileId, sessionId },
+      { creationKey: randomUUID(), ...owner, profileId, sessionId: randomUUID() },
+    ]);
+    const hasCode = code => error => (error.cause?.code ?? error.code) === code;
+    await assert.rejects(transaction.transaction(nested => nested.insert(schema.steelBrowserSessions).values({ creationKey, ...owner })),
+      hasCode("23505"), "A creation reservation must have a unique durable key.");
+    await assert.rejects(transaction.transaction(nested => nested.insert(schema.steelBrowserSessions).values({ creationKey: randomUUID(), ...owner, sessionId })),
+      hasCode("23505"), "A Steel session cannot be registered under two creation reservations.");
+    await assert.rejects(transaction.transaction(nested => nested.insert(schema.steelBrowserSessions).values({ creationKey: randomUUID(), ...owner, ownerKey: null })),
+      hasCode("23502"), "A pending session must retain its owner identity.");
+    await transaction.delete(schema.agentConfig).where(eq(schema.agentConfig.agentId, agentId));
+    await transaction.delete(schema.users).where(eq(schema.users.email, email));
+    const retained = await transaction.select().from(schema.steelBrowserSessions).where(eq(schema.steelBrowserSessions.agentId, agentId));
+    assert.equal(retained.length, 3, "Agent or owner deletion must preserve every Steel cleanup reservation.");
+    assert.equal(retained.find(row => row.creationKey === creationKey)?.ownerKey, owner.ownerKey);
     throw rollback;
     });
     assert.fail("The isolated migration transaction must roll back.");

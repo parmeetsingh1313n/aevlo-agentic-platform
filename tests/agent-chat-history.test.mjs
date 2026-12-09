@@ -44,6 +44,29 @@ test("restoration preserves safe question metadata and standalone routine output
   assert.equal(parseChatHistorySnapshot({ ...history, messages: [user(1), { ...assistant(2), source: { ...source, runId: "spoof" } }] }), null);
 });
 
+test("routine result restoration accepts current login cards without granting execution authority", () => {
+  const source = { type: "routine", runId: randomUUID(), name: "Attendance" };
+  const challenge = { id: randomUUID(), origin: "https://student.glauniversity.in", siteLabel: "GLA", provider: "steel", captcha: { kind: "image" } };
+  for (const provider of ["steel", "playwright"]) {
+    const message = { ...assistant(1, "Sign in to continue."), source, browserLogin: { ...challenge, provider } };
+    const history = snapshot({ messages: [message, user(2), assistant(3)] });
+    assert.deepEqual(plain(parseChatHistorySnapshot(history)), history);
+  }
+  const message = { ...assistant(1, "Sign in to continue."), source, browserLogin: challenge };
+  const task = { mode: "steel", summary: "Attendance", scope: "Read attendance." };
+  for (const field of ["executionTask", "executionContext", "executionPreference", "executionChoice"]) {
+    const authority = field === "executionPreference" ? "steel" : field === "executionChoice" ? {
+      id: randomUUID(), summary: "Select a browser", options: [["automatic", "Act automatically"], ["playwright", "Local Playwright"], ["steel", "Cloud Steel"]]
+        .map(([id, label]) => ({ id, label, description: "Selected execution method", available: true })),
+    } : task;
+    assert.equal(parseChatHistorySnapshot(snapshot({ messages: [{ ...message, [field]: authority }] })), null, field);
+  }
+  for (const browserLogin of [{ ...challenge, provider: "firecrawl" }, { ...challenge, provider: "browserbase" },
+    { ...challenge, password: "must never persist" }, { ...challenge, origin: "https://student.glauniversity.in/login" }, { ...challenge, id: "bad" }]) {
+    assert.equal(parseChatHistorySnapshot(snapshot({ messages: [{ ...message, browserLogin }] })), null);
+  }
+});
+
 test("three-day retention removes complete old turns and retains an active turn plus recent routine results", () => {
   const old = new Date(now.getTime() - HISTORY_RETENTION_MS - 1).toISOString();
   const source = { type: "routine", runId: randomUUID(), name: "Brief" };
@@ -115,8 +138,11 @@ test("server reserves first, persists display metadata and replays a completed r
   assert.deepEqual(await (await replay(request())).json(), { response: "Saved reply", history });
 });
 
-test("persistent model failures allow retry only before a connected action has actually run", async () => {
-  for (const api of ["chat_completions", "responses"]) for (const runAction of [false, true]) {
+test("persistent model failures allow retry only before a connected action has actually run", async t => {
+  t.mock.method(console, "warn", () => {});
+  // Each combination owns its executor, handler and history fixture. Exercise
+  // real backoff concurrently instead of serializing four exhaustion windows.
+  await Promise.all(["chat_completions", "responses"].flatMap(api => [false, true].map(async runAction => {
     let actions = 0, providerCalls = 0, finalized;
     const action = tool({ name: "external_fixture_action", description: "Run a fixture action.", parameters: z.object({}),
       execute: async () => { actions++; return "Fixture action completed."; } });
@@ -137,7 +163,9 @@ test("persistent model failures allow retry only before a connected action has a
         usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 } });
       return Response.json({ error: { message: "private upstream details" } }, { status: 502 });
     } });
-    const requestId = randomUUID(), pending = snapshot({ messages: [user(1, "Prepare a daily routine named Mentor Progress Mail.")], pending: true });
+    // This case tests action-result persistence, so request an immediate action.
+    // A routine draft correctly withholds executable tools and cannot exercise it.
+    const requestId = randomUUID(), pending = snapshot({ messages: [user(1, "Run the connected fixture action and report its confirmed result.")], pending: true });
     const handler = createAgentChatHandler({ getSession: async () => ({ user: { email: "owner@example.test" } }),
       get: async () => ({ agentId, name: "Agent", description: null }), getCatalog: async () => [], getTools: async () => [action], execute,
       reserveHistory: async () => ({ requestId, history: pending }),
@@ -149,12 +177,12 @@ test("persistent model failures allow retry only before a connected action has a
       messages: [{ role: "user", content: pending.messages[0].text }], historyRevision: pending.revision, requestId }) }));
     assert.equal(response.status, 502);
     const body = await response.json();
-    assert.equal(actions, runAction ? 1 : 0); assert.equal(providerCalls, runAction ? 2 : 1);
+    assert.equal(actions, runAction ? 1 : 0); assert.equal(providerCalls, runAction ? 9 : 8);
     assert.equal(finalized.retryable, !runAction); assert.equal(body.history.retryable, !runAction);
     assert.equal(body.retryable, runAction ? false : undefined);
     assert.match(body.error, runAction ? /connected tool may have run/ : /model provider/);
     assert.ok(!JSON.stringify(body).includes("private upstream"));
-  }
+  })));
 });
 
 test("persistent unknown executor failures stay nonretryable without claiming a draft was created", async () => {

@@ -92,6 +92,22 @@ test("a claimed occurrence executes once and stores its actual terminal receipt"
   assert.equal(replay.status, "succeeded"); assert.equal(f.calls.filter(([name]) => name === "execute").length, 1);
 });
 
+test("worker dispatch budgets cover the saved browser duration, cleanup and configured delivery", async (t) => {
+  const budgets = [];
+  t.mock.method(AbortSignal, "timeout", (milliseconds) => { budgets.push(milliseconds); return new AbortController().signal; });
+  for (const [routine, wanted] of [[undefined, 50_000], [{ tools: [] }, 50_000], [{ browser: null, tools: ["slack"] }, 50_000],
+    [{ browser: { provider: "steel", timeoutSeconds: 180, maxActions: 28 }, tools: [] }, 225_000],
+    [{ browser: { provider: "steel", timeoutSeconds: 180, maxActions: 28 }, tools: ["slack"] }, 345_000],
+    [{ browser: { provider: "playwright", timeoutSeconds: 600, maxActions: 60 }, tools: ["slack"] }, 765_000],
+    [{ browser: { provider: "steel", timeoutSeconds: 999_999, maxActions: 28 }, tools: ["slack"] }, 765_000]]) {
+    const f = fixture({ claim: async () => ({ runId, routine }), execute: async (_claim, signal) => {
+      assert.equal(signal.aborted, false); return { status: "blocked", error: "Controlled fixture" };
+    } });
+    await f.workflows.run(runId, durableSteps().step);
+    assert.equal(budgets.at(-1), wanted);
+  }
+});
+
 test("a duplicate terminal event with a new step history cannot reopen its occurrence", async () => {
   const f = fixture(); await f.workflows.run(runId, durableSteps().step);
   const duplicate = await f.workflows.run(runId, durableSteps().step);

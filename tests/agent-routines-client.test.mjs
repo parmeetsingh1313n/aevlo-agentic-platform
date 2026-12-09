@@ -45,6 +45,25 @@ test("Create uses the proposal id once, updates both surfaces and remains inacti
   assert.equal(f.calls.length, 2, "Saving the confirmed proposal cannot create a duplicate.");
 });
 
+test("browser saves and direct schedule edits reject confirmations that lose the reviewed method or limits", async () => {
+  const browser = { provider: "playwright", maxActions: 40, timeoutSeconds: 300 };
+  for (const returned of [undefined, { ...browser, provider: "steel" }, { ...browser, maxActions: 28 }, { ...browser, timeoutSeconds: 180 }]) {
+    const f = fixture(); await f.seed();
+    const pending = f.controller.save({ ...draft, browser });
+    f.calls[1].resolve(json({ routine: summary({ ...(returned ? { browser: returned } : {}) }) }, 201));
+    assert.equal(await pending, false);
+    assert.match(f.controller.getSnapshot().error, /browser settings/);
+    assert.equal(f.controller.getSnapshot().savedProposals[draft.id], undefined);
+  }
+  const f = fixture(), saved = summary({ browser }); await f.seed([saved]);
+  const desired = { ...saved.schedule, time: "10:00" };
+  const pending = f.controller.updateSchedule(saved, desired);
+  assert.deepEqual(JSON.parse(f.calls[1].options.body).routine.browser, browser);
+  f.calls[1].resolve(json({ routine: summary({ schedule: desired, browser: { ...browser, provider: "steel" }, version: "101" }) }));
+  assert.equal(await pending, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.controller.getSnapshot().routines[0].browser)), browser);
+});
+
 test("Update uses saved target/version and strips chat edit metadata from the draft", async () => {
   const f = fixture(); await f.seed([summary()]);
   const edit = { ...draft, id: "44444444-4444-4444-8444-444444444444", instructions: "Summarize progress and blockers.", edit: { routineId, expectedVersion: "100" } };

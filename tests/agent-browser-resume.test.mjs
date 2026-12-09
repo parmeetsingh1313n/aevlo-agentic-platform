@@ -36,7 +36,7 @@ test("only narrow browser acknowledgements match; new scope and destination mess
 });
 
 test("a retryable failed acknowledgement preserves exactly its immediately preceding browser task", async () => {
-  for (const mode of ["playwright", "browserbase"]) {
+  for (const mode of ["playwright", "steel"]) {
     const messages = original(); messages[1].executionTask = { ...task, mode };
     messages.push(message(3, "user", "Completed!"));
     assert.deepEqual(plain(await active(messages, { error: "Assessment timed out before dispatch.", retryable: true })), { ...task, mode });
@@ -44,7 +44,7 @@ test("a retryable failed acknowledgement preserves exactly its immediately prece
 });
 
 test("normal active-task lookup retains both browser and automatic modes without changing stored scope", async () => {
-  for (const mode of ["playwright", "browserbase", "automatic"]) {
+  for (const mode of ["playwright", "steel", "automatic"]) {
     const messages = original(); messages[1].executionTask = { ...task, mode };
     assert.deepEqual(plain(await active(messages)), { ...task, mode });
   }

@@ -7,35 +7,38 @@ import { AgentRoutineCard } from "./agent-routine-card";
 import { ToolSuggestionCard } from "./tool-suggestion-card";
 import { AgentMarkdown } from "./agent-markdown";
 import { ExecutionChoiceCard } from "./execution-choice-card";
-import type { ExecutionChoice, ExecutionMode } from "@/lib/agent-execution-choice";
-import type { BrowserLoginChallenge } from "@/lib/browser-login-types";
-import type { SubmitBrowserLogin } from "@/hooks/use-agent-chat";
+import type { HistoricalExecutionChoice, HistoricalExecutionMode, ExecutionMode } from "@/lib/agent-execution-choice";
+import type { HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
+import type { BrowserLoginSubmission, SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { BrowserLoginCard } from "./browser-login-card";
 
-type Response = { response: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge };
+type Response = { response: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; executionChoice?: HistoricalExecutionChoice; browserLogin?: HistoricalBrowserLoginChallenge };
 
-export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin }: {
+export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, executionInComposer = false, browserLoginInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin, browserLoginResult }: {
   agentId: string;
   response: Response;
   disabled?: boolean;
   answered?: boolean;
-  executionSelectedMode?: ExecutionMode | null;
+  executionSelectedMode?: HistoricalExecutionMode | null;
   executionSuperseded?: boolean;
   browserLoginSuperseded?: boolean;
   questionInComposer?: boolean;
+  executionInComposer?: boolean;
+  browserLoginInComposer?: boolean;
   routineSuperseded?: boolean;
   animate?: boolean;
   onSubmit: (message: string) => boolean;
   onChooseExecution?: (choiceId: string, mode: ExecutionMode) => boolean;
   onSubmitBrowserLogin?: SubmitBrowserLogin;
+  browserLoginResult?: BrowserLoginSubmission;
   onContinueBrowserLogin?: (id: string) => boolean;
 }) {
   const tools = [...new Map([...(response.routine?.tools ?? []), ...(response.suggestedTools ?? [])].map((tool) => [tool.slug, tool])).values()];
   return (
     <>
       {response.response && <AgentMarkdown text={response.response} animate={animate && !response.interaction && !response.executionChoice && !response.browserLogin && !response.routine && !tools.length} />}
-      {response.executionChoice && <ExecutionChoiceCard choice={response.executionChoice} disabled={disabled} selectedMode={executionSelectedMode} superseded={executionSuperseded} onChoose={onChooseExecution} />}
-      {response.browserLogin && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
+      {response.executionChoice && !executionInComposer && <ExecutionChoiceCard choice={response.executionChoice} disabled={disabled} selectedMode={executionSelectedMode} superseded={executionSuperseded} onChoose={onChooseExecution} />}
+      {response.browserLogin && !browserLoginInComposer && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} savedResult={browserLoginResult} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
       {response.interaction && !questionInComposer && <AgentQuestionCard interaction={response.interaction} disabled={disabled} answered={answered} onSubmit={onSubmit} />}
       {response.routine && <AgentRoutineCard agentId={agentId} routine={response.routine} disabled={disabled || routineSuperseded} />}
       {tools.map((tool) => <ToolSuggestionCard key={tool.slug} agentId={agentId} tool={tool} disabled={disabled} />)}

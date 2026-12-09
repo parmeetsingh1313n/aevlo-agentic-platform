@@ -31,7 +31,10 @@ function loadFocusedModule(path, substitutions) {
   return target.exports;
 }
 
-const runtimeModule = loadFocusedModule("lib/browser-runtime.ts", { "@/db/agent-browsers": { agentBrowserStore: {} } });
+const runtimeModule = loadFocusedModule("lib/browser-runtime.ts", {
+  "@/db/agent-browsers": { agentBrowserStore: {} },
+  "@/db/browser-session-cookies": { sessionCookieSnapshotStore: { read: async () => null, write: async () => {}, delete: async () => {} } },
+});
 const toolsModule = loadFocusedModule("lib/browser-tools.ts", {
   "./browser-runtime": runtimeModule,
   "./agent-model-config": { getAgentModelConfig: () => ({ baseURL: "https://model.example.com/v1", model: "legacy-attendance-model", api: "chat_completions" }) },
@@ -57,7 +60,7 @@ function fixture(selectedProvider) {
   const records = new Map(), leases = new Set(), infos = new Map(), handles = new Map();
   const time = new Date("2026-12-03T10:00:00Z");
   let serial = 0;
-  const providers = Object.fromEntries(["playwright", "browserbase"].map(provider => [provider, {
+  const providers = Object.fromEntries(["playwright", "steel"].map(provider => [provider, {
     configured: () => true,
     configurationMessage: "Fixture browser is configured.",
     createProfile: async owner => { calls.push({ name: "profile", provider, owner }); return `${provider}-profile-${++serial}`; },
@@ -71,7 +74,7 @@ function fixture(selectedProvider) {
       const handle = {
         sessionId: id,
         page: { url: "about:blank", title: "", text: "" },
-        viewer: async () => provider === "browserbase" ? "https://www.browserbase.com/live/fixture" : null,
+        viewer: async () => provider === "steel" ? "https://hangar.steel.dev/live#fixture" : null,
         screenshot: async () => { calls.push({ name: "screenshot", provider, id }); return sourceImage; },
         read: async () => { calls.push({ name: "read_page", provider, id, url: handle.page.url }); return { ...handle.page }; },
         action: async action => {
@@ -82,12 +85,12 @@ function fixture(selectedProvider) {
             assert.equal(destination.pathname, "/search");
             assert.equal(destination.searchParams.get("q"), query, "Search terms must survive URL escaping.");
             assert.deepEqual([...destination.searchParams.keys()], ["q"]);
-            handle.page = { url: action.url, title: "GLA8085 search — synthetic fixture", text: `Official GLA University GLA8085 student portal (synthetic fixture): ${loginUrl}`, links: [{ url: loginUrl, label: "GLA University student portal" }] };
+            handle.page = { url: action.url, title: "GLA8085 search â€” synthetic fixture", text: `Official GLA University GLA8085 student portal (synthetic fixture): ${loginUrl}`, links: [{ url: loginUrl, label: "GLA University student portal" }] };
           } else if (action.url === loginUrl) {
-            handle.page = { url: loginUrl, title: "GLA University GLA8085 — synthetic login", text: "GLA8085 student portal. Sign in to view your current semester attendance. Username and password are required." };
+            handle.page = { url: loginUrl, title: "GLA University GLA8085 â€” synthetic login", text: "GLA8085 student portal. Sign in to view your current semester attendance. Username and password are required." };
           } else if (action.url === attendanceUrl) {
             assert.equal(handle.page.url, dashboardUrl, "Attendance access requires the simulated manual sign-in first.");
-            handle.page = { url: attendanceUrl, title: "GLA8085 current semester attendance — synthetic fixture", text: attendanceText };
+            handle.page = { url: attendanceUrl, title: "GLA8085 current semester attendance â€” synthetic fixture", text: attendanceText };
           } else assert.fail(`Unexpected synthetic destination: ${action.url}`);
         },
         observeActivity: async () => {},
@@ -147,7 +150,7 @@ function fixture(selectedProvider) {
   return { calls, requests, records, handles, leases, timers, runtime, execute, resolvedHosts };
 }
 
-for (const provider of ["playwright", "browserbase"]) {
+for (const provider of ["playwright", "steel"]) {
   test(`${provider}: blank tab searches, pauses for manual login, then reuses the same session and authorized attendance task`, async () => {
     const f = fixture(provider);
     const [tool] = await toolsModule.loadBrowserTools(email, agentId, { provider, signal: new AbortController().signal }, { getSession: f.runtime.getBrowserSession, execute: f.execute });
@@ -177,7 +180,7 @@ for (const provider of ["playwright", "browserbase"]) {
 
     // Simulate the user signing in directly in the preserved browser. No
     // credentials are passed to a model, executor action or tool result.
-    f.handles.get(saved.sessionId).page = { url: dashboardUrl, title: "GLA8085 dashboard — synthetic fixture", text: "Signed in. Current semester: 5. Attendance is available." };
+    f.handles.get(saved.sessionId).page = { url: dashboardUrl, title: "GLA8085 dashboard â€” synthetic fixture", text: "Signed in. Current semester: 5. Attendance is available." };
     const continued = continueExecutionScope(scope, followUp);
     tool.setAuthorizedScope(continued);
     const completed = await invoke();

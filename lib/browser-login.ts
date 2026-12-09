@@ -4,7 +4,8 @@ import type { Session } from "next-auth";
 import type { Page, Route } from "playwright";
 import { isAgentId } from "./agent-validation";
 import { browserProviderSchema, BrowserRuntimeError, type BrowserProvider, type BrowserSession } from "./browser-types";
-import type { BrowserLoginChallenge } from "./browser-login-types";
+import type { BrowserLoginChallenge, BrowserLoginPage } from "./browser-login-types";
+import { publicBrowserNavigationUrl } from "./browser-navigation";
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -16,9 +17,9 @@ export type BrowserLoginForm = {
   formIndex: number; usernameIndex: number; passwordIndex: number; submitIndex: number; verificationRequired: boolean;
   captcha?: { inputIndex: number; imageIndex: number; digest: string };
 };
-export type BrowserLoginResult = { session: BrowserSession; submitted: boolean; verificationRequired: boolean; message: string };
+export type BrowserLoginResult = { session: BrowserSession; submitted: boolean; verificationRequired: boolean; message: string; page?: BrowserLoginPage | null };
 export type SubmitBrowserLogin = (email: string, agentId: string, provider: BrowserProvider, input: BrowserLoginCredentials, signal?: AbortSignal) => Promise<BrowserLoginResult>;
-type LoginContext = { session: BrowserSession; readForm(): Promise<BrowserLoginForm | null>; captureCaptcha?(form: BrowserLoginForm): Promise<Uint8Array>; submit(form: BrowserLoginForm, credentials: BrowserLoginCredentials): Promise<{ submitted: boolean; verificationRequired: boolean }> };
+type LoginContext = { session: BrowserSession; readForm(): Promise<BrowserLoginForm | null>; readPage?(): Promise<BrowserLoginPage | null>; captureCaptcha?(form: BrowserLoginForm): Promise<Uint8Array>; submit(form: BrowserLoginForm, credentials: BrowserLoginCredentials): Promise<{ submitted: boolean; verificationRequired: boolean }> };
 type WithSession = <T>(email: string, agentId: string, provider: BrowserProvider, signal: AbortSignal | undefined, run: (context: LoginContext) => Promise<T>) => Promise<T>;
 const stale = () => new BrowserRuntimeError("This sign-in request changed or expired. Ask the agent to check the current login page again.", 409, "BROWSER_LOGIN_STALE");
 const sameForm = (a: BrowserLoginForm, b: BrowserLoginForm) => a.origin === b.origin && a.url === b.url && a.documentId === b.documentId && a.fingerprint === b.fingerprint && a.verificationRequired === b.verificationRequired && a.captcha?.digest === b.captcha?.digest;
@@ -26,6 +27,21 @@ function credentials(input: BrowserLoginCredentials): BrowserLoginCredentials {
   if (!input || typeof input.id !== "string" || !UUID.test(input.id) || typeof input.username !== "string" || !input.username.trim() || input.username.length > 512 || /[\u0000-\u001f\u007f]/.test(input.username) || typeof input.password !== "string" || !input.password || input.password.length > 1024 || /[\u0000\r\n]/.test(input.password)) throw new BrowserRuntimeError("Enter a username and password for this sign-in request.", 400, "BROWSER_LOGIN_INPUT");
   if (input.captcha !== undefined && (typeof input.captcha !== "string" || !input.captcha.trim() || input.captcha.length > 128 || /[\u0000-\u001f\u007f]/.test(input.captcha))) throw new BrowserRuntimeError("Enter the CAPTCHA text shown in this sign-in card.", 400, "BROWSER_LOGIN_INPUT");
   return { id: input.id, username: input.username.trim(), password: input.password, ...(input.captcha === undefined ? {} : { captcha: input.captcha.trim() }) };
+}
+
+/** Display only visible text and routing metadata; never retain submitted secrets. */
+export function sanitizeBrowserPageObservation(raw: BrowserLoginPage | null, secrets: readonly string[] = []): BrowserLoginPage | null {
+  if (!raw || typeof raw.url !== "string" || typeof raw.title !== "string" || typeof raw.text !== "string" || typeof raw.observedAt !== "string") return null;
+  const redactions = [...new Set(secrets.filter(Boolean).flatMap(secret => [secret, encodeURIComponent(secret)]))].sort((a, b) => b.length - a.length);
+  const redact = (value: string) => redactions.reduce((text, secret) => text.split(secret).join("[redacted]"), value);
+  try {
+    const publicUrl = publicBrowserNavigationUrl(redact(raw.url));
+    if (!publicUrl || !/^https:\/\//.test(publicUrl)) return null;
+    const url = new URL(publicUrl); url.search = ""; url.hash = "";
+    if (new Date(raw.observedAt).toISOString() !== raw.observedAt) return null;
+    return { url: url.href, title: redact(raw.title).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300),
+      text: redact(raw.text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ").trim().slice(0, 2000), observedAt: raw.observedAt };
+  } catch { return null; }
 }
 
 export function createBrowserLoginManager(withSession: WithSession, now = () => Date.now()) {
@@ -48,7 +64,7 @@ export function createBrowserLoginManager(withSession: WithSession, now = () => 
         for (const [id, item] of pending) if (item.owner === identity && item.provider === provider) pending.delete(id);
         const id = randomUUID();
         pending.set(id, { owner: identity, provider, sessionId: context.session.sessionId, form, expires: now() + CHALLENGE_TTL_MS });
-        return { id, provider, origin: form.origin, siteLabel: new URL(form.origin).hostname, ...(form.captcha ? { captcha: { kind: "image" as const } } : {}) };
+        return { id, provider, sessionId: context.session.sessionId, origin: form.origin, siteLabel: new URL(form.origin).hostname, ...(form.captcha ? { captcha: { kind: "image" as const } } : {}) };
       });
     },
     async captureCaptcha(email: string, agentId: string, provider: BrowserProvider, id: string, signal?: AbortSignal): Promise<Uint8Array> {
@@ -81,13 +97,67 @@ export function createBrowserLoginManager(withSession: WithSession, now = () => 
         if (!current || !sameForm(challenge.form, current)) throw stale();
         const result = await context.submit(current, values);
         checkOwner(email, agentId, provider, signal);
-        return { session: context.session, ...result, message: result.verificationRequired ? "Complete the website verification in your browser, then continue the agent." : "Sign-in was submitted in your browser. The agent must check whether it succeeded before continuing." };
+        let page: BrowserLoginPage | null | undefined;
+        if (result.submitted && context.readPage) {
+          // Reading is part of the same authorized operation. A failed observation
+          // cannot undo a submission or permit the consumed challenge to be replayed.
+          try { page = sanitizeBrowserPageObservation(await context.readPage(), [values.username, values.password, values.captcha ?? ""]); }
+          catch { page = null; }
+          checkOwner(email, agentId, provider, signal);
+        }
+        const message = result.verificationRequired ? "Complete the website verification in your browser, then continue the agent." : "Sign-in was submitted in your browser. The agent must check whether it succeeded before continuing.";
+        return { session: context.session, ...result, ...(page !== undefined ? { page } : {}),
+          message: page === null ? `${message} The browser page could not be read after submission. Check the selected browser and continue without submitting again.` : message };
       });
     },
   };
 }
 
-// Only bounded form descriptors leave the page. Input values and page text are never returned.
+// Form inspection returns only bounded descriptors; input values are never returned.
+// Opening a clearly labelled login modal needs no model decision. Credential
+// submission remains a separate, owner-bound operation.
+function browserLoginModalCandidates(input: Element[] | Element): { index: number; target: string }[] {
+    const elements = Array.isArray(input) ? input : [input];
+    if (location.protocol !== "https:") return [];
+    const visible = (element: Element) => { const rect = element.getBoundingClientRect(); const style = getComputedStyle(element); return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden"; };
+    return elements.flatMap((element, index) => {
+      const label = (element.textContent || (element as HTMLInputElement).value || element.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+      if (!element.isConnected || !visible(element) || !/^(?:log\s*in|sign\s*in|click\s+to\s+log\s*in)$/i.test(label) || (element as HTMLButtonElement).disabled || element.getAttribute("aria-disabled") === "true") return [];
+      if (element instanceof HTMLButtonElement && element.type !== "button" || element instanceof HTMLInputElement && element.type !== "button") return [];
+      if (!(element instanceof HTMLAnchorElement || element instanceof HTMLButtonElement || element instanceof HTMLInputElement)) return [];
+      const target = element.getAttribute("data-target") || element.getAttribute("data-bs-target") || "";
+      if (!/^#[a-z][a-z0-9_-]{0,99}$/i.test(target)) return [];
+      const modal = document.getElementById(target.slice(1));
+      if (!modal || visible(modal) || !(modal.classList.contains("modal") || modal.getAttribute("role") === "dialog")) return [];
+      if (element instanceof HTMLAnchorElement && ![null, "#", "#!", target].includes(element.getAttribute("href"))) return [];
+      if (element.closest("form")?.querySelector('input[type="password"]')) return [];
+      const forms = [...modal.querySelectorAll("form")].filter(form => form.querySelectorAll('input[type="password"]').length === 1 && [...form.querySelectorAll("input")].some(input => ["text", "email", "tel"].includes(input.type)));
+      return forms.length === 1 ? [{ index, target }] : [];
+    });
+}
+
+export async function revealBrowserLoginModal(page: Page, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
+  const controls = page.locator('[data-toggle="modal"][data-target], [data-bs-toggle="modal"][data-bs-target]');
+  const candidates = await controls.evaluateAll(browserLoginModalCandidates);
+  if (!candidates.length || new Set(candidates.map(candidate => candidate.target)).size !== 1) return false;
+  signal?.throwIfAborted();
+  const candidate = candidates[0];
+  const opener = await controls.nth(candidate.index).elementHandle();
+  if (!opener) return false;
+  try {
+    // Keep the selected node stable across rerenders rather than clicking a
+    // different element that replaces it at the same locator index.
+    const current = await opener.evaluate(browserLoginModalCandidates);
+    if (current.length !== 1 || current[0].target !== candidate.target) return false;
+    signal?.throwIfAborted();
+    await opener.click({ timeout: 5000 });
+    signal?.throwIfAborted();
+    await page.locator(candidate.target).waitFor({ state: "visible", timeout: 5000 });
+    return true;
+  } finally { await opener.dispose(); }
+}
+
 export async function inspectBrowserLoginForm(page: Page): Promise<BrowserLoginForm | null> {
   await page.locator('img[id*="captcha" i], img[alt*="captcha" i], img[src*="captcha" i]').evaluateAll(async elements => {
     const pending = elements.filter(element => { const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility !== "hidden" && !(element as HTMLImageElement).complete; });
@@ -232,6 +302,15 @@ export async function fillBrowserLoginForm(page: Page, expected: BrowserLoginFor
   }
 }
 
+// Route bundles must agree on both exported behavior and its private policies.
+// This contains code and constants only, never a challenge or entered values.
+export const browserLoginImplementationFingerprint = createHash("sha256").update(JSON.stringify([
+  CHALLENGE_TTL_MS, UUID.source, LOGIN_CONTROLS, VERIFICATION_CONTROLS,
+  ...[stale, sameForm, credentials, sanitizeBrowserPageObservation, createBrowserLoginManager,
+    browserLoginModalCandidates, revealBrowserLoginModal, inspectBrowserLoginForm, captchaPixels,
+    captureBrowserCaptchaImage, fillBrowserLoginForm].map(implementation => Function.prototype.toString.call(implementation)),
+])).digest("hex");
+
 const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" };
 export function createBrowserLoginHandler(deps: { getSession(): Promise<Session | null>; getAgent(email: string, id: string): Promise<{ agentId: string } | null>; submit: SubmitBrowserLogin }) {
   return async (request: Request) => {
@@ -251,7 +330,8 @@ export function createBrowserLoginHandler(deps: { getSession(): Promise<Session 
       const agent = await deps.getAgent(email, agentId); if (!agent || agent.agentId !== agentId) throw new BrowserRuntimeError("This agent is unavailable.", 404, "BROWSER_AGENT_NOT_FOUND");
       if (request.signal.aborted) throw new BrowserRuntimeError("Sign-in was stopped.", 499, "BROWSER_CANCELLED");
       const result = await deps.submit(email, agentId, body.provider as BrowserProvider, values, AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]));
-      return Response.json({ browser: result.session, submitted: result.submitted, verificationRequired: result.verificationRequired, message: result.message }, { headers: responseHeaders });
+      return Response.json({ browser: result.session, submitted: result.submitted, verificationRequired: result.verificationRequired, message: result.message,
+        ...(result.page !== undefined ? { page: result.page } : {}) }, { headers: responseHeaders });
     } catch (error) {
       const known = error instanceof BrowserRuntimeError;
       return Response.json({ error: known ? error.message : "Sign-in could not be confirmed. Check the browser before trying again." }, { status: known ? error.status : 503, headers: responseHeaders });

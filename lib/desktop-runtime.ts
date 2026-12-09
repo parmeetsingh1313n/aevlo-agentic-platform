@@ -223,6 +223,25 @@ export function createDesktopRuntime(options: RuntimeOptions) {
       return session(fresh, "running", "A fresh desktop is ready. The previous desktop and its saved files were removed.");
     });
   }
+  async function closeDesktopSession(email: string, agentId: string, signal?: AbortSignal) {
+    return withLease(email, agentId, signal, async (lease, save) => {
+      const record = lease.record;
+      let identities: DesktopProviderInfo[] = [];
+      if (record.sessionId) {
+        try { identities = [await inspect(record, email, agentId)]; }
+        catch (error) { if (safeError(error).code !== "DESKTOP_EXPIRED") throw error; }
+      } else if (record.creationKey) {
+        identities = await provider.find(metadata(email, agentId, record.creationKey));
+        if (!identities.length) throw new DesktopRuntimeError("The earlier desktop creation is unconfirmed. Check its status before deleting this agent.", 409, "DESKTOP_CREATE_UNCERTAIN");
+      }
+      for (const identity of identities) {
+        own(identity, email, agentId); checkSignal(signal);
+        await provider.kill(identity.sessionId); handles.delete(identity.sessionId); viewers.delete(identity.sessionId);
+      }
+      const closed = await save({ sessionId: null, creationKey: null, status: "stopped", startedAt: null, lastActivityAt: null });
+      return session(closed, "stopped", "The desktop is closed.");
+    });
+  }
   async function performDesktopAction(email: string, agentId: string, input: DesktopAction, signal?: AbortSignal): Promise<DesktopActionResult> {
     const parsed = desktopActionSchema.safeParse(input);
     if (!parsed.success) throw new DesktopRuntimeError("This desktop action is invalid.", 400, "DESKTOP_INVALID_ACTION");
@@ -262,7 +281,7 @@ export function createDesktopRuntime(options: RuntimeOptions) {
       checkSignal(signal); const screenshot = await compress(await handle.screenshot()); checkSignal(signal); return screenshot;
     } catch (error) { if (safeError(error).code === "DESKTOP_EXPIRED") return null; throw safeError(error); }
   }
-  return { getDesktopSession, startDesktopSession, reconnectDesktopSession, pauseDesktopSession, resetDesktopSession, performDesktopAction, captureDesktopPreview };
+  return { getDesktopSession, startDesktopSession, reconnectDesktopSession, pauseDesktopSession, resetDesktopSession, closeDesktopSession, performDesktopAction, captureDesktopPreview };
 }
 
 const quoteShell = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -309,4 +328,4 @@ const e2bProvider: DesktopProvider = {
   async kill(id) { await Sandbox.kill(id, providerOptions()); },
 };
 const desktopRuntime = createDesktopRuntime({ store: agentDesktopStore, provider: e2bProvider });
-export const { getDesktopSession, startDesktopSession, reconnectDesktopSession, pauseDesktopSession, resetDesktopSession, performDesktopAction, captureDesktopPreview } = desktopRuntime;
+export const { getDesktopSession, startDesktopSession, reconnectDesktopSession, pauseDesktopSession, resetDesktopSession, closeDesktopSession, performDesktopAction, captureDesktopPreview } = desktopRuntime;
