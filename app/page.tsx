@@ -1,25 +1,112 @@
 import Link from "next/link";
-import { ArrowUpRight, KeyRound } from "lucide-react";
-import { AuthShell } from "@/components/auth/auth-shell";
-import { BrandMark } from "@/components/brand";
-import { authStyles as styles } from "@/components/auth/auth-styles";
+import type { Metadata } from "next";
+import { ArrowDown, ArrowUpRight, Check, Plus } from "lucide-react";
+import { Brand, BrandMark } from "@/components/brand";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { CloudBackdrop } from "@/components/landing/cloud-backdrop";
+import { RoutineDemo } from "@/components/landing/routine-demo";
+import { RoutineShowcase } from "@/components/landing/routine-showcase";
+import { BrowserShowcase } from "@/components/landing/browser-showcase";
+import { IntegrationScene, PlatformStory } from "@/components/landing/landing-interactions";
+import styles from "@/components/landing/landing.module.css";
+
+export const metadata: Metadata = {
+  title: "Aevlo — Make room for your real work.",
+  description: "Your personal AI agents, connected tools and everyday routines, together in one workspace. Explore an example and get started with Aevlo.",
+};
+
+const questions = [
+  ["What is Aevlo?", "Aevlo is a workspace for personal AI agents. Give an agent a task, connect the tools it needs, and turn repeat work into a routine you can review and manage."],
+  ["Does the example use my accounts?", "No. The landing-page example uses sample data and stays in your browser. Nothing is connected, saved to your account or executed. Create an account to use the workspace."],
+  ["When does a routine start running?", "You review the proposed instructions and schedule before saving. New routines save inactive. Activate a saved routine explicitly to enable its schedule; you can inspect its results in History."],
+  ["Which tools can I connect?", "The workspace includes Gmail, Slack, Google Calendar, Notion, GitHub, Google Docs and Reddit. Available actions depend on the permissions and tools connected to your agent."],
+  ["Where does browser work happen?", "Choose Local Playwright or Cloud Steel. Local Playwright runs on the host running Aevlo; Steel provides a hosted browser with a live view. Agent SDK coordinates the conversation and the selected tools."],
+  ["What if a website needs me?", "You can take over when a website needs sign-in or verification. A saved browser routine can stop with a result that needs attention; review that result before a later run."],
+  ["Is Aevlo ready to explore?", "Yes, you can create an account and explore the workspace. Aevlo is an early preview and is still taking shape. This page shows examples of its current workflow."],
+];
 
 export default function Home() {
   return (
-    <AuthShell mode="home">
-      <div className={`${styles.formBody} ${styles.entryBody}`}>
-        <div className={styles.entryMark}><BrandMark /></div>
-        <header className={styles.formHeader}>
-          <h1 className={styles.entryHeading}>Make room for<br />your real work.</h1>
-          <p className={styles.formDescription}>A home for your AI agents and everyday routines. Less repeat work. More of what matters.</p>
+    <div className={styles.landing}>
+      <a className={styles.skip} href="#main-content">Skip to content</a>
+      <main id="main-content">
+      <section className={styles.hero} aria-labelledby="hero-title">
+        <CloudBackdrop />
+        <div className={styles.cloudTint} aria-hidden="true" />
+        <header className={styles.header}>
+          <Brand className={styles.brand} />
+          <nav className={styles.nav} aria-label="Main navigation">
+            <a href="#how-it-works">How it works</a>
+            <a href="#routines">Routines</a>
+            <a href="#browser">Browser</a>
+            <a href="#integrations">Integrations</a>
+          </nav>
+          <div className={styles.headerActions}>
+            <ThemeToggle />
+            <Link href="/sign-in" className={styles.signIn}>Sign in <ArrowUpRight size={15} aria-hidden="true" /></Link>
+          </div>
         </header>
-        <div className={styles.entryActions}>
-          <Link href="/sign-up" className={styles.primaryLink}>Create an account <ArrowUpRight size={18} aria-hidden="true" /></Link>
-          <Link href="/sign-in" className={styles.secondaryLink}>I already have an account</Link>
+        <div className={styles.heroBody}>
+          <div className={styles.heroDemo}><RoutineDemo compact /></div>
+          <div className={styles.heroBottom}>
+            <div className={styles.heroCopy}>
+              <h1 id="hero-title">Make room for<br />your real work.</h1>
+              <p>Your personal agents. Your connected tools. The everyday work that takes care of itself—with you in control.</p>
+              <div className={styles.actions}>
+                <Link href="/sign-up" className={styles.primary}>Create an account <ArrowUpRight size={18} aria-hidden="true" /></Link>
+                <a href="#how-it-works" className={styles.heroExplore}>Explore Aevlo <ArrowDown size={16} aria-hidden="true" /></a>
+              </div>
+            </div>
+          </div>
         </div>
-        <p className={styles.passwordNote}><KeyRound size={14} aria-hidden="true" /> Get started with Google or GitHub.</p>
-        <p className={styles.privacyNote}>Aevlo is taking shape. This is an early preview.</p>
-      </div>
-    </AuthShell>
+      </section>
+        <PlatformStory />
+        <RoutineShowcase />
+        <BrowserShowcase />
+        <section id="integrations" className={styles.integrations} aria-labelledby="integrations-title">
+          <div className={styles.integrationCopy}>
+            <h2 id="integrations-title">Your tools.<br />A shared direction.</h2>
+            <p>Your work already lives in different places. Give your agent the connections it needs, without changing where you work.</p>
+            <ul className={styles.checklist}>
+              <li><Check size={17} aria-hidden="true" /> Choose tools for each agent</li>
+              <li><Check size={17} aria-hidden="true" /> Review instructions before saving</li>
+              <li><Check size={17} aria-hidden="true" /> Keep the results in one history</li>
+            </ul>
+            <Link href="/sign-up" className={styles.textLink}>Bring your work together <ArrowUpRight size={17} aria-hidden="true" /></Link>
+          </div>
+          <IntegrationScene />
+        </section>
+        <section className={styles.controlSection} aria-labelledby="control-title">
+          <div className={styles.controlHeading}>
+            <h2 id="control-title">A little more space.<br />A lot more intention.</h2>
+            <p>Hand off the repeat work. Keep the decisions that matter.</p>
+          </div>
+          <div className={styles.controlRows}>
+            <article><span>Before it runs</span><h3>You set the direction.</h3><p>Describe the task. Answer the missing details. Review the instructions and schedule.</p></article>
+            <article><span>When you are ready</span><h3>You choose to activate.</h3><p>A newly saved routine starts inactive. Enable its schedule when the plan feels right.</p></article>
+            <article><span>After each run</span><h3>You see what happened.</h3><p>Find the outcome in History, including work that was blocked, failed or needs attention.</p></article>
+          </div>
+        </section>
+        <section id="questions" className={styles.questions} aria-labelledby="questions-title">
+          <div><h2 id="questions-title">A few things<br />worth knowing.</h2><p>A clearer picture before you get started.</p></div>
+          <div className={styles.questionList}>
+            {questions.map(([question, answer]) => <details key={question}><summary>{question}<Plus size={19} aria-hidden="true" /></summary><p>{answer}</p></details>)}
+          </div>
+        </section>
+        <section className={styles.closing} aria-labelledby="closing-title">
+          <span className={styles.closingShape} aria-hidden="true" />
+          <span className={styles.closingCorner} aria-hidden="true" />
+          <BrandMark className={styles.closingMark} />
+          <h2 id="closing-title">Give your real work<br />a little more room.</h2>
+          <Link href="/sign-up" className={styles.primary}>Create an account <ArrowUpRight size={18} aria-hidden="true" /></Link>
+          <p>Your next routine starts with a task.</p>
+        </section>
+      </main>
+      <footer className={styles.footer}>
+        <Brand />
+        <p>Personal agents. Thoughtful routines.</p>
+        <Link href="/sign-in">Sign in <ArrowUpRight size={14} aria-hidden="true" /></Link>
+      </footer>
+    </div>
   );
 }

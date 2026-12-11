@@ -1,0 +1,159 @@
+.section { padding: clamp(72px, 8vw, 120px) 24px; color: var(--foreground); background: var(--muted); font-family: var(--font-manrope), sans-serif; }
+.inner { max-width: 1180px; margin: 0 auto; }
+.section *, .section *::before, .section *::after { box-sizing: border-box; }
+.section ::selection { color: var(--foreground); background: color-mix(in srgb, var(--primary) 30%, var(--background)); }
+.section button, .section input, .section select { font: inherit; }
+.section button { cursor: pointer; }
+.section button:disabled { cursor: not-allowed; color: var(--muted-foreground); background: var(--muted); }
+.section button:focus-visible, .section input:focus-visible, .section select:focus-visible, .viewPanel:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.section svg { width: 18px; height: 18px; stroke-width: 1.6; flex: none; }
+.introduction { display: grid; grid-template-columns: 1fr 0.85fr; align-items: end; gap: 64px; margin-bottom: 44px; }
+.introduction h2 { margin: 0; font-family: var(--font-bricolage), sans-serif; font-size: clamp(42px, 5.4vw, 70px); font-weight: 500; line-height: 1.02; letter-spacing: -0.035em; }
+.introduction p { margin: 0 0 16px; font-size: 16px; line-height: 1.75; max-width: 43ch; }
+.introduction .mechanism { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.8; }
+
+.workbench { --routine-peach: color-mix(in srgb, var(--primary) 14%, var(--background)); --routine-sage: color-mix(in srgb, var(--success) 10%, var(--background)); overflow: hidden; border: 1px solid var(--border); border-radius: 16px; background: var(--background); }
+.benchHeader { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 66px; padding: 0 26px; border-bottom: 1px solid var(--border); }
+.templatePicker { display: flex; gap: 20px; }
+.templatePicker button { display: flex; align-items: center; gap: 9px; min-height: 66px; padding: 10px 0; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted-foreground); font-size: 13px; font-weight: 600; }
+.templatePicker button[aria-pressed="true"] { border-bottom-color: var(--primary); color: var(--foreground); }
+.templatePicker button[aria-pressed="true"] svg { color: var(--primary); }
+.workspace { display: grid; grid-template-columns: 290px minmax(0, 1fr); }
+.configuration { min-width: 0; padding: 28px 24px; background: var(--routine-peach); border-right: 1px solid var(--border); }
+.configuration .instruction, .configuration .timezone, .configuration .status, .configuration .review dt { color: color-mix(in srgb, var(--foreground) 76%, var(--routine-peach)); }
+.configuration h3 { margin: 0 0 12px; font-family: var(--font-bricolage), sans-serif; font-size: 25px; font-weight: 500; letter-spacing: -0.025em; }
+.instruction { margin: 0 0 24px; color: var(--muted-foreground); font-size: 12px; line-height: 1.8; }
+.field { display: block; min-width: 0; }
+.field > span, .days legend { display: block; margin-bottom: 8px; font-size: 11px; font-weight: 600; }
+.field select, .field input { display: block; width: 100%; min-height: 42px; border: 1px solid var(--input); border-radius: 8px; padding: 9px 10px; background: var(--background); color: var(--foreground); font-size: 12px; font-variant-numeric: tabular-nums; caret-color: var(--primary); }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; padding: 0; margin: 20px 0; border: 0; }
+.days button { min-width: 0; min-height: 38px; padding: 5px 0; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--muted-foreground); font-size: 9px; }
+.days button[aria-pressed="true"] { color: var(--foreground); border-color: color-mix(in srgb, var(--primary) 60%, var(--border)); background: color-mix(in srgb, var(--primary) 15%, var(--card)); }
+.scheduleFields { display: grid; grid-template-columns: 0.85fr 1.15fr; gap: 10px; margin-top: 20px; }
+.timezone { margin: 9px 0 22px; color: var(--muted-foreground); font-size: 10px; }
+.approval { padding-top: 18px; border-top: 1px solid var(--border); }
+.approvalState { display: block; margin-bottom: 12px; font-size: 12px; font-weight: 600; }
+.workbench[data-approval="active"] .approvalState { color: var(--success); }
+.action, .quietAction { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 42px; padding: 10px 12px; border: 0; border-radius: 8px; font-size: 12px !important; font-weight: 600 !important; }
+.action { color: var(--primary-foreground); background: var(--primary); }
+.quietAction { color: var(--foreground); background: var(--muted); }
+.action:hover { background: color-mix(in srgb, var(--primary) 86%, var(--foreground)); }
+.quietAction:hover { background: var(--secondary); }
+.status { margin: 12px 0 0; font-size: 10px; line-height: 1.7; color: var(--muted-foreground); }
+.review { margin: 0 0 14px; font-size: 11px; line-height: 1.6; }
+.review > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.review dt { color: var(--muted-foreground); }
+.review dd { margin: 0; text-align: right; }
+
+.stage { min-width: 0; }
+.stageToolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 64px; padding: 0 28px; border-bottom: 1px solid var(--border); }
+.tabs { display: flex; align-items: center; gap: 22px; }
+.tabs button { min-height: 64px; padding: 8px 0; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted-foreground); font-size: 12px; }
+.tabs button[aria-selected="true"] { border-bottom-color: var(--primary); color: var(--foreground); font-weight: 600; }
+.viewPanel { min-height: 480px; padding: 30px 28px; }
+.runLayout { display: grid; grid-template-columns: 0.85fr 1.15fr; gap: 32px; }
+.workflow { position: relative; min-width: 0; }
+.workflowItem { position: relative; display: flex; gap: 14px; align-items: flex-start; min-height: 77px; padding-bottom: 22px; }
+.node { position: relative; display: grid; place-items: center; width: 36px; height: 36px; flex: none; border: 1px solid var(--border); border-radius: 50%; color: var(--muted-foreground); background: var(--background); }
+.workflowItem[data-state="complete"] .node { color: var(--success); border-color: var(--success); background: var(--routine-sage); }
+.workflowItem[data-state="current"] .node { color: var(--primary-foreground); border-color: var(--primary); background: var(--primary); }
+.orbiter { position: absolute; inset: -5px; border: 1px dashed var(--primary); border-radius: 50%; animation: orbit 8s linear infinite; }
+.workflowItem strong { display: block; margin: 1px 0 6px; font-size: 12px; line-height: 1.4; font-weight: 600; }
+.workflowItem p { margin: 0; max-width: 24ch; color: var(--muted-foreground); font-size: 10px; line-height: 1.7; }
+.track { position: absolute; top: 18px; bottom: 74px; left: 17px; width: 2px; overflow: hidden; background: var(--border); }
+.track > div { width: 100%; height: 100%; background: var(--primary); transform: scaleY(var(--progress, 0)); transform-origin: top; transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1); }
+.traveler { position: absolute; top: 0; left: 0; width: 2px; height: 20px; background: var(--foreground); animation: travel 2400ms ease-in-out infinite; }
+.playbackStatus { margin: 6px 0 0; max-width: 27ch; color: var(--muted-foreground); font-size: 10px; line-height: 1.7; }
+.workbench[data-playing="false"] .orbiter, .workbench[data-playing="false"] .traveler { animation-play-state: paused; }
+.output { min-width: 0; padding-left: 28px; border-left: 1px solid var(--border); }
+.outputHeader { display: flex; align-items: center; gap: 7px; margin-bottom: 22px; color: var(--muted-foreground); font-size: 10px; }
+.outputHeader > svg { width: 14px; height: 14px; color: var(--primary); }
+.runId { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.output h3, .scheduleView h3 { margin: 0 0 20px; font-family: var(--font-bricolage), sans-serif; font-size: 29px; font-weight: 500; line-height: 1.15; letter-spacing: -0.025em; text-wrap: balance; }
+.outputList { list-style: none; padding: 0; margin: 0; }
+.outputList li { padding: 14px 0; border-bottom: 1px solid var(--border); }
+.outputList li > span { display: block; margin-bottom: 6px; color: var(--muted-foreground); font-size: 10px; }
+.outputList strong { display: block; font-size: 12px; line-height: 1.5; font-weight: 600; }
+.outputList p { margin: 6px 0 0; color: var(--muted-foreground); font-size: 11px; line-height: 1.75; }
+.delivery { display: flex; align-items: center; gap: 7px; margin-top: 20px; min-height: 38px; padding: 10px 12px; border-radius: 8px; background: var(--routine-sage); font-size: 10px; color: color-mix(in srgb, var(--foreground) 76%, var(--routine-sage)); }
+.delivery > svg { width: 14px; height: 14px; }
+.delivery > svg:last-child { margin-left: auto; }
+.output[data-ready="true"] .delivery { color: var(--success); }
+.scheduleView { max-width: 540px; }
+.scheduleView > svg { width: 36px; height: 36px; color: var(--primary); margin-bottom: 22px; }
+.scheduleView h3 { font-size: 40px; }
+.scheduleView > p { margin: 0 0 22px; max-width: 48ch; color: var(--muted-foreground); font-size: 13px; line-height: 1.8; }
+.plan { margin: 0 0 26px; }
+.plan > div { display: grid; grid-template-columns: 100px 1fr; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.6; }
+.plan dt { color: var(--muted-foreground); }
+.plan dd { margin: 0; }
+.history { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--border); }
+.history h4 { margin: 0 0 14px; font-size: 12px; font-weight: 600; }
+.history > p { margin: 0; color: var(--muted-foreground); font-size: 11px; line-height: 1.7; }
+.history > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; font-size: 10px; }
+.history > div > span:last-child { display: inline-flex; align-items: center; gap: 5px; color: var(--success); }
+.history svg { width: 12px; height: 12px; }
+.resultView .output { padding-left: 0; border: 0; max-width: 540px; }
+.resultView .outputList { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+.benchFooter { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 26px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 10px; }
+.benchFooter > span:first-child { display: inline-flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
+.benchFooter svg { width: 13px; height: 13px; }
+
+@keyframes orbit { to { transform: rotate(360deg); } }
+@keyframes travel { 0% { transform: translateY(-20px); } 100% { transform: translateY(330px); } }
+
+@media (max-width: 1050px) {
+  .workspace { grid-template-columns: 250px minmax(0, 1fr); }
+  .configuration { padding: 24px 18px; }
+  .runLayout { grid-template-columns: 1fr; gap: 22px; }
+  .workflow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .workflowItem { display: block; min-height: 130px; padding-bottom: 0; }
+  .workflowItem .node { margin-bottom: 14px; }
+  .workflowItem p { display: none; }
+  .workflowItem strong { font-size: 10px; }
+  .track { top: 17px; bottom: auto; left: 18px; right: 18px; width: auto; height: 2px; }
+  .track > div { transform: scaleX(var(--progress, 0)); transform-origin: left; width: 100%; height: 2px; }
+  .traveler { display: none; }
+  .playbackStatus { grid-column: 1 / -1; margin: 0; max-width: none; }
+  .output { padding: 22px 0 0; border-left: 0; border-top: 1px solid var(--border); }
+  .outputList { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .outputList li:last-child { grid-column: 1 / -1; }
+}
+
+@media (max-width: 760px) {
+  .section { padding: 64px 18px; }
+  .introduction { grid-template-columns: 1fr; gap: 24px; margin-bottom: 32px; }
+  .introduction h2 { font-size: 46px; }
+  .introduction p { max-width: 52ch; font-size: 14px; }
+  .benchHeader { align-items: flex-start; padding: 0 18px; }
+  .templatePicker { width: 100%; gap: 22px; }
+  .templatePicker button { min-height: 58px; font-size: 12px; }
+  .workspace { grid-template-columns: 1fr; }
+  .configuration { border-right: 0; border-bottom: 1px solid var(--border); padding: 24px 20px; }
+  .instruction { max-width: 52ch; }
+  .days button { min-height: 44px; font-size: 11px; }
+  .field select, .field input { font-size: 16px; min-height: 44px; }
+  .scheduleFields { grid-template-columns: 1fr 1fr; }
+  .status { font-size: 11px; }
+  .stageToolbar { padding: 0 20px; gap: 12px; }
+  .tabs { gap: 18px; }
+  .viewPanel { padding: 26px 20px; }
+  .workflow { display: block; }
+  .workflowItem { display: flex; min-height: 78px; gap: 14px; padding-bottom: 18px; }
+  .workflowItem .node { margin-bottom: 0; }
+  .workflowItem strong { font-size: 13px; }
+  .workflowItem p { display: block; max-width: 35ch; font-size: 11px; }
+  .track { top: 18px; bottom: 74px; left: 17px; right: auto; width: 2px; height: auto; }
+  .track > div { height: 100%; transform: scaleY(var(--progress, 0)); transform-origin: top; }
+  .playbackStatus { margin: 8px 0 0; font-size: 11px; }
+  .output h3 { font-size: 29px; }
+  .outputList, .resultView .outputList { grid-template-columns: 1fr; gap: 0; }
+  .outputList li:last-child { grid-column: auto; }
+  .benchFooter { align-items: flex-start; flex-direction: column; gap: 7px; padding: 14px 20px; }
+  .history > div { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbiter, .traveler { animation: none; }
+  .track > div { transition: none; }
+}
