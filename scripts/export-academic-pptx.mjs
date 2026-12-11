@@ -50,9 +50,9 @@ const candidate = path.join(privateDir, "aevlo-academic-candidate.pptx");
 const finalPath = path.join(outputDir, "aevlo-team-16-academic.pptx");
 
 const palette = {
-  white: "#ffffff", dark: "#191c1a", ivory: "#f3f3ec", sage: "#bac8ac", clay: "#a85f43",
-  darkText: "#242b24", darkMuted: "#aeb5ab", lightMuted: "#606a5d",
-  darkLine: "#465043", lightLine: "#c8cebf", darkPanel: "#252c25", lightPanel: "#e7eade",
+  white: "#ffffff", dark: "#29251f", ivory: "#fffbf6", sage: "#d8e3d9", clay: "#8c3620",
+  darkText: "#29251f", darkMuted: "#62554a", lightMuted: "#62554a",
+  darkLine: "#e7b894", lightLine: "#e7b894", darkPanel: "#fff1e1", lightPanel: "#fff1e1",
 };
 const font = { title: "Bricolage Grotesque", body: "Manrope", label: "IBM Plex Mono" };
 const presentation = Presentation.create({ slideSize: { width: 1280, height: 720 } });
@@ -64,13 +64,13 @@ presentation.theme.colorScheme = {
     accent4: palette.lightMuted, accent5: palette.white, accent6: palette.lightMuted,
     bg1: palette.white, bg2: palette.white, tx1: palette.darkText, tx2: palette.darkText,
     dk1: palette.dark, dk2: palette.darkText, lt1: palette.white, lt2: palette.lightPanel,
-    hlink: palette.clay, folHlink: "#526541",
+    hlink: "#ac471a", folHlink: palette.clay,
   },
 };
 
 function colors() {
   return { bg: palette.white, text: palette.darkText, muted: palette.lightMuted,
-    line: palette.lightLine, panel: palette.lightPanel, accent: "#526541" };
+    line: palette.lightLine, panel: palette.lightPanel, accent: "#ac471a" };
 }
 function text(scope, name, value, x, y, w, h, options = {}) {
   const shape = scope.shapes.add({ name, geometry: "textbox", position: { left: x, top: y, width: w, height: h },
@@ -352,6 +352,11 @@ for (const [index, datum] of content.entries()) {
 }
 
 await (await PresentationFile.exportPptx(presentation)).save(candidate);
+const styled = spawnSync(python, [path.join(root, "scripts/style-academic-pptx.py"), candidate,
+  "--output", candidate, "--report", path.join(privateDir, "orange-style.json")], {
+  shell: false, encoding: "utf8", windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+});
+if (styled.status !== 0) throw new Error(styled.error?.message || styled.stderr || styled.stdout || "Orange slide styling failed");
 // The checker needs the exact final content as its evidence, rather than a stale outline.
 await writeFile(path.join(privateDir, "content.json"), JSON.stringify({ slides: content, team }, null, 2));
 if (process.argv.includes("--candidate-only")) {

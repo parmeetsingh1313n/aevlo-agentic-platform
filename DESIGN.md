@@ -80,3 +80,11 @@ Saved Schedule entries use seven named weekday controls in an equal-column grid,
 - Keep unavailable integrations and schedules truthful and visibly disabled.
 - Use short 150–250ms state transitions and respect reduced motion.
 - Avoid decorative motion, gradient lettering, fabricated metrics and ambiguous icon-only controls.
+
+## Public landing page
+
+The marketing page at `/` expands the Nimbus Grid composition while preserving Aevlo's semantic palette and local fonts. Large Bricolage headings, Manrope prose and IBM Plex Mono data keep the page related to the workspace. Peach and sage surfaces are scoped to landing sections, with explicit dark-theme counterparts. The closing section uses an ivory surface, terracotta top rule, pale angled corner shape and small corner accents.
+
+The hero uses a local, pre-rendered H.264 cloud video, with a smaller mobile asset and a WebP poster. Duplicate captured frames are removed and an eased crossfade is baked into a 30 fps loop. One shared download feeds two layers; a brief overlap hides browser restart seeks, and the standby decoder stays paused between handoffs. No live shader or per-frame React work is required. Cloud playback stops offscreen or when the document is hidden; reduced motion, reduced data and slow connections use the poster.
+
+Desktop story panels use a continuous sticky scroll stack and cover earlier panels completely. Mobile and reduced-motion layouts use natural document flow. Routine and browser previews loop through illustrative stages only while visible. Tabs, workflow stages, integration marks and the center cube remain interactive; playback toolbars, counters and helper labels are absent. Editable routines retain separate review, save inactive and activate actions, and examples do not imply account execution.
