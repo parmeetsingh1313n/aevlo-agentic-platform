@@ -24,7 +24,7 @@ function executionTimeoutMs(claim: ClaimedRoutineRun): number {
   const routine = claim.routine;
   if (!routine?.browser) return 50_000;
   const savedSeconds = routine.browser.timeoutSeconds;
-  const seconds = Number.isFinite(savedSeconds) ? Math.min(600, Math.max(30, savedSeconds)) : 180;
+  const seconds = Number.isFinite(savedSeconds) ? Math.min(900, Math.max(30, savedSeconds)) : 300;
   return seconds * 1000 + 45_000 + (routine.tools?.length ? 120_000 : 0);
 }
 

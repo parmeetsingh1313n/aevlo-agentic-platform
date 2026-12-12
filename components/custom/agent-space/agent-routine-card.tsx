@@ -11,6 +11,7 @@ import { routineScheduleIssues } from "@/lib/routine-schedule-editor";
 import { routineEditDraftIssues, routineFeedbackDraft, ROUTINE_EDIT_FEEDBACK_EVENT } from "@/lib/agent-routine-feedback-client";
 import type { RoutineEditFeedback } from "@/lib/agent-routine-feedback";
 import { RoutineScheduleEditor, RoutineWeekdayBoxes } from "./routine-schedule-editor";
+import { RoutineBrowserBindingEditor } from "./routine-browser-binding-editor";
 import styles from "./agent-routine-card.module.css";
 import editorStyles from "./routine-schedule-editor.module.css";
 
@@ -44,7 +45,10 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
   const [local, setLocal] = useState({ id: routine.id, schedule: routine.schedule, browser: routine.browser, edited: false });
   const schedule = local.id === routine.id && local.edited ? local.schedule : saved && current ? current.schedule : routine.schedule;
   const browser = local.id === routine.id && local.edited ? local.browser : displayed.browser;
-  const browserErrors = browser && !routineBrowserSchema.safeParse(browser).success ? ["Use 1–60 planning/actions and a time limit of 30–600 seconds."] : [];
+  const browserValidation = browser ? routineBrowserSchema.safeParse(browser) : undefined;
+  const browserInvalid = Boolean(browserValidation && !browserValidation.success);
+  const browserErrors = browserValidation && !browserValidation.success && browserValidation.error.issues.some((issue) => issue.path[0] !== "binding")
+    ? ["Use 1–60 planning/actions and a time limit of 30–900 seconds."] : [];
   const scheduleChanged = !sameRoutineSchedule(schedule, saved && current ? current.schedule : routine.schedule);
   const draft = { ...routine, schedule, browser };
   if (!browser) delete draft.browser;
@@ -110,10 +114,26 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
         <div className={editorStyles.fields}>
           <label className={editorStyles.wide}><span>Browser method</span><select value={browser.provider} disabled={disabled || checking || Boolean(records.busy)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, provider: event.target.value as RoutineBrowser["provider"] }, edited: true })}><option value="steel">Cloud Steel</option><option value="playwright">Local Playwright</option></select></label>
           <label><span>Maximum planning/actions</span><input type="number" min={1} max={60} step={1} value={browser.maxActions} disabled={disabled || checking || Boolean(records.busy)} aria-invalid={Boolean(browserErrors.length)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, maxActions: Number(event.target.value) }, edited: true })} /></label>
-          <label><span>Time limit (seconds)</span><input type="number" min={30} max={600} step={1} value={browser.timeoutSeconds} disabled={disabled || checking || Boolean(records.busy)} aria-invalid={Boolean(browserErrors.length)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, timeoutSeconds: Number(event.target.value) }, edited: true })} /></label>
+          <label><span>Time limit (seconds)</span><input type="number" min={30} max={900} step={1} value={browser.timeoutSeconds} disabled={disabled || checking || Boolean(records.busy)} aria-invalid={Boolean(browserErrors.length)} onChange={(event) => updateLocal({ id: routine.id, schedule, browser: { ...browser, timeoutSeconds: Number(event.target.value) }, edited: true })} /></label>
         </div>
-        <p className={editorStyles.hint}>{browser.provider === "steel" ? "Cloud Steel uses this agent’s saved browser profile." : "Local Playwright runs on the app host and must be enabled there."} Each run uses the reviewed method.</p>
+        <p className={editorStyles.hint}>{browser.provider === "steel" ? "Cloud Steel uses this agent’s private saved browser profile." : "Local Playwright runs on the app host and must be enabled there."} Each run uses the reviewed method.</p>
         {browserErrors.map((message) => <p key={message} className={styles.error} role="alert">{message}</p>)}
+        <RoutineBrowserBindingEditor binding={browser.binding} disabled={disabled || checking || Boolean(records.busy)} onChange={(binding) => {
+          const next = { ...browser };
+          if (binding) next.binding = binding;
+          else delete next.binding;
+          updateLocal({ id: routine.id, schedule, browser: next, edited: true });
+        }} />
+      </div>}
+      {browser?.binding && (saved || !agentId) && <div className={styles.instructions}>
+        <h4>Website binding</h4>
+        <dl className={styles.schedule}>
+          <div><dt>Website</dt><dd>{browser.binding.websiteUrl}</dd></div>
+          <div><dt>Scope</dt><dd>{browser.binding.scope}</dd></div>
+          <div><dt>Confirmation</dt><dd>{browser.binding.confirmation.text}</dd></div>
+          {browser.binding.confirmation.url && <div><dt>Exact URL</dt><dd>{browser.binding.confirmation.url}</dd></div>}
+          {browser.binding.inputs?.map((input) => <div key={input.name}><dt>{input.name}</dt><dd>{input.source === "scheduled_date" ? "Scheduled run date" : input.value}</dd></div>)}
+        </dl>
       </div>}
       <div className={styles.instructions}>
         <h4>Instructions</h4>
@@ -122,7 +142,7 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
       <p className={styles.notice}>{saved ? current?.isActive ? "Active. Runs in the background at the saved schedule." : "Saved and inactive. Activate it in Schedule when you’re ready." : "This draft is not saved or scheduled. Create it, then activate it in Schedule."}{saved && scheduleChanged ? " Schedule changes are not saved yet." : ""}</p>
       {browser && <p className={editorStyles.hint}>Activate and Run now authorize the saved browser instructions, including website actions.</p>}
       {agentId && <div className={styles.actions}>
-        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || Boolean(browserErrors.length) || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoaderCircle size={15} className={styles.spinner} aria-hidden="true" />}{saving ? "Saving…" : action}</Button>}
+        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || browserInvalid || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoaderCircle size={15} className={styles.spinner} aria-hidden="true" />}{saving ? "Saving…" : action}</Button>}
         {saved && scheduleChanged && <Button type="button" variant="ghost" className={styles.save} disabled={disabled || Boolean(records.busy)} onClick={() => updateLocal({ id: routine.id, schedule: current!.schedule, browser: current!.browser, edited: false })}>Cancel changes</Button>}
         {!saved && checking && <p className={styles.notice} role="status">Checking saved routines and tool access…</p>}
         {!routine.edit && !saved && !checking && !toolsReady && <p className={styles.notice}>Enable and connect the required tools below before saving this routine.</p>}

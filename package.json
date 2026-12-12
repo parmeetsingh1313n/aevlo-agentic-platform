@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "node --require ./scripts/development-env.cjs ./node_modules/next/dist/bin/next dev",
     "build": "next build",
+    "build:worker": "node scripts/build-worker.mjs",
+    "start:worker": "node build/worker/index.mjs",
     "start": "next start",
     "lint": "eslint .",
     "test": "node --test tests/*.test.mjs",

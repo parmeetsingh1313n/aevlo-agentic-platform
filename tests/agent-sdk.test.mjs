@@ -881,7 +881,7 @@ test("strict native optional schedule fields accept null without persisting it a
 });
 
 test("native and text routine proposals preserve reviewed browser choices while only native nulls normalize", async () => {
-  const defaults = { provider: "steel", maxActions: 28, timeoutSeconds: 180 };
+  const defaults = { provider: "steel", maxActions: 28, timeoutSeconds: 300 };
   const local = { provider: "playwright", maxActions: 40, timeoutSeconds: 300 };
   for (const [browser, expected] of [[null, undefined], [{}, defaults], [{ provider: null, maxActions: null, timeoutSeconds: null }, defaults], [local, local]]) {
     const f = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine, browser })));
@@ -899,6 +899,31 @@ test("native and text routine proposals preserve reviewed browser choices while 
     const invalid = fixture(async () => Response.json(completion(JSON.stringify({ ...routineInput, routine: { ...routineInput.routine, browser } }))));
     await expectSafeError(() => invalid.execute(saved, messages, signal(), [], planningContext), 502);
   }
+});
+
+test("native website bindings strip only nullable optional fields and expose representable strict schemas", async () => {
+  const binding = { websiteUrl: "https://example.com/status", allowedOrigins: null, scope: "Submit only the reviewed status.",
+    inputs: [{ name: "status", source: "fixed", value: "Available" }, { name: "date", source: "scheduled_date", value: null }],
+    confirmation: { text: "Status saved", url: null } };
+  const f = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine,
+    browser: { provider: null, maxActions: null, timeoutSeconds: null, binding } })));
+  const reply = await f.execute(saved, messages, signal(), [], planningContext);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.routine.browser)), { provider: "steel", maxActions: 28, timeoutSeconds: 300,
+    binding: { websiteUrl: binding.websiteUrl, scope: binding.scope, inputs: [{ name: "status", source: "fixed", value: "Available" }, { name: "date", source: "scheduled_date" }], confirmation: { text: "Status saved" } } });
+  assert.equal(f.requests.length, 1);
+  const schema = f.requests[0].body.tools.find(({ function: fn }) => fn.name === "propose_routine").function.parameters;
+  assert.match(JSON.stringify(schema.properties.browser), /allowedOrigins/);
+  assert.match(JSON.stringify(schema.properties.browser), /scheduled_date/);
+  assert.match(JSON.stringify(schema.properties.browser), /confirmation/);
+  for (const optional of [{ ...binding, inputs: null }, { ...binding, inputs: [] }]) {
+    const empty = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine, browser: { binding: optional } })));
+    const draft = (await empty.execute(saved, messages, signal(), [], planningContext)).routine;
+    assert.deepEqual(draft.browser.binding.inputs === undefined ? undefined : JSON.parse(JSON.stringify(draft.browser.binding.inputs)), optional.inputs ?? undefined);
+  }
+  const invalid = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine,
+    browser: { binding: { ...binding, inputs: [{ name: "status", source: "fixed", value: null }] } } })));
+  await expectSafeError(() => invalid.execute(saved, messages, signal(), [], planningContext), 502);
+  assert.equal(invalid.requests.length, 1);
 });
 
 test("routine and suggestion JSON fallback envelopes retain the same catalog validation as native planning tools", async () => {

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { ToolCatalogItem } from "./tool-catalog";
+import { routineBrowserSchema, nativeRoutineBrowserBindingSchema } from "./routine-browser-binding";
+export { routineBrowserSchema } from "./routine-browser-binding";
 
 export function validTimezone(value: string): boolean {
   if (!value || value.length > 100) return false;
@@ -36,11 +38,6 @@ export const toolSuggestionInputSchema = z.object({
   slug: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
   reason: z.string().trim().min(1).max(500),
 }).strict();
-export const routineBrowserSchema = z.object({
-  provider: z.enum(["steel", "playwright"]).default("steel"),
-  maxActions: z.number().int().min(1).max(60).default(28),
-  timeoutSeconds: z.number().int().min(30).max(600).default(180),
-}).strict();
 export const routineDraftSchema = z.object({
   name: z.string().trim().min(1).max(120),
   goal: z.string().trim().min(1).max(1000),
@@ -57,6 +54,7 @@ export const nativeRoutineDraftSchema = routineDraftSchema.extend({
     provider: routineBrowserSchema.shape.provider.nullable(),
     maxActions: routineBrowserSchema.shape.maxActions.nullable(),
     timeoutSeconds: routineBrowserSchema.shape.timeoutSeconds.nullable(),
+    binding: nativeRoutineBrowserBindingSchema.nullable().optional(),
   }).strict().nullable().optional(),
   schedule: z.object({
     ...routineScheduleSchema.shape,
@@ -70,6 +68,19 @@ export const nativeRoutineDraftSchema = routineDraftSchema.extend({
   }).strict().superRefine(validateScheduleFields),
   tools: routineDraftSchema.shape.tools.default([]),
 });
+/** Normalize native optional nulls before validating the saved draft contract. */
+export function normalizeNativeRoutineDraft(input: z.infer<typeof nativeRoutineDraftSchema>): RoutineDraft {
+  const { repeatEvery, endDate, ...schedule } = input.schedule;
+  const { browser, ...routine } = input;
+  const binding = browser?.binding;
+  const browserFields = browser ? Object.fromEntries(Object.entries(browser).filter(([key, value]) => key !== "binding" && value != null)) : undefined;
+  return routineDraftSchema.parse({ ...routine, ...(browserFields ? { browser: { ...browserFields, ...(binding ? { binding: {
+    websiteUrl: binding.websiteUrl, scope: binding.scope,
+    ...(binding.allowedOrigins != null ? { allowedOrigins: binding.allowedOrigins } : {}),
+    ...(binding.inputs != null ? { inputs: binding.inputs.map(({ value, ...input }) => ({ ...input, ...(value != null ? { value } : {}) })) } : {}),
+    confirmation: { text: binding.confirmation.text, ...(binding.confirmation.url != null ? { url: binding.confirmation.url } : {}) },
+  } } : {}) } } : {}), schedule: { ...schedule, ...(repeatEvery != null ? { repeatEvery } : {}), ...(endDate != null ? { endDate } : {}) } });
+}
 export const routineToolInputSchema = z.object({
   response: z.string().trim().min(1).max(2000),
   routine: routineDraftSchema,
@@ -145,7 +156,8 @@ export function describeRoutineSchedule(schedule: RoutineSchedule): string {
   return `${frequency}${repeat}; starts ${schedule.startDate} at ${schedule.time}, ${schedule.timezone}${schedule.endDate ? `; ends ${schedule.endDate} (inclusive)` : ""}`;
 }
 export function formatRoutinePrompt(routine: RoutineProposal): string {
-  return `Routine draft (not saved or scheduled): ${routine.name}\nGoal: ${routine.goal}\nInstructions: ${routine.instructions}\nSchedule: ${describeRoutineSchedule(routine.schedule)}${routine.browser ? `\nBrowser: ${routine.browser.provider === "steel" ? "Cloud Steel" : "Local Playwright"}; maximum ${routine.browser.maxActions} planning/actions; ${routine.browser.timeoutSeconds} seconds` : ""}\nRequired tools: ${routine.tools.map((tool) => `${tool.name}: ${tool.reason}`).join("; ") || "None"}`;
+  const binding = routine.browser?.binding;
+  return `Routine draft (not saved or scheduled): ${routine.name}\nGoal: ${routine.goal}\nInstructions: ${routine.instructions}\nSchedule: ${describeRoutineSchedule(routine.schedule)}${routine.browser ? `\nBrowser: ${routine.browser.provider === "steel" ? "Cloud Steel" : "Local Playwright"}; maximum ${routine.browser.maxActions} planning/actions; ${routine.browser.timeoutSeconds} seconds` : ""}${binding ? `\nWebsite: ${binding.websiteUrl}\nWebsite scope: ${binding.scope}\nConfirmation: ${binding.confirmation.text}${binding.confirmation.url ? ` at ${binding.confirmation.url}` : ""}\nInputs: ${(binding.inputs ?? []).map(input => `${input.name}: ${input.source === "scheduled_date" ? "reserved occurrence date" : input.value}`).join("; ") || "None"}` : ""}\nRequired tools: ${routine.tools.map((tool) => `${tool.name}: ${tool.reason}`).join("; ") || "None"}`;
 }
 export function formatSuggestionPrompt(tools: ToolSuggestion[]): string {
   return `Suggested integrations (connection status must be checked):\n${tools.map((tool) => `- ${tool.name}: ${tool.reason}`).join("\n")}`;

@@ -16,6 +16,8 @@ test("manual browser drafts prefill requested time and provider without scheduli
   assert.equal(draft.schedule.frequency, "once");
   assert.equal(draft.schedule.timezone, "Asia/Kolkata");
   assert.equal(draft.browser.provider, "steel");
+  assert.equal(draft.browser.timeoutSeconds, 300);
+  assert.equal(Object.hasOwn(draft.browser, "binding"), false);
   assert.equal(draft.tools.length, 0);
   assert.equal(draft.isActive, undefined);
   assert.equal(draft.executionTask, undefined);

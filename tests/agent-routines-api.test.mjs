@@ -198,6 +198,6 @@ test("routine comparison ignores JSONB key order and weekday order without ignor
   assert.equal(sameRoutineFields(reordered, record), true); assert.equal(sameRoutineFields({ ...reordered, name: "Another" }, record), false);
 });
 test("routine bodies are bounded even without a trusted Content-Length", async () => {
-  const { handlers, calls } = fixture(); const response = await handlers.POST(new Request("https://workspace.test/api/agent/routines", { method: "POST", body: "x".repeat(20_001) }));
+  const { handlers, calls } = fixture(); const response = await handlers.POST(new Request("https://workspace.test/api/agent/routines", { method: "POST", body: "x".repeat(384 * 1024 + 1) }));
   assert.equal(response.status, 413); assert.ok(!calls.some(([name]) => name === "create"));
 });

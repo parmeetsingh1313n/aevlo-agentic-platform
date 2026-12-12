@@ -6,7 +6,6 @@ import { getAgentToolsForUser, listToolCatalog } from "@/db/tools";
 import { authorizeRoutineRunDispatch, type ClaimedRoutineRun } from "@/db/routine-runs";
 import { createAgentChatToolsLoader, type AgentChatTools } from "./agent-chat-tools";
 import { AgentChatError } from "./agent-chat-validation";
-import { createExecutionScope } from "./agent-execution-scope";
 import { routineBrowserSchema, type RoutineBrowser } from "./agent-routine";
 import { executeAgentChat, type AgentExecutorReply, type ExecutableAgent } from "./agent-sdk";
 import { browserLoginChallengeSchema, type BrowserLoginChallenge } from "./browser-login-types";
@@ -17,6 +16,7 @@ import { BrowserRuntimeError, type BrowserProvider, type BrowserSession } from "
 import { adaptSessionTools, ComposioError, getAgentToolSession, readAgentToolConnections, type ToolExecutionPolicy } from "./composio";
 import type { ScheduledAgentContext } from "./scheduled-agent";
 import type { ToolCatalogItem } from "./tool-catalog";
+import { prepareRoutineBrowserTask } from "./routine-browser-binding";
 
 const BROWSER_DELIVERY_TIMEOUT_MS = 120_000;
 const browserTools = new Set(["browser_task", "local_browser_task", "cloud_browser_task"]);
@@ -110,6 +110,15 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
     if (required.length !== claim.routine.tools.length) return { status: "blocked", error: "The saved routine's integration requirements are invalid.", code: "ROUTINE_TOOLS_INVALID" };
     const browser = claim.routine.browser == null ? undefined : routineBrowserSchema.safeParse(claim.routine.browser);
     if (browser && !browser.success) return { status: "blocked", error: "The saved routine's browser provider or execution limits are invalid. Review its browser settings.", code: "ROUTINE_BROWSER_INVALID" };
+    let preparedBrowser: ReturnType<typeof prepareRoutineBrowserTask> | undefined;
+    if (browser?.success) {
+      try {
+        preparedBrowser = prepareRoutineBrowserTask(claim.routine.instructions, browser.data, new Date(claim.scheduledFor), claim.routine.schedule.timezone);
+      } catch {
+        return { status: "blocked", error: "The saved website binding or occurrence inputs are invalid. Review the target, scope, inputs and confirmation before running this routine.", code: "ROUTINE_BROWSER_BINDING_INVALID" };
+      }
+    }
+    const instructions = preparedBrowser?.task ?? claim.routine.instructions;
     let tools: Tool[] = [];
     if (required.length) {
       const catalog = await deps.getCatalog();
@@ -132,9 +141,9 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
         status: "blocked", error: "The routine's selected browser is unavailable. Configure that provider on the app host before running this occurrence.", code: "ROUTINE_BROWSER_UNAVAILABLE",
       };
       await authorize("model");
-      const raw = await deps.executeBrowser(claim.routine.instructions, {
+      const raw = await deps.executeBrowser(instructions, {
         email: claim.userEmail, agentId: claim.agentId, provider: settings.provider, signal, scheduled: true,
-        authorizedScope: createExecutionScope([claim.routine.instructions]), beforeAction: () => authorize("external"),
+        authorizedScope: preparedBrowser!.authorizedScope, binding: preparedBrowser?.binding, beforeAction: () => authorize("external"),
         maxActions: settings.maxActions, timeoutSeconds: settings.timeoutSeconds,
       });
       const receipt = checkedScheduledBrowserResult(raw, settings);
@@ -154,7 +163,7 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
     }
     actionSignal = browserResult ? AbortSignal.any([signal, AbortSignal.timeout(BROWSER_DELIVERY_TIMEOUT_MS)]) : signal;
     await authorize("model");
-    const result = await deps.execute(agent, [{ role: "user", content: claim.routine.instructions }], actionSignal, tools, undefined, {
+    const result = await deps.execute(agent, [{ role: "user", content: instructions }], actionSignal, tools, undefined, {
       routineName: claim.routine.name, goal: claim.routine.goal, scheduledFor: new Date(claim.scheduledFor).toISOString(),
       timezone: claim.routine.schedule.timezone, requiredToolkits: required, beforeExternalAction: () => authorize("external"),
       ...(browserResult ? { browserResult } : {}),

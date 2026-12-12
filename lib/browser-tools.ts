@@ -12,8 +12,10 @@ import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "./browse
 import { publicBrowserNavigationUrl, suppliedBrowserNavigationUrl } from "./browser-navigation";
 import { browserActionSchema, browserProviderSchema, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserRuntimeError,
   type BrowserAction, type BrowserActionResult, type BrowserProvider } from "./browser-types";
-import { getBrowserSession, performBrowserAction, startBrowserSession, closeBrowserSession, prepareBrowserLogin, revealBrowserLoginForm, observeCurrentBrowserPage } from "./browser-runtime";
+import { getBrowserSession, performBrowserAction, startBrowserSession, closeBrowserSession, prepareBrowserLogin, revealBrowserLoginForm, observeCurrentBrowserPage, verifyBrowserConfirmation } from "./browser-runtime";
 import { withBrowserTaskLease } from "./browser-task-lease";
+import type { ResolvedRoutineBrowserBinding } from "./routine-browser-binding";
+import { browserBindingAllowsUrl, verifyRoutineBrowserConfirmation } from "./routine-browser-verification";
 
 export const BROWSER_TASK_MAX_STEPS = 28;
 export const BROWSER_TASK_TIMEOUT_MS = 900_000;
@@ -65,11 +67,13 @@ type Dependencies = {
   next: (input: BrowserModelInput) => Promise<unknown>;
   prepareLogin?: typeof prepareBrowserLogin;
   revealLogin?: typeof revealBrowserLoginForm;
+  verifyConfirmation?: typeof verifyBrowserConfirmation;
 };
 export type BrowserTaskContext = {
   email: string; agentId: string; provider: BrowserProvider; signal: AbortSignal;
   authorizedScope?: string; scheduled?: boolean; beforeAction?: () => Promise<void>;
   maxActions?: number; timeoutSeconds?: number;
+  binding?: ResolvedRoutineBrowserBinding;
 };
 
 class BrowserPlanningError extends Error {
@@ -197,8 +201,11 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
     if (!parsed.success || !browserProviderSchema.safeParse(context.provider).success) return { ...base, resultType: "blocked", response: "Provide a specific task and choose an available browser first." };
     if (!context.authorizedScope?.trim()) return { ...base, resultType: "blocked", response: "The original authorized task is unavailable. Send your task again and choose how it should run." };
     if (context.scheduled && (!context.beforeAction || !Number.isInteger(context.maxActions) || context.maxActions! < 1 || context.maxActions! > 60 ||
-      !Number.isInteger(context.timeoutSeconds) || context.timeoutSeconds! < 30 || context.timeoutSeconds! > 600)) return {
+      !Number.isInteger(context.timeoutSeconds) || context.timeoutSeconds! < 30 || context.timeoutSeconds! > 900)) return {
       ...base, resultType: "blocked", response: "The saved browser routine needs valid action and time limits before it can run.",
+    };
+    if (context.binding && (!context.scheduled || !browserBindingAllowsUrl(context.binding, context.binding.websiteUrl))) return {
+      ...base, resultType: "blocked", response: "The routine's authorized website binding is invalid. Review it before running again.",
     };
     const maxSteps = context.scheduled ? context.maxActions! : BROWSER_TASK_MAX_STEPS;
     const lock = `${context.email.trim().toLowerCase()}\n${context.agentId}`;
@@ -206,6 +213,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
     taskLocks.add(lock);
     let actions = 0;
     let actionInFlight = false;
+    let possibleSubmission = false;
     const previousActions: string[] = [];
     const observedUrls = new Set<string>();
     const observedLinks = new Set<string>();
@@ -216,8 +224,21 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
     let stage = "session";
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(context.scheduled ? context.timeoutSeconds! * 1000 : BROWSER_TASK_TIMEOUT_MS)]);
     const result = (resultType: BrowserTaskResult["resultType"], response: string, extra: Partial<BrowserTaskResult> = {}): BrowserTaskResult => ({ provider: context.provider, resultType, response, actions, ...extra });
+    const boundPageAllowed = async () => {
+      if (!context.binding) return true;
+      await context.beforeAction?.();
+      signal.throwIfAborted();
+      stage = "read_page";
+      const current = await dependencies.act(context.email, context.agentId, context.provider, { type: "read_page" }, signal);
+      signal.throwIfAborted();
+      return browserBindingAllowsUrl(context.binding, current.url);
+    };
+    const outsideWebsite = () => result(possibleSubmission ? "uncertain" : "blocked",
+      "The browser left the routine's authorized website. No further action was dispatched. Review any submitted work before running again.");
     const loginCard = async () => {
-      if (!dependencies.prepareLogin) return null;
+      // A new handoff cannot reconcile a submitted action. Keep reading and
+      // planning for confirmation without preparing another credential card.
+      if (!dependencies.prepareLogin || context.binding && possibleSubmission) return null;
       stage = "prepare_login";
       try {
         const browserLogin = await dependencies.prepareLogin(context.email, context.agentId, context.provider, signal);
@@ -242,6 +263,16 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
       const started = await dependencies.start(context.email, context.agentId, context.provider, signal);
       actionInFlight = false;
       if (started.provider !== context.provider || started.status !== "running" || !started.sessionId) return result("blocked", "The selected browser did not become ready. Review its status before continuing.");
+      if (context.binding) {
+        await context.beforeAction?.();
+        signal.throwIfAborted();
+        stage = "action";
+        actionInFlight = true;
+        await dependencies.act(context.email, context.agentId, context.provider, { type: "open_url", url: context.binding.websiteUrl }, signal);
+        actionInFlight = false;
+        actions++;
+        previousActions.push(`Opened ${new URL(context.binding.websiteUrl).origin}`);
+      }
       for (let step = 0; step < maxSteps; step++) {
         if (signal.aborted) throw new Error("Browser task stopped.");
         await context.beforeAction?.();
@@ -249,6 +280,8 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         stage = "read_page";
         const page = await dependencies.act(context.email, context.agentId, context.provider, { type: "read_page" }, signal);
         const url = safeObservedUrl(page.url);
+        if (context.binding && !browserBindingAllowsUrl(context.binding, url)) return result(possibleSubmission ? "uncertain" : "blocked",
+          "The browser left the routine's authorized website. No further action was dispatched. Review any submitted work before running again.");
         if (url) observedUrls.add(url);
         const links = (page.links ?? []).slice(0, 80).map((link) => ({ url: safeObservedUrl(link.url), label: typeof link.label === "string" ? link.label.slice(0, 160) : "" })).filter((link) => link.url && link.label);
         for (const link of links) observedLinks.add(link.url);
@@ -275,8 +308,9 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         // returning needs_login or consume a planning request first.
         const signIn = await loginCard();
         if (signIn) return signIn;
-        if (!loginModalCheckedUrls.has(url) && dependencies.revealLogin && dependencies.prepareLogin && url) {
+        if ((!context.binding || !possibleSubmission && actions < maxSteps) && !loginModalCheckedUrls.has(url) && dependencies.revealLogin && dependencies.prepareLogin && url) {
           loginModalCheckedUrls.add(url);
+          if (!await boundPageAllowed()) return outsideWebsite();
           await context.beforeAction?.();
           signal.throwIfAborted();
           stage = "open_login";
@@ -298,6 +332,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
           stage = "screenshot";
           const screenshot = await dependencies.act(context.email, context.agentId, context.provider, { type: "screenshot" }, signal);
           const screenshotUrl = safeObservedUrl(screenshot.url);
+          if (context.binding && (screenshot.url ? !browserBindingAllowsUrl(context.binding, screenshot.url) : !await boundPageAllowed())) return outsideWebsite();
           if (screenshotUrl) observedUrls.add(screenshotUrl);
           image = boundedScreenshot(screenshot);
         }
@@ -305,7 +340,8 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         let next: unknown;
         try {
           next = await dependencies.next({
-            task: parsed.data.task, authorizedScope: context.authorizedScope, provider: context.provider,
+            task: context.binding ? `${parsed.data.task}\nComplete only after the page shows this required confirmation: ${JSON.stringify(context.binding.confirmation.text)}.${context.binding.confirmation.url ? ` The resulting URL must be ${context.binding.confirmation.url}.` : ""}` : parsed.data.task,
+            authorizedScope: context.authorizedScope, provider: context.provider,
             screenshot: image.data, screenshotWidth: image.width, screenshotHeight: image.height,
             page: { url, title: typeof page.title === "string" ? page.title.slice(0, 300) : "", text: typeof page.text === "string" ? page.text.slice(0, MAX_PAGE_TEXT) : "", links },
             visual, scheduled: context.scheduled,
@@ -332,9 +368,27 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         // with a fresh screenshot rather than clicking an invented location.
         if (plan.type === "click" && !visual) { visualRequired = true; previousActions.push("Requested current screenshot before a coordinate click"); continue; }
         visualRequired = false;
+        if (context.binding && possibleSubmission && ["needs_login", "needs_verification", "choose_website"].includes(plan.type)) return result("uncertain",
+          "A submitted website action has no verified confirmation. Review the website before starting a new run. Do not repeat an unconfirmed submission.");
         if (plan.type === "complete") {
           const evidence = plan.evidence.map((entry) => ({ ...entry, url: safeObservedUrl(entry.url) }));
-          if (evidence.some((entry) => !entry.url || !observedUrls.has(entry.url))) return result("blocked", "The browser could not verify the reported source. Review the visible page before treating this task as complete.");
+          if (evidence.some((entry) => !entry.url || !observedUrls.has(entry.url))) return result(context.binding && possibleSubmission ? "uncertain" : "blocked", "The browser could not verify the reported source. Review the visible page before treating this task as complete.");
+          if (context.binding) {
+            await context.beforeAction?.();
+            signal.throwIfAborted();
+            stage = "verify_confirmation";
+            const confirmed = dependencies.verifyConfirmation
+              ? await dependencies.verifyConfirmation(context.email, context.agentId, context.provider, context.binding, signal)
+              : await dependencies.act(context.email, context.agentId, context.provider, { type: "read_page" }, signal).then(page => ({
+                verified: verifyRoutineBrowserConfirmation(context.binding!, page), url: safeObservedUrl(page.url),
+              }));
+            signal.throwIfAborted();
+            if (!confirmed.verified || !browserBindingAllowsUrl(context.binding, confirmed.url)) return result(possibleSubmission ? "uncertain" : "blocked",
+              "The saved confirmation could not be verified on the latest page. Review the website before repeating any submitted work.");
+            const detail = `Verified required confirmation: ${context.binding.confirmation.text}`.slice(0, 1000);
+            evidence.unshift({ url: safeObservedUrl(confirmed.url), detail });
+            evidence.splice(8);
+          }
           return result("completed", plan.response, { evidence });
         }
         if (plan.type === "choose_website") {
@@ -358,17 +412,23 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         if (plan.type === "needs_login" || plan.type === "needs_verification") return result("blocked",
           `${plan.response} Open this agent's Browser and complete the ${plan.type === "needs_login" ? "website login" : "verification"} there. ${context.scheduled ? "Its saved profile will be reused on the next run. Review any completed actions before running again." : "Then ask to continue the original task. Its saved browser profile will be reused."} Enter sensitive information on the website only.`,
           plan.type === "needs_login" ? { needsLogin: true } : { needsVerification: true });
-        if (plan.type === "blocked") return result("blocked", plan.response);
+        if (plan.type === "blocked") return result(context.binding && possibleSubmission ? "uncertain" : "blocked", plan.response);
         if (plan.type === "click" && (plan.x >= image.width || plan.y >= image.height)) throw new Error("Click lies outside the screenshot.");
         const searchUrl = plan.type === "search_web" ? new URL("https://www.google.com/search") : null;
         if (searchUrl && plan.type === "search_web") searchUrl.searchParams.set("q", plan.query);
         const action: BrowserAction = browserActionSchema.parse(searchUrl ? { type: "open_url", url: searchUrl.toString() } : plan.type === "click" ? {
           ...plan, x: Math.floor(plan.x * BROWSER_WIDTH / image.width), y: Math.floor(plan.y * BROWSER_HEIGHT / image.height),
         } : plan);
+        if (context.binding && action.type === "open_url" && !browserBindingAllowsUrl(context.binding, action.url)) return result(possibleSubmission ? "uncertain" : "blocked",
+          "The requested destination is outside the routine's authorized website. No navigation was dispatched.");
+        if (context.binding && action.type !== "read_page" && actions >= maxSteps) return result(possibleSubmission ? "uncertain" : "blocked",
+          "The browser reached its saved action limit before confirmation. Review the website before repeating submitted work.");
+        if (action.type !== "read_page" && !await boundPageAllowed()) return outsideWebsite();
         await context.beforeAction?.();
         if (signal.aborted) throw new Error("Browser task stopped.");
         actionInFlight = true;
         stage = "action";
+        if (["click", "type_text", "press_key"].includes(action.type)) possibleSubmission = true;
         await dependencies.act(context.email, context.agentId, context.provider, action, signal);
         actionInFlight = false;
         if (signal.aborted) throw new Error("Browser task stopped.");
@@ -377,7 +437,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         // not become a persistent action trail or a repeat-action template.
         previousActions.push(plan.type === "search_web" ? "Searched Google for a public website" : action.type === "open_url" ? `Opened ${new URL(action.url).origin}` : action.type);
       }
-      return result("blocked", context.scheduled
+      return result(context.binding && possibleSubmission ? "uncertain" : "blocked", context.scheduled
         ? "The browser task reached its action limit before the outcome was verified. Review any completed website actions, then narrow the routine or adjust its saved action limit before starting a new run."
         : "The browser task reached its action limit before the outcome was verified. Review the current page and narrow the remaining task.");
     } catch (error) {
@@ -388,6 +448,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         reason: error instanceof BrowserPlanningError ? error.reason : null,
         status: error instanceof BrowserPlanningError ? error.status : error instanceof BrowserRuntimeError ? error.status : null, actions }));
       if (context.scheduled && actionInFlight) return result("uncertain", "A browser action may have completed before its result was confirmed. Review the website and reconcile its outcome before starting a new run. Do not repeat an unconfirmed submission.");
+      if (context.binding && possibleSubmission) return result("uncertain", "A submitted website action has no verified confirmation. Review the website before starting a new run. Do not repeat an unconfirmed submission.");
       if (error instanceof BrowserRuntimeError && /UNCERTAIN/.test(error.code)) return result("uncertain", context.scheduled
         ? "A browser operation could not be confirmed. Review the website and reconcile its outcome before starting a new run. Do not repeat an unconfirmed submission."
         : "A browser operation could not be confirmed. Check the current browser before repeating the task.");
@@ -488,7 +549,7 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
   };
 }
 
-export const executeBrowserTask = createManagedBrowserTaskExecutor({ getSession: getBrowserSession, start: startBrowserSession, act: performBrowserAction, close: closeBrowserSession,
+export const executeBrowserTask = createManagedBrowserTaskExecutor({ getSession: getBrowserSession, start: startBrowserSession, act: performBrowserAction, close: closeBrowserSession, verifyConfirmation: verifyBrowserConfirmation,
   next: createBrowserActionPlanner(), prepareLogin: prepareBrowserLogin, revealLogin: revealBrowserLoginForm, observe: observeCurrentBrowserPage });
 type ToolOptions = { provider: BrowserProvider; signal: AbortSignal; scheduled?: boolean; beforeAction?: () => Promise<void> };
 export async function loadBrowserTools(email: string, agentId: string, options: ToolOptions, dependencies: {

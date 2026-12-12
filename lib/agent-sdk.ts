@@ -6,7 +6,7 @@ import { MAX_ASSISTANT_MESSAGE_LENGTH } from "./agent-preview";
 import { buildAgentInstructions, type AgentCapabilityContext } from "./agent-behavior";
 import { parseQuestionRequest, questionToolInputSchema } from "./agent-interaction";
 import { parseAgentReply, type AgentReply } from "./agent-response";
-import { nativeRoutineDraftSchema, nativeSuggestionToolInputSchema, validTimezone } from "./agent-routine";
+import { nativeRoutineDraftSchema, nativeSuggestionToolInputSchema, normalizeNativeRoutineDraft, validTimezone } from "./agent-routine";
 import type { ToolCatalogItem } from "./tool-catalog";
 import type { AgentToolReadiness } from "./agent-tool-readiness";
 import type { RoutineRecordSummary } from "./agent-routines-validation";
@@ -212,12 +212,7 @@ export function createAgentExecutor(options: Options = {}) {
       const planningTools = !scheduled && planning ? [
         tool({ name: "propose_routine", description: "Present a complete validated routine draft for review. Supply the routine fields directly, including empty tools [] and monthDay null where applicable. This does not save, schedule, or execute it.", parameters: nativeRoutineDraftSchema, errorFunction: null,
           execute: async (input) => {
-            const { repeatEvery, endDate, ...schedule } = input.schedule;
-            const { browser, ...routine } = input;
-            const browserFields = browser ? Object.fromEntries(Object.entries(browser).filter(([, value]) => value != null)) : undefined;
-            const envelope = { response: "Here is a routine draft to review.", routine: { ...routine, ...(browserFields ? { browser: browserFields } : {}), schedule: {
-              ...schedule, ...(repeatEvery != null ? { repeatEvery } : {}), ...(endDate != null ? { endDate } : {}),
-            } } };
+            const envelope = { response: "Here is a routine draft to review.", routine: normalizeNativeRoutineDraft(input) };
             parseAgentReply(JSON.stringify(envelope), planning.toolCatalog);
             structuredDraft = true;
             return JSON.stringify(envelope);

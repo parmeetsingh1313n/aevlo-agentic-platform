@@ -15,7 +15,9 @@ type RunDatabase = Pick<typeof db, "select" | "update" | "insert" | "transaction
 type RunTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type ReadDatabase = Pick<typeof db, "select">;
 export const MAX_SCHEDULED_ROUTINE_BATCH = 50;
-export const STALE_ROUTINE_RUN_MS = 15 * 60_000;
+// Keep the full 1,065s browser/cleanup/reporting workflow inside the worker's
+// 1,200s request and termination grace before reconciling an interrupted run.
+export const STALE_ROUTINE_RUN_MS = 20 * 60_000;
 export const MAX_ROUTINE_LATENESS_MS = 15 * 60_000;
 const version = sql<string>`${routines}.${sql.identifier("xmin")}::text`;
 const routineSelection = { routineId: routines.routineId, agentId: routines.agentId, userEmail: routines.userEmail, name: routines.name,

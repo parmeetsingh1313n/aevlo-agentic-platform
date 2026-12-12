@@ -14,7 +14,7 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
   const fieldId = useId();
   const tools = useAgentTools(agentId);
   const records = useAgentRoutines(agentId);
-  const browserPreference = useRef<RoutineBrowser>(draft.browser ?? { provider: "steel", maxActions: 28, timeoutSeconds: 180 });
+  const browserPreference = useRef<RoutineBrowser>(draft.browser ?? { provider: "steel", maxActions: 28, timeoutSeconds: 300 });
   const saved = records.routines.some((routine) => routine.routineId === draft.id);
   const locked = saved || Boolean(records.busy);
   const update = (next: RoutineProposal) => {
@@ -55,7 +55,7 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
     </fieldset>
     <p className={styles.hint}>Review the frequency, date and time below. New drafts start with a one-time schedule.</p>
     <AgentRoutineCard key={`${draft.id}:${Boolean(draft.browser)}`} routine={draft} agentId={agentId} saveDisabled={!valid} onDraftChange={update} />
-    {!valid && !saved && <p className={styles.hint}>Complete the name, goal, instructions and valid schedule before creating this routine.</p>}
+    {!valid && !saved && <p className={styles.hint}>Complete the name, goal, instructions, schedule and any website binding before creating this routine.</p>}
   </>;
 }
 

@@ -55,6 +55,32 @@ test("a same-ID Run now request that waited on the routine lock replays before s
   assert.ok(queries.every((query) => query.startsWith("select ")), "Replaying the committed receipt must not insert or rewrite a run.");
 });
 
+test("stale reconciliation keeps a maximum-budget execution running and selects only expired work", async () => {
+  const now = new Date("2030-01-07T09:00:00Z");
+  const activeId = randomUUID(), expiredId = randomUUID();
+  const fixtures = [
+    // 900s browser + 45s cleanup + 120s connected-tool reporting.
+    { runId: activeId, startedAt: new Date("2030-01-07T08:42:15Z") },
+    { runId: expiredId, startedAt: new Date("2030-01-07T08:39:59Z") },
+  ];
+  let cutoff, selected;
+  const database = drizzle(async (query, parameters) => {
+    if (query.startsWith('select "runId" from "routineRuns"')) {
+      assert.match(query, /"routineRuns"\."status" = \$1.*"routineRuns"\."startedAt" <= \$2/);
+      assert.equal(parameters[0], "running");
+      cutoff = new Date(parameters[1]);
+      // Evaluate the emitted cutoff against the local fixture rows; no DB is used.
+      selected = fixtures.filter((row) => row.startedAt <= cutoff).map((row) => row.runId);
+      return { rows: selected.map((runId) => [runId]) };
+    }
+    return { rows: [] };
+  });
+  database.transaction = async (operation) => operation(database);
+  assert.equal((await runs.enqueueDueRoutineRuns(now, 50, database)).length, 0);
+  assert.deepEqual(selected, [expiredId], "In-budget work must not enter interrupted-run reconciliation.");
+  assert.equal(cutoff.toISOString(), "2030-01-07T08:40:00.000Z");
+});
+
 test("the installed migration and execution persistence work in an isolated namespace and roll back all fixtures", {
   skip: process.env.AEVLO_ROUTINE_DATABASE_TEST !== "1" && "Set AEVLO_ROUTINE_DATABASE_TEST=1 to verify the configured database.",
 }, async (t) => {

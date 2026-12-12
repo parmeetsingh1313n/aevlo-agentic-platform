@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import test from "node:test";
+import ts from "typescript";
+import { loadModule } from "./helpers/load-ts-module.mjs";
+
+function nextRoute(owner) {
+  const calls = [];
+  const target = { exports: {} };
+  const source = readFileSync(new URL("../app/api/inngest/route.ts", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  runInNewContext(compiled.outputText, { module: target, exports: target.exports, Response,
+    process: { env: owner === undefined ? {} : { AEVLO_INNGEST_OWNER: owner } },
+    require: (name) => {
+      if (name === "inngest/next") return { serve: (options) => { calls.push(options); return Object.fromEntries(["GET", "POST", "PUT"].map((method) => [method, async () => Response.json({ method })])); } };
+      if (name === "@/lib/inngest/client") return { inngest: {} };
+      if (name === "@/lib/inngest/functions") return { scheduleRoutineRuns: {}, executeRoutineRun: {}, cleanupAgentHistory: {}, cleanupSteelBrowsers: {} };
+      if (name === "@/worker/ownership") return loadModule("worker/ownership.ts");
+      throw new Error(`Unexpected import ${name}`);
+    },
+  });
+  return { route: target.exports, calls };
+}
+
+test("worker ownership disables every Next registration method before creating an adapter", async () => {
+  const { route, calls } = nextRoute("worker");
+  for (const method of ["GET", "POST", "PUT"]) assert.equal((await route[method](new Request("http://localhost/api/inngest"))).status, 503);
+  assert.equal(calls.length, 0);
+  assert.equal(route.maxDuration, 1200);
+});
+
+test("the default app owner retains all four existing functions and request methods", async () => {
+  const { route, calls } = nextRoute();
+  for (const method of ["GET", "POST", "PUT"]) assert.equal((await (await route[method](new Request("http://localhost/api/inngest"))).json()).method, method);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].functions.length, 4);
+});
+
+test("an invalid owner fails closed instead of exposing a second registration endpoint", async () => {
+  const { route, calls } = nextRoute("typo");
+  assert.equal((await route.GET(new Request("http://localhost/api/inngest"))).status, 503);
+  assert.equal(calls.length, 0);
+});
+
+test("enabled workers require sole ownership and production signing configuration", () => {
+  const { workerConfiguration } = loadModule("worker/config.ts");
+  assert.throws(() => workerConfiguration({}), /AEVLO_INNGEST_OWNER/);
+  assert.throws(() => workerConfiguration({ AEVLO_INNGEST_OWNER: "worker", NODE_ENV: "production" }), /INNGEST_SIGNING_KEY/);
+  assert.throws(() => workerConfiguration({ AEVLO_INNGEST_OWNER: "worker", NODE_ENV: "production", INNGEST_SIGNING_KEY: "fixture", INNGEST_DEV: "1" }), /INNGEST_DEV/);
+  assert.equal(workerConfiguration({ AEVLO_WORKER_JOBS_ENABLED: "0", NODE_ENV: "test" }).jobsEnabled, false);
+  const configured = workerConfiguration({ AEVLO_INNGEST_OWNER: "worker", NODE_ENV: "production", INNGEST_SIGNING_KEY: "fixture" });
+  assert.equal(configured.requestTimeoutMs, 1_200_000);
+  assert.equal(configured.shutdownTimeoutMs, 1_200_000);
+  assert.throws(() => workerConfiguration({ AEVLO_WORKER_JOBS_ENABLED: "0", PORT: "not-a-port" }), /PORT/);
+});

@@ -99,7 +99,9 @@ test("worker dispatch budgets cover the saved browser duration, cleanup and conf
     [{ browser: { provider: "steel", timeoutSeconds: 180, maxActions: 28 }, tools: [] }, 225_000],
     [{ browser: { provider: "steel", timeoutSeconds: 180, maxActions: 28 }, tools: ["slack"] }, 345_000],
     [{ browser: { provider: "playwright", timeoutSeconds: 600, maxActions: 60 }, tools: ["slack"] }, 765_000],
-    [{ browser: { provider: "steel", timeoutSeconds: 999_999, maxActions: 28 }, tools: ["slack"] }, 765_000]]) {
+    [{ browser: { provider: "steel", timeoutSeconds: 900, maxActions: 28 }, tools: ["slack"] }, 1_065_000],
+    [{ browser: { provider: "steel", timeoutSeconds: 999_999, maxActions: 28 }, tools: ["slack"] }, 1_065_000],
+    [{ browser: { provider: "steel", timeoutSeconds: NaN, maxActions: 28 }, tools: [] }, 345_000]]) {
     const f = fixture({ claim: async () => ({ runId, routine }), execute: async (_claim, signal) => {
       assert.equal(signal.aborted, false); return { status: "blocked", error: "Controlled fixture" };
     } });

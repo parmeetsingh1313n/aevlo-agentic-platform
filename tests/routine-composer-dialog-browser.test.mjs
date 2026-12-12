@@ -30,11 +30,19 @@ test("the routine header opens an editable review dialog with explicit inactive 
       function Fixture() {
         const [draft, setDraft] = useState(null);
         const [active, setActive] = useState(location.pathname !== "/paused");
-        const open = () => setDraft(createManualRoutineDraft({
+        const open = () => {
+          const proposal = createManualRoutineDraft({
           text: location.pathname === "/empty" ? "" : "Check the student portal and deliver the verified attendance report.",
           provider: location.pathname === "/tools" ? undefined : location.pathname === "/playwright" ? "playwright" : "steel",
           timezone: "Asia/Kolkata", now: new Date("2034-01-01T00:00:00.000Z"), id: "11111111-1111-4111-8111-111111111111",
-        }));
+          });
+          if (location.pathname === "/bound") proposal.browser = { ...proposal.browser, timeoutSeconds: 180, binding: {
+            websiteUrl: "https://portal.example.com/attendance", allowedOrigins: ["https://reports.example.com"],
+            scope: "Read attendance and submit the reviewed report.", inputs: [{name:"report_date",source:"scheduled_date"}],
+            confirmation: {text:"Report submitted",url:"https://portal.example.com/attendance/done"},
+          }};
+          setDraft(proposal);
+        };
         window.routineFixture = {draft,active};
         return <><ChatHeader agent={{name:"Attendance assistant",description:"",agentImage:"/fixture-avatar.svg",tools:[]}} dirty={false} active={active}
           onToggle={()=>setActive(!active)} onSchedule={open} onClear={()=>{}} onConfigure={()=>{}} />
@@ -110,6 +118,92 @@ test("the routine header opens an editable review dialog with explicit inactive 
     assert.equal(await create.isDisabled(), true);
     assert.deepEqual(f.mutations, []); assert.deepEqual(f.errors, []);
   });
+  await t.test("website binding fields create a reviewed inactive definition and survive other edits", async () => {
+    const f = await open("/steel", 390);
+    const create = f.dialog.getByRole("button", { name: "Create routine", exact: true });
+    const binding = f.dialog.getByRole("checkbox", { name: "Bind to a website", exact: true });
+    assert.equal(await binding.isChecked(), false);
+    assert.equal(await f.dialog.getByRole("spinbutton", { name: "Time limit (seconds)", exact: true }).inputValue(), "300");
+    await binding.check();
+    assert.equal(await create.isDisabled(), true);
+    await f.dialog.getByRole("textbox", { name: "Target website", exact: true }).fill("https://portal.example.com/attendance");
+    await f.dialog.getByRole("textbox", { name: "Authorized operation scope", exact: true }).fill("Read attendance and submit the reviewed report.");
+    assert.equal(await create.isDisabled(), true);
+    await f.dialog.getByRole("textbox", { name: "Required confirmation text", exact: true }).fill("Report submitted");
+    await f.dialog.getByRole("textbox", { name: "Exact confirmation URL (optional)", exact: true }).fill("https://portal.example.com/attendance/done");
+    assert.equal(await create.isEnabled(), true);
+    await f.dialog.getByRole("button", { name: "Add input", exact: true }).click();
+    assert.equal(await create.isDisabled(), true);
+    await f.dialog.getByRole("textbox", { name: "Input 1 name", exact: true }).fill("report_date");
+    await f.dialog.getByRole("combobox", { name: "Input 1 source", exact: true }).selectOption("scheduled_date");
+    assert.equal(await f.dialog.getByRole("textbox", { name: "Input 1 fixed value", exact: true }).count(), 0);
+    await f.dialog.getByRole("button", { name: "Add input", exact: true }).click();
+    await f.dialog.getByRole("textbox", { name: "Input 2 name", exact: true }).fill("department");
+    await f.dialog.getByRole("textbox", { name: "Input 2 fixed value", exact: true }).fill("Science");
+    const expected = {
+      websiteUrl: "https://portal.example.com/attendance", scope: "Read attendance and submit the reviewed report.",
+      confirmation: { text: "Report submitted", url: "https://portal.example.com/attendance/done" },
+      inputs: [{ name: "report_date", source: "scheduled_date" }, { name: "department", source: "fixed", value: "Science" }],
+    };
+    assert.deepEqual(await f.page.evaluate(() => window.routineFixture.draft.browser.binding), expected);
+    await f.dialog.getByRole("textbox", { name: "Authorized operation scope", exact: true }).scrollIntoViewIfNeeded();
+    await capture(f, 390, "binding-light");
+    await f.dialog.getByRole("combobox", { name: "Browser method", exact: true }).selectOption("playwright");
+    await f.dialog.getByRole("spinbutton", { name: "Time limit (seconds)", exact: true }).fill("900");
+    await f.dialog.getByText("Schedule options", { exact: true }).click();
+    await f.dialog.getByRole("combobox", { name: "Repeat", exact: true }).selectOption("daily");
+    const workflow = f.dialog.getByRole("combobox", { name: "Workflow", exact: true });
+    await workflow.selectOption("tools"); await workflow.selectOption("browser");
+    assert.deepEqual(await f.page.evaluate(() => window.routineFixture.draft.browser.binding), expected);
+    assert.equal(await create.isEnabled(), true);
+    assert.ok(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Binding fields fit the mobile viewport.");
+    assert.deepEqual(f.mutations, []);
+    await create.click();
+    await f.dialog.getByRole("status").filter({ hasText: "Routine saved" }).waitFor();
+    assert.deepEqual(f.mutations[0].body.routine.browser, { provider: "playwright", maxActions: 28, timeoutSeconds: 900, binding: expected });
+    assert.match(await f.dialog.innerText(), /Saved and inactive/);
+    assert.match(await f.dialog.innerText(), /Report submitted/);
+    assert.match(await f.dialog.innerText(), /https:\/\/portal.example.com\/attendance/);
+    assert.deepEqual(f.browserRequests.filter(request => request.method !== "GET"), []); assert.deepEqual(f.errors, []);
+  });
+  await t.test("invalid or incomplete bindings block saving and opting out preserves legacy browser work", async () => {
+    const f = await open("/bound");
+    const create = f.dialog.getByRole("button", { name: "Create routine", exact: true });
+    const original = await f.page.evaluate(() => window.routineFixture.draft.browser.binding);
+    assert.equal(await create.isEnabled(), true);
+    await f.dialog.getByRole("combobox", { name: "Browser method", exact: true }).selectOption("playwright");
+    assert.deepEqual(await f.page.evaluate(() => window.routineFixture.draft.browser.binding), original);
+    assert.equal(await f.dialog.getByRole("spinbutton", { name: "Time limit (seconds)", exact: true }).inputValue(), "180");
+    const target = f.dialog.getByRole("textbox", { name: "Target website", exact: true });
+    await target.fill("https://user:secret@portal.example.com");
+    assert.equal(await create.isDisabled(), true);
+    assert.match(await f.dialog.getByRole("alert").innerText(), /Target website/);
+    await target.fill(original.websiteUrl);
+    const confirmation = f.dialog.getByRole("textbox", { name: "Required confirmation text", exact: true });
+    await confirmation.fill(" "); assert.equal(await create.isDisabled(), true);
+    await confirmation.fill("Report submitted");
+    await f.dialog.getByRole("button", { name: "Add input", exact: true }).click();
+    await f.dialog.getByRole("textbox", { name: "Input 2 name", exact: true }).fill("report_date");
+    await f.dialog.getByRole("textbox", { name: "Input 2 fixed value", exact: true }).fill("2026-12-11");
+    assert.equal(await create.isDisabled(), true, "Duplicate input names cannot be saved.");
+    await f.dialog.getByRole("textbox", { name: "Input 2 name", exact: true }).fill("department");
+    await f.dialog.getByRole("textbox", { name: "Input 2 fixed value", exact: true }).fill("");
+    assert.equal(await create.isDisabled(), true, "Fixed inputs require a value.");
+    await f.dialog.getByRole("button", { name: "Remove input 2", exact: true }).click();
+    assert.equal(await create.isEnabled(), true);
+    for (let index = 1; index < 16; index++) await f.dialog.getByRole("button", { name: "Add input", exact: true }).click();
+    assert.equal(await f.dialog.getByRole("button", { name: "Add input", exact: true }).isDisabled(), true);
+    assert.equal((await f.page.evaluate(() => window.routineFixture.draft.browser.binding.inputs)).length, 16);
+    assert.equal(await create.isDisabled(), true);
+    await f.dialog.getByRole("checkbox", { name: "Bind to a website", exact: true }).uncheck();
+    assert.equal(await f.dialog.getByRole("textbox", { name: "Target website", exact: true }).count(), 0);
+    assert.equal(await create.isEnabled(), true);
+    assert.deepEqual(f.mutations, []);
+    await create.click();
+    await f.dialog.getByRole("status").filter({ hasText: "Routine saved" }).waitFor();
+    assert.deepEqual(f.mutations[0].body.routine.browser, { provider: "playwright", maxActions: 28, timeoutSeconds: 180 });
+    assert.deepEqual(f.errors, []);
+  });
   await t.test("browser method, schedule and optional connected tools survive workflow changes and explicit saving", async () => {
     const f = await open("/playwright", 1100, true);
     assert.equal(await f.dialog.getByRole("combobox", { name: "Browser method", exact: true }).inputValue(), "playwright");
@@ -167,6 +261,6 @@ test("the routine header opens an editable review dialog with explicit inactive 
   });
   await writeFile(resolve(evidence, "report.json"), JSON.stringify({
     scope: "Actual ChatHeader and AgentRoutineComposerDialog with current CSS, real hooks/controllers and controlled local API responses. No live portal, model, browser session creation, routine activation or execution.",
-    checks: ["Immediate editable draft and close without mutation", "Required field validation", "Explicit Steel/Playwright choice", "Schedule/provider/limits/tool retention across workflow changes", "Explicit inactive save", "Tools-only save omits browser", "Paused chat recovery", "No page errors", "Mobile viewport fit"], captures,
+    checks: ["Immediate editable draft and close without mutation", "Required field validation", "Explicit Steel/Playwright choice", "Reviewed website/scope/confirmation/inputs", "Incomplete and invalid bindings block save", "Duplicate names and missing fixed values block save", "Bounded input rows", "Binding retention across provider/schedule/workflow edits", "Schedule/provider/limits/tool retention across workflow changes", "Explicit inactive save", "Legacy browser save omits binding", "Tools-only save omits browser", "Paused chat recovery", "No page errors", "Mobile viewport fit"], captures,
   }, null, 2) + "\n");
 });

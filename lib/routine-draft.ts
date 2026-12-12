@@ -39,6 +39,6 @@ export function createManualRoutineDraft(options: DraftOptions): RoutineProposal
     id: options.id ?? crypto.randomUUID(), name: options.provider ? "New website routine" : "New routine",
     goal: text.slice(0, 1000), instructions: text.slice(0, 4000),
     schedule: { frequency: "once", startDate, time, timezone, days: [], monthDay: null }, tools: [],
-    ...(options.provider ? { browser: { provider: options.provider, maxActions: 28, timeoutSeconds: 180 } } : {}),
+    ...(options.provider ? { browser: { provider: options.provider, maxActions: 28, timeoutSeconds: 300 } } : {}),
   };
 }

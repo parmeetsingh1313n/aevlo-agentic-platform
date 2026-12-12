@@ -58,7 +58,7 @@ test("browser drafts show the reviewed method and limits with editable controls 
   assert.match(draft, /Cloud Steel/);
   assert.match(draft, /Maximum planning\/actions/);
   assert.match(draft, /type="number" min="1" max="60"/);
-  assert.match(draft, /type="number" min="30" max="600"/);
+  assert.match(draft, /type="number" min="30" max="900"/);
   assert.match(draft, /Activate.*Run now.*authorize/);
 });
 
