@@ -22,6 +22,7 @@ import styles from "./agent-space.module.css";
 import { BrowserProvider, BrowserChatLifecycleRefresh, useBrowser } from "./browser-provider";
 import { BrowserOverlay } from "./browser-panel";
 import { AgentRoutineComposerDialog } from "./agent-routine-composer-dialog";
+import type { BrowserRoutineCapture } from "@/lib/routine-capture";
 
 function routineSeed(messages: PreviewMessage[], composer: string) {
   const real = messages.filter((message) => !message.example && !message.source && !message.automatic);
@@ -42,6 +43,20 @@ function AgentSpaceContent() {
   const [configOpen, setConfigOpen] = useState(false);
   const [messageDraft, setMessageDraft] = useState("");
   const [routineDraft, setRoutineDraft] = useState<RoutineProposal | null>(null);
+  const [routineCapture, setRoutineCapture] = useState<BrowserRoutineCapture | null>(null);
+  const [capturePendingId, setCapturePendingId] = useState<number | null>(null);
+  const [captureError, setCaptureError] = useState<{ sourceMessageId: number; message: string } | null>(null);
+  const captureBusy = useRef(false);
+  const captureRoutine = async (sourceMessageId: number) => {
+    if (captureBusy.current) return;
+    captureBusy.current = true; setCapturePendingId(sourceMessageId); setCaptureError(null);
+    try {
+      const draft = await chat.captureRoutine(sourceMessageId);
+      if (!draft) { setCaptureError({ sourceMessageId, message: "This verified task could not be loaded. Reload history and try again." }); return; }
+      const source = chat.getSnapshot().messages.find(message => message.id === sourceMessageId);
+      setRoutineCapture(source?.routineCapture ?? null); setRoutineDraft(draft);
+    } finally { captureBusy.current = false; setCapturePendingId(null); }
+  };
   const composerDraft = messageDraft || conversation.recoveredDraft;
   const updateMessageDraft = (value: string) => { setMessageDraft(value); chat.consumeRecoveredDraft(); };
   const editFocusTimer = useRef<number | null>(null);
@@ -98,7 +113,7 @@ function AgentSpaceContent() {
           onSchedule={() => {
             const seed = routineSeed(conversation.messages, composerDraft);
             const provider = seed.provider ?? (browser?.browser?.status === "running" ? browser.provider : undefined);
-            setRoutineDraft(createManualRoutineDraft({ text: seed.text, provider }));
+            setRoutineCapture(null); setRoutineDraft(createManualRoutineDraft({ text: seed.text, provider }));
           }}
           onClear={() => {
             chat.clear();
@@ -136,6 +151,9 @@ function AgentSpaceContent() {
           onSubmitBrowserLogin={chat.submitBrowserLogin}
           getBrowserLoginResult={chat.getBrowserLoginResult}
           onContinueBrowserLogin={chat.continueBrowserLogin}
+          onCaptureRoutine={(sourceMessageId) => { void captureRoutine(sourceMessageId); }}
+          capturePendingId={capturePendingId}
+          captureError={captureError}
           onRetry={chat.retry}
           onExample={chat.example}
           onNewConversation={() => {
@@ -178,8 +196,8 @@ function AgentSpaceContent() {
         </SheetContent>
       </Sheet>
       <BrowserOverlay />
-      <AgentRoutineComposerDialog agentId={config.agentId} draft={routineDraft} onDraftChange={setRoutineDraft}
-        onOpenChange={(open) => { if (!open) setRoutineDraft(null); }} />
+      <AgentRoutineComposerDialog agentId={config.agentId} draft={routineDraft} capture={routineCapture} onDraftChange={setRoutineDraft}
+        onOpenChange={(open) => { if (!open) { setRoutineDraft(null); setRoutineCapture(null); } }} />
     </section>
   );
 }

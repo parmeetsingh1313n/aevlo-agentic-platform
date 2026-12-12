@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { useRoutineRuns } from "@/hooks/use-routine-runs";
 import { isPendingRoutineRun } from "@/lib/routine-runs-client";
 import { ROUTINE_RUN_LABELS, type RoutineRunSummary } from "@/lib/routine-run-validation";
+import type { RoutineRunDetails } from "@/lib/routine-run-details";
 import { AgentMarkdown } from "./agent-markdown";
 
 type Filter = "all" | "completed" | "attention" | "pending" | "cancelled";
@@ -15,6 +16,46 @@ const summary = (run: RoutineRunSummary) => (run.response || run.error || (run.s
   .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[#*`_]/g, "").replace(/\s+/g, " ").trim().slice(0, 180);
 const matches = (run: RoutineRunSummary, filter: Filter) => filter === "all" || filter === "completed" && run.status === "succeeded" ||
   filter === "attention" && ["blocked", "failed", "uncertain"].includes(run.status) || filter === "pending" && isPendingRoutineRun(run.status) || filter === "cancelled" && run.status === "cancelled";
+const phaseLabels = { browser: "Browser", tool: "Connected tool", cleanup: "Browser cleanup", recovery: "Worker recovery" };
+const recoveryLabels = { "receipt-restored": "Recorded receipt restored", interrupted: "Execution interrupted", busy: "Worker still active" };
+const number = (value: number) => new Intl.NumberFormat().format(value);
+
+function RoutineExecutionDetails({ details }: { details: RoutineRunDetails }) {
+  return <div className="mt-4 space-y-5">
+    {(details.steps.length > 0 || Boolean(details.omittedSteps)) && <section aria-label="Step results">
+      <h5 className="font-semibold">Step results</h5>
+      <ol className="mt-2 divide-y divide-border">
+        {details.steps.map((step, index) => <li key={index} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-2">
+          <div className="min-w-0 flex-1"><p className="font-medium wrap-anywhere">{step.name.replaceAll("_", " ")}</p><p className="text-[11px] text-muted-foreground">{phaseLabels[step.phase]}</p></div>
+          <span className={`text-[11px] ${step.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>{ROUTINE_RUN_LABELS[step.status]}</span>
+        </li>)}
+      </ol>
+      {!!details.omittedSteps && <p className="mt-2 text-[11px] text-muted-foreground">{number(details.omittedSteps)} additional step results were omitted from this receipt.</p>}
+    </section>}
+    {!!details.evidence.length && <section aria-label="Source descriptions">
+      <h5 className="font-semibold">Source descriptions</h5>
+      <ul className="mt-2 space-y-3">{details.evidence.map((source, index) => <li key={index}>
+        <p className="wrap-anywhere">{source.detail}</p>
+        <a href={source.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block min-h-11 py-2 text-[11px] text-muted-foreground underline underline-offset-4 wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2">{source.url}</a>
+      </li>)}</ul>
+    </section>}
+    {details.usage && <section aria-label="Integration model usage">
+      <h5 className="font-semibold">Integration model usage</h5>
+      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+        <dt>Model requests</dt><dd className="tabular-nums">{number(details.usage.requests)}</dd>
+        <dt>Input tokens</dt><dd className="tabular-nums">{number(details.usage.inputTokens)}</dd>
+        <dt>Output tokens</dt><dd className="tabular-nums">{number(details.usage.outputTokens)}</dd>
+        <dt>Total tokens</dt><dd className="tabular-nums">{number(details.usage.totalTokens)}</dd>
+      </dl>
+      <p className="mt-2 text-[11px] text-muted-foreground">Reported for the integration and reporting model. Browser planning usage is not included.</p>
+    </section>}
+    {details.recovery && <section aria-label="Recovery">
+      <h5 className="font-semibold">Recovery</h5>
+      <p className="mt-2 font-medium">{recoveryLabels[details.recovery.status]}</p>
+      <p className="mt-1 text-muted-foreground wrap-anywhere">{details.recovery.reason}</p>
+    </section>}
+  </div>;
+}
 
 export function RoutineHistoryList({ runs }: { runs: RoutineRunSummary[] }) {
   return <ol className="mt-4 divide-y divide-border" aria-label="Routine executions">
@@ -40,6 +81,7 @@ export function RoutineHistoryList({ runs }: { runs: RoutineRunSummary[] }) {
           </dl>
           {run.error && <p className="mt-3 leading-5 wrap-anywhere">{run.error}</p>}
           {run.response && <div className="mt-3"><AgentMarkdown text={run.response} /></div>}
+          {run.details && <RoutineExecutionDetails details={run.details} />}
           {run.status === "uncertain" && <p className="mt-3 text-muted-foreground">Check the connected service before repeating this task.</p>}
         </details>
       </li>;

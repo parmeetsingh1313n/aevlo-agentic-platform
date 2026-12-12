@@ -12,7 +12,7 @@ const legacyConfig = () => ({ model: AGENT_MODEL, baseURL: "https://model.exampl
 const responsesConfig = () => ({ model: "gpt-6.1-sol", baseURL: "https://responses.example.test/v1", api: "responses" });
 const filename = resolve("lib/browser-tools.ts"); const nativeRequire = createRequire(filename); const { RunContext } = nativeRequire("@openai/agents"); const target = { exports: {} };
 const compiled = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename });
-runInNewContext(compiled.outputText, { module: target, exports: target.exports, process, console, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout,
+runInNewContext(compiled.outputText, { module: target, exports: target.exports, process, console, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout, structuredClone,
   require(name) { if (name === "server-only") return {}; if (name === "./agent-model-config") return { getAgentModelConfig: legacyConfig };
     if (name === "./browser-runtime") return { getBrowserSession() { throw new Error("Inject session"); }, startBrowserSession() { throw new Error("Inject start"); }, performBrowserAction() { throw new Error("Inject action"); } };
     if (name.startsWith("./")) return loadModule(`lib/${name.slice(2)}.ts`); return nativeRequire(name); } }, { filename });
@@ -79,6 +79,71 @@ const scheduledContext = (overrides = {}) => context({ scheduled: true, maxActio
 
 const boundContext = (overrides = {}) => scheduledContext({ binding: { websiteUrl: 'https://example.com/',
   allowedOrigins: ['https://example.com'], scope: 'Read availability', inputs: {}, confirmation: { text: 'Available' } }, ...overrides });
+const { runWithBrowserTaskContext } = loadModule('lib/browser-task-context.ts');
+const checkpointed = run => runWithBrowserTaskContext({ ownerEmail: email, agentId, provider: 'playwright',
+  taskLeaseId: '33333333-3333-4333-8333-333333333333', signal: new AbortController().signal, assertLease() {} }, run);
+
+test('checkpoint acknowledgment loss prevents browser dispatch and a new mutation', async () => {
+  const calls = [];
+  const f = fixture([complete()]);
+  const result = await checkpointed(() => f.execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async kind => { calls.push(kind); throw new Error('Checkpoint commit acknowledgment lost'); },
+    afterDispatch: async () => assert.fail('No operation was dispatched'),
+    saveReceipt: async () => {},
+  } })));
+  assert.notEqual(result.resultType, 'completed');
+  assert.equal(f.calls.some(([name]) => name === 'start'), false);
+  assert.equal(controls(f.calls).length, 0);
+  assert.deepEqual(calls, ['start']);
+});
+
+test('provider acknowledgment must persist before another mutation or completion', async () => {
+  let begins = 0; let acknowledgments = 0;
+  const f = fixture([complete()]);
+  const result = await checkpointed(() => f.execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async () => { begins++; return 'action-id'; },
+    afterDispatch: async () => { acknowledgments++; throw new Error('Operation acknowledgment write lost'); },
+    saveReceipt: async () => {},
+  } })));
+  assert.equal(result.resultType, 'uncertain');
+  assert.equal(begins, 1); assert.equal(acknowledgments, 1);
+  assert.equal(f.calls.filter(([name]) => name === 'start').length, 1);
+  assert.equal(controls(f.calls).length, 0);
+});
+
+test('the terminal receipt is durable before cleanup and cleanup confirmation follows close', async () => {
+  const order = [];
+  const f = fixture();
+  const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => {
+    order.push('close'); return { ...session, status: 'stopped', sessionId: null };
+  } }, async (options, run) => {
+    const signal = new AbortController().signal;
+    await checkpointed(() => run(signal)); await checkpointed(() => options.cleanup(signal));
+  });
+  const result = await execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async () => 'action-id', afterDispatch: async () => {},
+    saveReceipt: async (receipt, state) => { assert.equal(receipt.resultType, 'completed'); order.push(state); },
+  } }));
+  assert.equal(result.resultType, 'completed');
+  assert.deepEqual(order, ['pending', 'close', 'confirmed']);
+});
+
+test('a receipt persistence interruption preserves the session under the production cleanup runner', async () => {
+  const f = fixture(); let saved = 0; let closed = 0; let released = 0;
+  const { createBrowserTaskLeaseRunner } = loadModule('lib/browser-task-lease.ts');
+  const runLease = createBrowserTaskLeaseRunner({ store: {
+    acquire: async () => ({ taskLeaseId: '33333333-3333-4333-8333-333333333333' }), renew: async () => {}, release: async () => { released++; },
+  } });
+  const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => {
+    closed++; return { ...session, status: 'stopped', sessionId: null };
+  } }, runLease);
+  const result = await execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async () => 'action-id', afterDispatch: async () => {}, saveReceipt: async () => { saved++; throw new Error('Receipt write lost'); },
+  } }));
+  assert.equal(result.resultType, 'uncertain'); assert.equal(saved, 1);
+  assert.ok(result.evidence.length > 0);
+  assert.equal(closed, 0); assert.equal(released, 1); assert.equal(result.cleanupFailed, true);
+});
 
 test('bound routines open the saved target and verify completion with a fresh read', async () => {
   const f = fixture();

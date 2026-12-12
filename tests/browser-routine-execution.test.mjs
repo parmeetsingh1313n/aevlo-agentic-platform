@@ -70,6 +70,31 @@ test('a browser-only occurrence uses the shared executor and verified evidence w
   assert.ok(f.calls.includes('browser'));
 });
 
+test('browser evidence remains structured when a later delivery fails', async () => {
+  const occurrence = claim(); occurrence.routine.tools = ['slack'];
+  const f = fixture({ execute: async () => ({ response: 'Slack rejected the message.', executionStatus: 'failed', executionDetails: {
+    version: 1, steps: [{ name: 'SLACK_SEND_MESSAGE', phase: 'tool', status: 'failed' }], evidence: [],
+    usage: { requests: 1, inputTokens: 20, outputTokens: 10, totalTokens: 30, coverage: 'integration-model' },
+  } }) });
+  const result = await executeScheduledRoutine(occurrence, signal(), f.deps);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.details.evidence[0].url, 'https://example.com/form');
+  assert.equal(result.details.steps.find(step => step.phase === 'browser').status, 'succeeded');
+  assert.equal(result.details.steps.find(step => step.phase === 'tool').status, 'failed');
+  assert.equal(result.details.usage.totalTokens, 30);
+  assert.equal(result.details.usage.coverage, 'integration-model');
+});
+
+test('scheduled browser execution receives the server checkpoint callbacks', async () => {
+  const checkpoint = { beforeDispatch: async () => id, afterDispatch: async () => {}, saveReceipt: async () => {} };
+  const f = fixture({ checkpoint: () => checkpoint, executeBrowser: async (_task, context) => {
+    assert.equal(context.checkpoint, checkpoint); return receipt();
+  } });
+  const result = await executeScheduledRoutine(claim(), signal(), f.deps);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.details.usage, undefined);
+});
+
 test('configured tools are preflighted before browser work and receive only its verified result for delivery', async () => {
   const occurrence = claim(); occurrence.routine.tools = ['slack']; const f = fixture();
   const result = await executeScheduledRoutine(occurrence, signal(), f.deps);

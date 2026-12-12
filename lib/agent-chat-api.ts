@@ -24,6 +24,7 @@ import { isBrowserResumeAcknowledgement } from "./agent-browser-resume";
 import { explicitExecutionMode, explicitRoutinePlanningRequest, isRoutineTaskConversionRequest } from "./agent-execution-intent";
 import { getPreviewMessageContent } from "./agent-preview";
 import { explicitBrowserCloseRequest, explicitBrowserCloseFollowup } from "./browser-lifecycle-intent";
+import { createBrowserRoutineCapture } from "./routine-capture";
 
 type Dependencies = {
   getSession: () => Promise<Session | null>;
@@ -440,10 +441,17 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       checkStopped();
       const rawReply = typeof result === "string" ? { response: result } : result;
       // Neither the model nor a browser can author execution authority.
-      const { resumeAfterConnection, continuation: ignoredContinuation, executionChoice: ignoredChoice, executionTask: ignoredTask, executionPreference: ignoredPreference, awaitingBrowserInput, executionStatus, executionCode, browserWorkflowComplete, ...reply } = rawReply;
+      const { resumeAfterConnection, continuation: ignoredContinuation, executionChoice: ignoredChoice, executionTask: ignoredTask, executionPreference: ignoredPreference, routineCapture: ignoredCapture, browserTaskReceipt, awaitingBrowserInput, executionStatus, executionCode, executionDetails, browserWorkflowComplete, ...reply } = rawReply;
       void ignoredContinuation;
-      void ignoredChoice; void ignoredTask; void ignoredPreference; void executionStatus; void executionCode;
+      void ignoredChoice; void ignoredTask; void ignoredPreference; void executionStatus; void executionCode; void executionDetails;
+      void ignoredCapture;
       const finalReply: AgentReply = reply;
+      // Only the checked adapter receipt and this task's original scope can seed
+      // a reusable method. Preserve them before mixed work advances to tools.
+      if (executionTask?.scope && !routinePlanningOnly && !editingRoutine && !reply.routine && !reply.interaction && !reply.browserLogin && !reply.suggestedTools?.length && !awaitingBrowserInput) {
+        const capture = createBrowserRoutineCapture(browserTaskReceipt, executionTask.scope, selected?.timezone ?? stored?.timezone ?? input.timezone);
+        if (capture) finalReply.routineCapture = capture;
+      }
       if (browserWorkflowComplete && executionTask?.workflow === "browser_and_tools") {
         executionTask = { ...executionTask, mode: "automatic", workflow: "tools" };
         await recordContext(executionTask);

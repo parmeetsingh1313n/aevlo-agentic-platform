@@ -19,6 +19,7 @@ import { ExecutionScopeError, readExecutionScope } from "./agent-execution-scope
 import { browserToolNames, checkedBrowserTaskReceipt, browserReceiptText, browserReceiptInteraction, type BrowserTaskReceipt } from "./browser-task-receipt";
 import { DEFAULT_AGENT_BASE_URL, DEFAULT_AGENT_MODEL, getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
 import { createModelRetryFetch } from "./model-request-retry";
+import { buildRoutineRunDetails, type RoutineRunDetails, type RoutineRunUsage } from "./routine-run-details";
 
 export const AGENT_MODEL = DEFAULT_AGENT_MODEL;
 export const AGENT_BASE_URL = DEFAULT_AGENT_BASE_URL;
@@ -27,7 +28,7 @@ export const SCHEDULED_AGENT_MAX_TURNS = 20;
 const readOnlyDiscoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 export type ExecutableAgent = { name: string; description: string | null };
 export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; routinePlanningOnly?: boolean; routinePlanningSource?: string; steering?: boolean };
-export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; awaitingBrowserInput?: true; browserWorkflowComplete?: true };
+export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; executionDetails?: RoutineRunDetails; awaitingBrowserInput?: true; browserWorkflowComplete?: true; browserTaskReceipt?: BrowserTaskReceipt };
 
 type Options = {
   getApiKey?: () => string | undefined;
@@ -109,6 +110,17 @@ function checkModelResponse(result: ModelResponse): ModelResponse {
     return result;
 }
 
+function hasCompleteProviderTokenUsage(response: ModelResponse, api: AgentModelConfig["api"]): boolean {
+  const rawUsage = response.providerData?.usage;
+  if (!rawUsage || typeof rawUsage !== "object" || Array.isArray(rawUsage)) return false;
+  const usage = rawUsage as Record<string, unknown>;
+  const keys = api === "responses" ? ["input_tokens", "output_tokens", "total_tokens"] : ["prompt_tokens", "completion_tokens", "total_tokens"];
+  return keys.every(key => {
+    const count = usage[key];
+    return typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+  });
+}
+
 /** Client/key creation is lazy: the application can build before a key is configured. */
 export function createAgentExecutor(options: Options = {}) {
   const runner = new Runner({ tracingDisabled: true, traceIncludeSensitiveData: false });
@@ -180,13 +192,17 @@ export function createAgentExecutor(options: Options = {}) {
     const scheduledSteps: { name: string; status: ScheduledAgentResult["status"] }[] = [];
     const scheduledToolkitsConfirmed = new Set<string>();
     let scheduledHalt: ScheduledAgentResult["status"] | undefined;
+    let scheduledUsage: RoutineRunUsage | undefined;
+    const scheduledDetails = () => buildRoutineRunDetails({ steps: scheduledSteps.map(step => ({ ...step, phase: "tool" })),
+      ...(scheduledUsage ? { usage: scheduledUsage } : {}) }) ?? undefined;
     const scheduledReport = (status: ScheduledAgentResult["status"], detail?: string): AgentExecutorReply => {
       const summary = status === "uncertain" ? "An action's outcome is uncertain. Check the connected service before repeating that work."
         : status === "failed" ? "A required tool step failed; the full routine did not complete."
         : "The routine stopped before all required work could be confirmed.";
       const confirmed = [...new Set(scheduledSteps.filter((step) => step.status === "succeeded").map((step) => step.name.replaceAll("_", " ")))];
       return { response: [detail, summary, confirmed.length ? `Confirmed tool steps: ${confirmed.join("; ")}.` : ""].filter(Boolean).join("\n\n").slice(0, 8000),
-        executionStatus: status, executionCode: status === "uncertain" ? "ROUTINE_ACTION_UNCERTAIN" : status === "failed" ? "ROUTINE_TOOL_FAILED" : "ROUTINE_ACTION_UNCONFIRMED" };
+        executionStatus: status, executionCode: status === "uncertain" ? "ROUTINE_ACTION_UNCERTAIN" : status === "failed" ? "ROUTINE_TOOL_FAILED" : "ROUTINE_ACTION_UNCONFIRMED",
+        executionDetails: scheduledDetails() };
     };
     try {
       const client = new OpenAI({
@@ -306,6 +322,13 @@ export function createAgentExecutor(options: Options = {}) {
       }
       const input = emailRouting.messages.map((message) => message.role === "user" ? user(message.content) : assistant(message.content));
       const result = await runner.run(agent, input, { signal: combinedSignal, maxTurns: scheduled ? SCHEDULED_AGENT_MAX_TURNS : 8 });
+      // The SDK can fill missing counts with zero or infer the total. Only
+      // aggregate complete raw provider counts, including measured zeroes.
+      if (scheduled && result.rawResponses.length && result.rawResponses.every(response => hasCompleteProviderTokenUsage(response, modelConfig.api))) {
+        const usage = result.runContext.usage;
+        scheduledUsage = { requests: usage.requests, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+          totalTokens: usage.totalTokens, coverage: "integration-model" };
+      }
       // Cancellation can arrive after the SDK has produced its final result.
       // Keep that late result from confirming a stopped task or enabling retry.
       combinedSignal.throwIfAborted();
@@ -333,6 +356,7 @@ export function createAgentExecutor(options: Options = {}) {
             const value: unknown = JSON.parse(emailRouting.restoreText(response));
             if (value && typeof value === "object" && ("interaction" in value || "routine" in value || "suggestedTools" in value)) return {
               response: "The saved routine requires details or tool access before it can execute in the background.", executionStatus: "blocked", executionCode: "ROUTINE_DETAILS_REQUIRED",
+              executionDetails: scheduledDetails(),
             };
             const candidate = scheduledAgentResultSchema.safeParse(value); if (candidate.success) parsed = candidate.data;
           } catch { /* Completion schema below handles missing status. */ }
@@ -345,7 +369,7 @@ export function createAgentExecutor(options: Options = {}) {
         if (parsed.status === "succeeded" && scheduled.requiredToolkits.some((slug) => !scheduledToolkitsConfirmed.has(slug))) return {
           ...scheduledReport("blocked"),
         };
-        return { response: restored, executionStatus: parsed.status };
+        return { response: restored, executionStatus: parsed.status, executionDetails: scheduledDetails() };
       }
       const reply = parseAgentReply(emailRouting.restoreText(response), planning?.toolCatalog);
       if (externalInvoked) delete reply.resumeAfterConnection;
@@ -353,7 +377,7 @@ export function createAgentExecutor(options: Options = {}) {
         const verifiedReport = emailRouting.restoreText(browserReceiptText(browserReceipt));
         const reportLimit = Math.max(0, MAX_ASSISTANT_MESSAGE_LENGTH - reply.response.length - 2);
         return { ...reply, response: reply.response.includes(browserReceipt.response) ? reply.response : `${verifiedReport.slice(0, reportLimit)}\n\n${reply.response}`,
-          browserWorkflowComplete: true };
+          browserWorkflowComplete: true, browserTaskReceipt: browserReceipt };
       }
       return reply;
     } catch (error) {
@@ -392,6 +416,7 @@ export const executeAgentChat = createAgentExecutor();
 function browserExecutorReply(receipt: BrowserTaskReceipt): AgentExecutorReply {
   const interaction = browserReceiptInteraction(receipt);
   return { response: browserReceiptText(receipt), ...(interaction ? { interaction } : {}),
+    ...(receipt.resultType === "completed" ? { browserTaskReceipt: receipt } : {}),
     ...(receipt.browserLogin ? { browserLogin: receipt.browserLogin } : {}),
     ...(receipt.needsLogin || receipt.needsVerification || receipt.canContinue ? { awaitingBrowserInput: true as const } : {}),
   };

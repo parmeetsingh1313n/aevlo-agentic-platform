@@ -12,6 +12,7 @@ import type { RoutineEditFeedback } from "./agent-routine-feedback";
 import { executionLabels, isRetiredExecutionMode, formatExecutionChoicePrompt, type ExecutionChoice, type ExecutionMode, type HistoricalExecutionChoice, type HistoricalExecutionTask, type HistoricalExecutionMode } from "./agent-execution-choice";
 import type { BrowserLoginChallenge, HistoricalBrowserLoginChallenge } from "./browser-login-types";
 import { isBrowserResumeAcknowledgement } from "./agent-browser-resume";
+import type { BrowserRoutineCapture } from "./routine-capture";
 
 export type AgentDraft = {
   name: string;
@@ -27,6 +28,7 @@ export type PreviewMessage = {
   routineEditFeedback?: RoutineEditFeedback;
   interaction?: AgentInteraction;
   routine?: RoutineProposal;
+  routineCapture?: BrowserRoutineCapture;
   suggestedTools?: ToolSuggestion[];
   executionChoice?: HistoricalExecutionChoice;
   executionTask?: HistoricalExecutionTask;
@@ -49,7 +51,7 @@ export type AgentPreviewState = {
 export type AgentPreviewAction =
   | { type: "toggle" | "clear" | "example" | "retry" }
   | { type: "send"; text: string; automatic?: boolean; executionMode?: ExecutionMode; routineEditFeedback?: RoutineEditFeedback }
-  | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge }
+  | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; routineCapture?: BrowserRoutineCapture; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge }
   | { type: "fail"; error: string; retryable?: boolean };
 export const MAX_PREVIEW_MESSAGE_LENGTH = 4000;
 export const MAX_PREVIEW_MESSAGES = 100;
@@ -203,6 +205,7 @@ export function agentPreviewReducer(
           example: false,
           ...(action.interaction ? { interaction: action.interaction } : {}),
           ...(action.routine ? { routine: action.routine } : {}),
+          ...(action.routineCapture ? { routineCapture: action.routineCapture } : {}),
           ...(action.suggestedTools ? { suggestedTools: action.suggestedTools } : {}),
           ...(action.executionChoice ? { executionChoice: action.executionChoice } : {}),
           ...(action.browserLogin ? { browserLogin: action.browserLogin } : {}),

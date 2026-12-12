@@ -14,6 +14,8 @@ import { browserActionSchema, browserProviderSchema, BROWSER_HEIGHT, BROWSER_WID
   type BrowserAction, type BrowserActionResult, type BrowserProvider } from "./browser-types";
 import { getBrowserSession, performBrowserAction, startBrowserSession, closeBrowserSession, prepareBrowserLogin, revealBrowserLoginForm, observeCurrentBrowserPage, verifyBrowserConfirmation } from "./browser-runtime";
 import { withBrowserTaskLease } from "./browser-task-lease";
+import { getBrowserTaskLeaseId } from "./browser-task-context";
+import type { RoutineBrowserDispatchKind } from "./routine-browser-checkpoint";
 import type { ResolvedRoutineBrowserBinding } from "./routine-browser-binding";
 import { browserBindingAllowsUrl, verifyRoutineBrowserConfirmation } from "./routine-browser-verification";
 
@@ -74,7 +76,21 @@ export type BrowserTaskContext = {
   authorizedScope?: string; scheduled?: boolean; beforeAction?: () => Promise<void>;
   maxActions?: number; timeoutSeconds?: number;
   binding?: ResolvedRoutineBrowserBinding;
+  checkpoint?: BrowserTaskCheckpointHooks;
 };
+
+/** Server-owned persistence hooks. They never receive typed values or replay arguments. */
+export type BrowserTaskCheckpointHooks = {
+  beforeDispatch: (kind: RoutineBrowserDispatchKind, taskLeaseId: string) => Promise<string>;
+  afterDispatch: (actionId: string, taskLeaseId: string) => Promise<void>;
+  saveReceipt: (receipt: BrowserTaskResult, cleanupState: "pending" | "confirmed" | "retained" | "uncertain", taskLeaseId: string) => Promise<void>;
+};
+
+function checkpointTaskLeaseId(context: BrowserTaskContext): string {
+  const token = getBrowserTaskLeaseId(context.email, context.agentId, context.provider);
+  if (!token) throw new BrowserRuntimeError("The scheduled action's browser ownership could not be verified.", 409, "BROWSER_TASK_LEASE_LOST");
+  return token;
+}
 
 class BrowserPlanningError extends Error {
   constructor(public readonly category: string, message: string, public readonly status: number | null = null,
@@ -224,6 +240,11 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
     let stage = "session";
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(context.scheduled ? context.timeoutSeconds! * 1000 : BROWSER_TASK_TIMEOUT_MS)]);
     const result = (resultType: BrowserTaskResult["resultType"], response: string, extra: Partial<BrowserTaskResult> = {}): BrowserTaskResult => ({ provider: context.provider, resultType, response, actions, ...extra });
+    const beginDispatch = async (kind: RoutineBrowserDispatchKind) => context.checkpoint
+      ? context.checkpoint.beforeDispatch(kind, checkpointTaskLeaseId(context)) : undefined;
+    const acknowledgeDispatch = async (actionId: string | undefined) => {
+      if (context.checkpoint && actionId) await context.checkpoint.afterDispatch(actionId, checkpointTaskLeaseId(context));
+    };
     const boundPageAllowed = async () => {
       if (!context.binding) return true;
       await context.beforeAction?.();
@@ -258,17 +279,23 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
       if (signal.aborted) throw new Error("Browser task stopped.");
       await context.beforeAction?.();
       if (signal.aborted) throw new Error("Browser task stopped.");
+      const startActionId = await beginDispatch("start");
+      signal.throwIfAborted();
       actionInFlight = true;
       stage = "start";
       const started = await dependencies.start(context.email, context.agentId, context.provider, signal);
+      await acknowledgeDispatch(startActionId);
       actionInFlight = false;
       if (started.provider !== context.provider || started.status !== "running" || !started.sessionId) return result("blocked", "The selected browser did not become ready. Review its status before continuing.");
       if (context.binding) {
         await context.beforeAction?.();
         signal.throwIfAborted();
         stage = "action";
+        const actionId = await beginDispatch("open_url");
+        signal.throwIfAborted();
         actionInFlight = true;
         await dependencies.act(context.email, context.agentId, context.provider, { type: "open_url", url: context.binding.websiteUrl }, signal);
+        await acknowledgeDispatch(actionId);
         actionInFlight = false;
         actions++;
         previousActions.push(`Opened ${new URL(context.binding.websiteUrl).origin}`);
@@ -296,8 +323,11 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
           await context.beforeAction?.();
           if (signal.aborted) throw new Error("Browser task stopped.");
           stage = "action";
+          const actionId = await beginDispatch("open_url");
+          signal.throwIfAborted();
           actionInFlight = true;
           await dependencies.act(context.email, context.agentId, context.provider, { type: "open_url", url: suppliedUrl || searchUrl.toString() }, signal);
+          await acknowledgeDispatch(actionId);
           actionInFlight = false;
           actions++;
           previousActions.push(suppliedUrl ? `Opened ${new URL(suppliedUrl).origin}` : "Searched Google for the requested public portal");
@@ -314,8 +344,11 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
           await context.beforeAction?.();
           signal.throwIfAborted();
           stage = "open_login";
+          const actionId = await beginDispatch("open_login");
+          signal.throwIfAborted();
           actionInFlight = true;
           const opened = await dependencies.revealLogin(context.email, context.agentId, context.provider, signal);
+          await acknowledgeDispatch(actionId);
           actionInFlight = false;
           signal.throwIfAborted();
           if (opened) {
@@ -426,10 +459,14 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         if (action.type !== "read_page" && !await boundPageAllowed()) return outsideWebsite();
         await context.beforeAction?.();
         if (signal.aborted) throw new Error("Browser task stopped.");
+        const actionId = action.type === "read_page" || action.type === "screenshot" || action.type === "heartbeat"
+          ? undefined : await beginDispatch(action.type);
+        signal.throwIfAborted();
         actionInFlight = true;
         stage = "action";
         if (["click", "type_text", "press_key"].includes(action.type)) possibleSubmission = true;
         await dependencies.act(context.email, context.agentId, context.provider, action, signal);
+        await acknowledgeDispatch(actionId);
         actionInFlight = false;
         if (signal.aborted) throw new Error("Browser task stopped.");
         if (action.type !== "read_page") actions++;
@@ -502,20 +539,37 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
   return async (task: string, context: BrowserTaskContext): Promise<BrowserTaskResult> => {
     let outcome: BrowserTaskResult | undefined;
     let entered = false;
+    let receiptPersisted = false;
+    let checkpointReceipt: BrowserTaskResult | undefined;
+    const persistReceipt = async (state: "pending" | "confirmed" | "retained") => {
+      if (!context.scheduled || !context.checkpoint || !outcome) return;
+      checkpointReceipt ??= structuredClone(outcome);
+      try { await context.checkpoint.saveReceipt(checkpointReceipt, state, checkpointTaskLeaseId(context)); }
+      catch { throw new BrowserRuntimeError("The browser result could not be saved durably. Review this occurrence before repeating its work.", 409, "BROWSER_TASK_CHECKPOINT_FAILED"); }
+    };
     try {
       await runLease({ ownerEmail: context.email, agentId: context.agentId, provider: context.provider, signal: context.signal,
         ...(context.scheduled ? { cleanup: async (cleanupSignal: AbortSignal) => {
+          // Keep the only live evidence available when the durable receipt
+          // commit could not be confirmed. The task runner still releases its
+          // lease; the outcome remains uncertain and requires owner review.
+          if (context.checkpoint && !receiptPersisted) throw new BrowserRuntimeError(
+            "The browser receipt was not saved durably. Its session was preserved for review.", 409, "BROWSER_TASK_CHECKPOINT_FAILED");
           // A secure login handoff has its own five-minute form lifetime. Release
           // the task fence so its owner can submit, retaining the existing bounded
           // browser session. Cancellation and every other outcome still close.
           const handoff = outcome?.browserLogin && parseBrowserLoginChallenge(outcome.browserLogin);
           if (!context.signal.aborted && !cleanupSignal.aborted && outcome?.resultType === "blocked" && outcome.needsLogin === true &&
-              !outcome.needsVerification && handoff?.provider === context.provider) return;
+              !outcome.needsVerification && handoff?.provider === context.provider) {
+            if (receiptPersisted) await persistReceipt("retained");
+            return;
+          }
           const closed = await dependencies.close(context.email, context.agentId, context.provider, cleanupSignal);
           if (outcome) delete outcome.browserLogin;
           if (closed.provider !== context.provider || closed.status !== "stopped" || closed.sessionId)
             throw new BrowserRuntimeError("The scheduled browser close was not confirmed.", 503, "BROWSER_TASK_CLEANUP_FAILED");
           if (outcome && /did not confirm saving/i.test(closed.message)) outcome.response = `${outcome.response}\n\n${closed.message}`.slice(0, 6000);
+          if (receiptPersisted) await persistReceipt("confirmed");
         } } : {}),
       }, async (signal) => {
         entered = true;
@@ -523,6 +577,8 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
         if (context.scheduled) {
           delete outcome.canContinue;
           delete outcome.websiteChoices;
+          await persistReceipt("pending");
+          receiptPersisted = true;
         }
         return outcome;
       });
@@ -540,7 +596,7 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
         } catch { /* An observation cannot authorize work or replace the original lock result. */ }
       }
       if (outcome && error instanceof BrowserRuntimeError && error.code === "BROWSER_CANCELLED" && outcome.resultType !== "completed") return outcome;
-      if (outcome) return { ...outcome, resultType: "uncertain", ...(context.scheduled && error instanceof BrowserRuntimeError && /CLEANUP|RELEASE|LEASE_LOST/.test(error.code) ? { cleanupFailed: true } : {}),
+      if (outcome) return { ...outcome, resultType: "uncertain", ...(context.scheduled && error instanceof BrowserRuntimeError && /CLEANUP|RELEASE|LEASE_LOST|CHECKPOINT/.test(error.code) ? { cleanupFailed: true } : {}),
         response: `${outcome.response}\n\nThe browser task's cleanup or ownership could not be confirmed. Review the website before repeating its actions.`.slice(0, 6000),
         canContinue: undefined, browserLogin: undefined, websiteChoices: undefined, needsLogin: undefined, needsVerification: undefined };
       return { provider: context.provider, actions: 0, resultType: entered ? "uncertain" : "blocked",

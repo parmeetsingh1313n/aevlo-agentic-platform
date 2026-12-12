@@ -62,17 +62,19 @@ test("independent PostgreSQL transactions replay one manual request, claim once,
     assert.ok(manualRequests.every((result) => result.runId === runId && result.status === "queued"));
     const claims = await Promise.all([0, 1].map(() => scope((transaction) => runs.claimRoutineRun(runId, now, transaction))));
     assert.equal(claims.filter(Boolean).length, 1);
-    await scope((transaction) => runs.finishRoutineRun(runId, { status: "succeeded", response: "Concurrency fixture completed" }, now, transaction));
+    const manualClaim = claims.find(Boolean);
+    await scope((transaction) => runs.finishRoutineRun(runId, { status: "succeeded", response: "Concurrency fixture completed" }, now, manualClaim.executionId, transaction));
     const scheduled = await Promise.all([0, 1].map(() => scope((transaction) => runs.enqueueDueRoutineRuns(now, 50, transaction))));
     assert.equal(scheduled.flat().length, 1);
     const [automatic] = scheduled.flat();
     const automaticClaims = await Promise.all([0, 1].map(() => scope((transaction) => runs.claimRoutineRun(automatic.runId, now, transaction))));
     assert.equal(automaticClaims.filter(Boolean).length, 1);
+    const automaticClaim = automaticClaims.find(Boolean);
     const running = await scope((transaction) => crud.getRoutineForUser(email, agentId, scheduledRoutineId, transaction));
     await scope((transaction) => crud.updateRoutineForUser({ agentId, routineId: scheduledRoutineId, expectedVersion: running.version,
       routine: { ...definition, instructions: "Changed fixture instruction." } }, email, undefined, transaction));
-    assert.equal(await scope((transaction) => runs.authorizeRoutineRunDispatch(automatic.runId, now, "external", transaction)), false);
-    await scope((transaction) => runs.finishRoutineRun(automatic.runId, { status: "blocked", error: "Fixture task changed" }, now, transaction));
+    assert.equal(await scope((transaction) => runs.authorizeRoutineRunDispatch(automatic.runId, now, "external", automaticClaim.executionId, transaction)), false);
+    await scope((transaction) => runs.finishRoutineRun(automatic.runId, { status: "blocked", error: "Fixture task changed" }, now, automaticClaim.executionId, transaction));
     const receipts = await scope((transaction) => runs.listRoutineRunsForUser(email, agentId, undefined, 20, transaction));
     assert.equal(receipts.length, 2);
     assert.equal(receipts.filter((receipt) => receipt.trigger === "manual").length, 1);

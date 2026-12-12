@@ -246,6 +246,7 @@ test("an explicit browser selection dispatches the complete authorized task with
     const reply = await f.execute(saved, messages, signal(), [browser], { toolCatalog: [], timezone: "UTC", executionTask: { mode: "playwright", summary: "A lossy summary does not replace the authorized task.", scope: currentScope } });
     assert.ok(reply.response.startsWith(result.response));
     assert.equal(reply.awaitingBrowserInput, result.needsLogin || result.needsVerification ? true : undefined);
+    assert.equal(reply.browserTaskReceipt?.resultType, result.resultType === "completed" ? "completed" : undefined);
     assert.equal(invocations, 1); assert.equal(f.requests.length, 0);
     if (result.evidence) { assert.ok(reply.response.includes(result.evidence[0].url)); assert.ok(reply.response.includes(result.evidence[0].detail)); }
   }
@@ -268,6 +269,7 @@ test("verified Steel attendance proceeds to a native mentor email card and prese
   assert.equal(browserRuns, 1);
   assert.equal(f.requests.length, 2);
   assert.equal(reply.browserWorkflowComplete, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.browserTaskReceipt)), attendanceReceipt);
   assert.match(reply.response, /Physics attendance: 14 of 20 classes \(70%\)/);
   assert.deepEqual(JSON.parse(JSON.stringify(reply.interaction.questions)), [mentorQuestion]);
   assert.ok(f.requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("14 of 20")));
@@ -289,6 +291,7 @@ test("a mixed workflow sends only the verified browser report to the supplied me
   assert.deepEqual(sent, [{ recipient_email: "mentor@example.test", subject: "Attendance report", body: attendanceReceipt.response }]);
   assert.equal(f.requests.length, 3);
   assert.match(reply.response, /emailed to your mentor/);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.browserTaskReceipt)), attendanceReceipt);
 });
 
 test("mixed workflows stop on every unconfirmed browser receipt before any mentor delivery", async () => {
@@ -308,6 +311,7 @@ test("mixed workflows stop on every unconfirmed browser receipt before any mento
     const reply = await f.execute(saved, [{ role: "user", content: text }], signal(), [browser, mail], mixedTask(text));
     assert.equal(reply.response, partial.response);
     assert.equal(reply.browserWorkflowComplete, undefined);
+    assert.equal(reply.browserTaskReceipt, undefined);
     assert.equal(f.requests.length, 1);
     assert.equal(sent, 0);
   }

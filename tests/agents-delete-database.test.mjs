@@ -78,7 +78,7 @@ test("agent deletion removes its routines and private children atomically while 
       assert.equal((await tx.select().from(table).where(eq(table.agentId, foreignAgentId))).length, 1);
     }
     assert.equal(await claimRoutineRun(removedRunId, new Date(), tx), null);
-    assert.equal(await authorizeRoutineRunDispatch(removedRunId, new Date(), "external", tx), false);
+    assert.equal(await authorizeRoutineRunDispatch(removedRunId, new Date(), "external", undefined, tx), false);
     await assert.rejects(enqueueManualRoutineRun({ runId: randomUUID(), routineId: removedRoutineId, agentId, expectedVersion: "stale" }, email, new Date(), tx), error => error.code === "ROUTINE_NOT_FOUND");
     assert.equal((await tx.select().from(routineRuns).where(eq(routineRuns.agentId, agentId))).length, 0);
     const orphan = (await createSteelBrowserRegistry(tx).pendingCleanup(new Date(), 500)).find(row => row.creationKey === orphanKey);

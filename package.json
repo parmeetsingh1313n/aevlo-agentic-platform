@@ -17,6 +17,7 @@
     "db:migrate:browser-routines": "node --require ./scripts/development-env.cjs scripts/apply-browser-routines-schema.mjs",
     "db:migrate:browser-cookies": "node --require ./scripts/development-env.cjs scripts/apply-browser-session-cookies-schema.mjs",
     "db:migrate:browser-closure": "node --require ./scripts/development-env.cjs scripts/apply-browser-closure-schema.mjs",
+    "db:migrate:routine-checkpoints": "node --require ./scripts/development-env.cjs scripts/apply-routine-browser-checkpoints-schema.mjs",
     "browser:cleanup": "node --require ./scripts/development-env.cjs scripts/reconcile-steel-browsers.mjs",
     "presentation:export": "node scripts/export-presentation.mjs",
     "db:generate": "node --require ./scripts/development-env.cjs ./node_modules/drizzle-kit/bin.cjs generate",

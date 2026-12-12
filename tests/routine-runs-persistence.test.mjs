@@ -66,9 +66,9 @@ test("stale reconciliation keeps a maximum-budget execution running and selects 
   let cutoff, selected;
   const database = drizzle(async (query, parameters) => {
     if (query.startsWith('select "runId" from "routineRuns"')) {
-      assert.match(query, /"routineRuns"\."status" = \$1.*"routineRuns"\."startedAt" <= \$2/);
+      assert.match(query, /"routineRuns"\."status" = \$1.*"routineRuns"\."executionLeaseExpiresAt" <= \$2.*"routineRuns"\."startedAt" <= \$3/);
       assert.equal(parameters[0], "running");
-      cutoff = new Date(parameters[1]);
+      assert.equal(new Date(parameters[1]).toISOString(), now.toISOString()); cutoff = new Date(parameters[2]);
       // Evaluate the emitted cutoff against the local fixture rows; no DB is used.
       selected = fixtures.filter((row) => row.startedAt <= cutoff).map((row) => row.runId);
       return { rows: selected.map((runId) => [runId]) };
@@ -123,16 +123,16 @@ test("the installed migration and execution persistence work in an isolated name
     const claim = await runs.claimRoutineRun(queued[0].runId, now, transaction);
     assert.equal(claim.routine.goal, definition.goal);
     assert.equal(await runs.claimRoutineRun(queued[0].runId, now, transaction), null);
-    assert.equal(await runs.authorizeRoutineRunDispatch(claim.runId, now, "model", transaction), true);
-    assert.equal(await runs.authorizeRoutineRunDispatch(claim.runId, now, "external", transaction), true);
-    const completed = await runs.finishRoutineRun(claim.runId, { status: "succeeded", response: "Fixture summary" }, now, transaction);
+    assert.equal(await runs.authorizeRoutineRunDispatch(claim.runId, now, "model", claim.executionId, transaction), true);
+    assert.equal(await runs.authorizeRoutineRunDispatch(claim.runId, now, "external", claim.executionId, transaction), true);
+    const completed = await runs.finishRoutineRun(claim.runId, { status: "succeeded", response: "Fixture summary" }, now, claim.executionId, transaction);
     assert.equal(completed.status, "succeeded");
     assert.equal(await runs.recoverRoutineRunFailure(claim.runId, "Lost callback", now, transaction), null);
     const [history] = await transaction.select().from(schema.agentChatHistory).where(eq(schema.agentChatHistory.agentId, agentId));
     assert.equal(history.messages.filter((message) => message.source?.runId === claim.runId).length, 1);
     assert.equal(history.messages[0].source.name, definition.name);
     assert.match(history.messages[0].text, /Fixture summary/);
-    assert.equal(await runs.finishRoutineRun(claim.runId, { status: "succeeded", response: "Duplicate" }, now, transaction), null);
+    assert.equal(await runs.finishRoutineRun(claim.runId, { status: "succeeded", response: "Duplicate" }, now, claim.executionId, transaction), null);
     assert.equal((await runs.listRoutineRunsForUser(other, agentId, undefined, 20, transaction)).length, 0);
     assert.equal((await runs.listRoutineRunsForUser(email, randomUUID(), undefined, 20, transaction)).length, 0);
     // Receipts deliberately have no routine FK because deleting a definition
@@ -155,7 +155,7 @@ test("the installed migration and execution persistence work in an isolated name
     await assert.rejects(runs.enqueueManualRoutineRun({ runId: manualId, routineId, agentId, expectedVersion: saved.version }, other, now, transaction), (error) => error.code === "ROUTINE_RUN_CONFLICT");
     const manualClaim = await runs.claimRoutineRun(manualId, now, transaction);
     assert.equal(manualClaim.trigger, "manual");
-    await runs.finishRoutineRun(manualId, { status: "succeeded", response: "Manual fixture" }, now, transaction);
+    await runs.finishRoutineRun(manualId, { status: "succeeded", response: "Manual fixture" }, now, manualClaim.executionId, transaction);
     assert.equal((await crud.getRoutineForUser(email, agentId, routineId, transaction)).nextRunAt.getTime(), saved.nextRunAt.getTime());
 
     const earlyId = randomUUID();
@@ -176,9 +176,10 @@ test("the installed migration and execution persistence work in an isolated name
     const onceId = randomUUID(), onceSchedule = { frequency: "once", startDate: "2030-01-07", time: "09:00", timezone: "UTC", days: [], monthDay: null };
     await transaction.insert(schema.routines).values({ ...definition, schedule: onceSchedule, routineId: onceId, agentId, userEmail: email, isActive: true, nextRunAt: now });
     const [once] = await runs.enqueueDueRoutineRuns(now, 50, transaction);
-    assert.ok(await runs.claimRoutineRun(once.runId, now, transaction));
+    const onceClaim = await runs.claimRoutineRun(once.runId, now, transaction);
+    assert.ok(onceClaim);
     assert.equal((await crud.getRoutineForUser(email, agentId, onceId, transaction)).isActive, true, "Pause remains available while a one-off runs.");
-    await runs.finishRoutineRun(once.runId, { status: "blocked", error: "Fixture lacks needed data" }, now, transaction);
+    await runs.finishRoutineRun(once.runId, { status: "blocked", error: "Fixture lacks needed data" }, now, onceClaim.executionId, transaction);
     const settled = await crud.getRoutineForUser(email, agentId, onceId, transaction);
     assert.equal(settled.isActive, false); assert.equal(settled.nextRunAt, null);
 
@@ -205,9 +206,10 @@ test("the installed migration and execution persistence work in an isolated name
         const [receipt] = await transaction.select().from(schema.routineRuns).where(eq(schema.routineRuns.runId, final.runId));
         assert.equal(receipt.status, "queued", "Saving every 1 does not cancel an equivalent queued schedule.");
       }
-      assert.ok(await runs.claimRoutineRun(final.runId, now, transaction));
-      assert.equal(await runs.authorizeRoutineRunDispatch(final.runId, now, "model", transaction), true);
-      await runs.finishRoutineRun(final.runId, { status, response: "Final fixture receipt" }, now, transaction);
+      const finalClaim = await runs.claimRoutineRun(final.runId, now, transaction);
+      assert.ok(finalClaim);
+      assert.equal(await runs.authorizeRoutineRunDispatch(final.runId, now, "model", finalClaim.executionId, transaction), true);
+      await runs.finishRoutineRun(final.runId, { status, response: "Final fixture receipt" }, now, finalClaim.executionId, transaction);
       const retired = await crud.getRoutineForUser(email, agentId, final.routineId, transaction);
       assert.equal(retired.isActive, false, `The final ${status} receipt retires its automatic schedule.`);
       assert.equal(retired.nextRunAt, null);
@@ -215,7 +217,9 @@ test("the installed migration and execution persistence work in an isolated name
     }
 
     const recoveredFinal = await makeFinalOccurrence();
-    await runs.recoverRoutineRunFailure(recoveredFinal.runId, "Fixture worker stopped", now, transaction);
+    assert.ok(await runs.claimRoutineRun(recoveredFinal.runId, now, transaction));
+    const expiredExecution = new Date(now.getTime() + runs.STALE_ROUTINE_RUN_MS + 1);
+    await runs.recoverRoutineRunFailure(recoveredFinal.runId, "Fixture worker stopped", expiredExecution, transaction);
     assert.equal((await crud.getRoutineForUser(email, agentId, recoveredFinal.routineId, transaction)).isActive, false);
     const lateFinal = await makeFinalOccurrence();
     const lateNow = new Date(now.getTime() + runs.MAX_ROUTINE_LATENESS_MS + 1);
@@ -229,13 +233,14 @@ test("the installed migration and execution persistence work in an isolated name
     assert.equal((await crud.getRoutineForUser(email, agentId, missedFinalId, transaction)).isActive, false, "A missed final occurrence retires without waiting for a worker.");
 
     const rescheduledFinal = await makeFinalOccurrence();
-    assert.ok(await runs.claimRoutineRun(rescheduledFinal.runId, now, transaction));
+    const rescheduledClaim = await runs.claimRoutineRun(rescheduledFinal.runId, now, transaction);
+    assert.ok(rescheduledClaim);
     const extendedSchedule = { ...finiteSchedule, endDate: "2030-01-08" };
     const extendedNextRun = new Date("2030-01-08T09:00:00Z");
     await crud.updateRoutineForUser({ agentId, routineId: rescheduledFinal.routineId, expectedVersion: rescheduledFinal.saved.version,
       routine: { ...definition, schedule: extendedSchedule } }, email, extendedNextRun, transaction);
-    assert.equal(await runs.authorizeRoutineRunDispatch(rescheduledFinal.runId, now, "external", transaction), false);
-    await runs.finishRoutineRun(rescheduledFinal.runId, { status: "blocked", error: "Fixture was rescheduled" }, now, transaction);
+    assert.equal(await runs.authorizeRoutineRunDispatch(rescheduledFinal.runId, now, "external", rescheduledClaim.executionId, transaction), false);
+    await runs.finishRoutineRun(rescheduledFinal.runId, { status: "blocked", error: "Fixture was rescheduled" }, now, rescheduledClaim.executionId, transaction);
     const extended = await crud.getRoutineForUser(email, agentId, rescheduledFinal.routineId, transaction);
     assert.equal(extended.isActive, true, "An older final receipt cannot retire a rescheduled definition.");
     assert.equal(extended.nextRunAt.getTime(), extendedNextRun.getTime());

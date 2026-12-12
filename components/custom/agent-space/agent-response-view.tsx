@@ -11,10 +11,12 @@ import type { HistoricalExecutionChoice, HistoricalExecutionMode, ExecutionMode 
 import type { HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
 import type { BrowserLoginSubmission, SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { BrowserLoginCard } from "./browser-login-card";
+import { Button } from "@/components/ui/button";
+import type { BrowserRoutineCapture } from "@/lib/routine-capture";
 
-type Response = { response: string; interaction?: AgentInteraction; routine?: RoutineProposal; suggestedTools?: ToolSuggestion[]; executionChoice?: HistoricalExecutionChoice; browserLogin?: HistoricalBrowserLoginChallenge };
+type Response = { response: string; interaction?: AgentInteraction; routine?: RoutineProposal; routineCapture?: BrowserRoutineCapture; suggestedTools?: ToolSuggestion[]; executionChoice?: HistoricalExecutionChoice; browserLogin?: HistoricalBrowserLoginChallenge };
 
-export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, executionInComposer = false, browserLoginInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin, browserLoginResult }: {
+export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, executionInComposer = false, browserLoginInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin, browserLoginResult, onCaptureRoutine, capturePending = false, captureError = "" }: {
   agentId: string;
   response: Response;
   disabled?: boolean;
@@ -32,6 +34,9 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
   onSubmitBrowserLogin?: SubmitBrowserLogin;
   browserLoginResult?: BrowserLoginSubmission;
   onContinueBrowserLogin?: (id: string) => boolean;
+  onCaptureRoutine?: () => void;
+  capturePending?: boolean;
+  captureError?: string;
 }) {
   const tools = [...new Map([...(response.routine?.tools ?? []), ...(response.suggestedTools ?? [])].map((tool) => [tool.slug, tool])).values()];
   return (
@@ -42,6 +47,12 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
       {response.interaction && !questionInComposer && <AgentQuestionCard interaction={response.interaction} disabled={disabled} answered={answered} onSubmit={onSubmit} />}
       {response.routine && <AgentRoutineCard agentId={agentId} routine={response.routine} disabled={disabled || routineSuperseded} />}
       {tools.map((tool) => <ToolSuggestionCard key={tool.slug} agentId={agentId} tool={tool} disabled={disabled} />)}
+      {response.routineCapture && onCaptureRoutine && !response.routine && !response.interaction && !response.executionChoice && !response.browserLogin && !tools.length && <div className="mt-3" data-agent-routine-capture={response.routineCapture.id}>
+        <Button type="button" variant="outline" size="sm" disabled={disabled || capturePending} onClick={onCaptureRoutine}>
+          {capturePending ? "Loading verified task…" : "Make this a routine"}
+        </Button>
+        {captureError && <p className="mt-2 text-sm text-destructive" role="alert">{captureError}</p>}
+      </div>}
     </>
   );
 }

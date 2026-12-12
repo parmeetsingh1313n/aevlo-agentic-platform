@@ -51,13 +51,18 @@ test("paged history merges stable identities, retains earlier pages on polling a
 
 test("history SQL uses a tie-safe cursor, protects both ownership fields and retains active jobs beyond the log window", async () => {
   let query, parameters;
-  const found = [row(3), row(2), row(1)];
+  const details = { version: 1, steps: [{ name: "Browser task", phase: "browser", status: "succeeded" }],
+    evidence: [{ url: "https://example.com/receipt", detail: "Receipt 123 is visible." }] };
+  const found = [{ ...row(3), details }, { ...row(2), details: null }, { ...row(1), details: null }];
   const database = drizzle(async (sql, params) => {
     query = sql; parameters = params;
-    return { rows: found.map((run) => [run.runId, run.routineId, run.agentId, run.status, run.scheduledFor, run.name, run.trigger, run.createdAt, run.startedAt, run.finishedAt, run.response, run.error, run.code]) };
+    return { rows: found.map((run) => [run.runId, run.routineId, run.agentId, run.status, run.scheduledFor, run.name, run.trigger, run.createdAt, run.startedAt, run.finishedAt, run.response, run.error, run.code, run.details]) };
   });
   const page = await listRoutineRunHistoryForUser(" OWNER@example.invalid ", agentId, { limit: 2, before: routineHistoryCursor(formatRoutineHistoryCursor(row(4))) }, database, new Date("2030-01-08T09:00:00.000Z"));
   assert.equal(page.runs.length, 2); assert.equal(page.nextCursor, formatRoutineHistoryCursor(row(2)));
+  assert.deepEqual(page.runs[0].details, details);
+  assert.equal(page.runs[1].details, null);
+  assert.match(query, /"routineRuns"\."code", "routineRuns"\."details" from/);
   assert.match(query, /"routineRuns"\."userEmail" =/); assert.match(query, /"routineRuns"\."agentId" =/); assert.match(query, /in \('queued', 'running'\)/);
   assert.match(query, /left join "routines" on/);
   for (const identity of ["routineId", "agentId", "userEmail"]) {
@@ -93,6 +98,9 @@ test("expired routine log cleanup scrubs content while preserving the immutable 
   const database = drizzle(async (sql, params) => { query = sql; parameters = params; return { rows: [[row(1).runId]] }; });
   assert.equal(await pruneRoutineRunHistory(new Date("2030-01-08T09:00:00.000Z"), database), 1);
   assert.match(query, /^update "routineRuns" set "definition" = .*"response" = .*"error" =/);
+  assert.match(query, /"browserCheckpoint" = \$\d+, "details" = \$\d+/);
+  assert.match(query, /or "routineRuns"\."browserCheckpoint" is not null or "routineRuns"\."details" is not null/,
+    "Expired rows with only checkpoint or details content must remain eligible for pruning.");
   assert.match(query, /not in \('queued', 'running'\)/);
   assert.doesNotMatch(query, /delete |set "runId"|set "schedule"/);
   assert.ok(parameters.includes("2030-01-05T09:00:00.000Z"), "Cleanup must bind an ISO string in rawSQL.");

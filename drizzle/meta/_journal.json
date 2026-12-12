@@ -71,6 +71,13 @@
       "when": 1796640849212,
       "tag": "0009_quiet_kabuki",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797076800000,
+      "tag": "0012_routine_browser_checkpoints",
+      "breakpoints": true
     }
   ]
 }

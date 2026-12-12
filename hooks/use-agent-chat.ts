@@ -21,6 +21,7 @@ import { parseExecutionChoice, executionSelectionText, isRetiredExecutionMode, t
 import { parseBrowserLoginChallenge, parseBrowserLoginPage, type BrowserLoginPage, type HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
 import { parseBrowserSession } from "@/lib/browser-client";
 import { useBrowser } from "@/components/custom/agent-space/browser-provider";
+import { browserRoutineCaptureProposal, parseBrowserRoutineCapture } from "@/lib/routine-capture";
 
 export type BrowserLoginSubmission = ({ ok: true; verificationRequired: boolean; continued: boolean; page?: BrowserLoginPage | null; message?: string } | { ok: false; error: string; unavailable?: boolean }) & { browserClosed?: string };
 export type GetBrowserLoginResult = (id: string) => BrowserLoginSubmission | undefined;
@@ -53,6 +54,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   let activeRequestId: string | undefined;
   let stopRequest: Promise<boolean> | null = null;
   let loginRequest: AbortController | null = null;
+  let captureRead: { sourceId: number; revision: string; promise: Promise<import("@/lib/agent-routine").RoutineProposal | null> } | null = null;
   const claimedLogins = new Set<string>();
   // Component remounts may move a submitted card into history. Keep only a
   // small per-session display cache; it is never serialized or sent to models.
@@ -234,12 +236,13 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       } else if (typeof result.response === "string") {
         const interaction = result.interaction === undefined ? undefined : parseAgentInteraction(result.interaction);
         const routine = result.routine === undefined ? undefined : parseRoutineProposal(result.routine);
+        const routineCapture = result.routineCapture === undefined ? undefined : parseBrowserRoutineCapture(result.routineCapture);
         const suggestedTools = result.suggestedTools === undefined ? undefined : parseDisplaySuggestions(result.suggestedTools);
         const continuation = result.continuation === undefined ? undefined : parseAgentContinuation(result.continuation, suggestedTools ?? undefined);
         const executionChoice = result.executionChoice === undefined ? undefined : parseExecutionChoice(result.executionChoice);
         const browserLogin = result.browserLogin === undefined ? undefined : parseBrowserLoginChallenge(result.browserLogin);
-        const metadata = { ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(browserLogin ? { browserLogin } : {}) };
-        if (interaction === null || routine === null || suggestedTools === null || continuation === null || executionChoice === null || browserLogin === null || browserLogin && (interaction || routine || suggestedTools || continuation || executionChoice || editingRoutineId) || executionChoice && (interaction || routine || suggestedTools || continuation) || (continuation && (interaction || routine)) || (interaction && (routine || suggestedTools)) || (editingRoutineId && (executionChoice || continuation || routine && routine.edit?.routineId !== editingRoutineId)) || !result.response.trim() || getPreviewMessageContent({ role: "assistant", text: result.response, ...metadata }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
+        const metadata = { ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(routineCapture ? { routineCapture } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(browserLogin ? { browserLogin } : {}) };
+        if (interaction === null || routine === null || routineCapture === null || suggestedTools === null || continuation === null || executionChoice === null || browserLogin === null || routineCapture && (interaction || routine || suggestedTools || continuation || executionChoice || browserLogin || editingRoutineId) || browserLogin && (interaction || routine || suggestedTools || continuation || executionChoice || editingRoutineId) || executionChoice && (interaction || routine || suggestedTools || continuation) || (continuation && (interaction || routine)) || (interaction && (routine || suggestedTools)) || (editingRoutineId && (executionChoice || continuation || routine && routine.edit?.routineId !== editingRoutineId)) || !result.response.trim() || getPreviewMessageContent({ role: "assistant", text: result.response, ...metadata }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
           failUnconfirmed();
         else update({ type: "reply", text: result.response, ...metadata }, continuation && !claimedContinuations.has(continuation.id) ? continuation : undefined);
       } else {
@@ -502,6 +505,33 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   return {
     getSnapshot: () => state,
     loadHistory,
+    captureRoutine: (sourceMessageId: number): Promise<import("@/lib/agent-routine").RoutineProposal | null> => {
+      const source = state.messages.find(message => message.id === sourceMessageId);
+      const capture = source?.routineCapture && parseBrowserRoutineCapture(source.routineCapture);
+      if (!persistHistory || !state.active || !historyRevision || request || loginRequest || stopRequest || state.pending || state.stopping ||
+          state.historyLoading || state.historyError || state.error || state.editRoutineId || source?.role !== "assistant" || source.example ||
+          source.source || source.interaction || source.routine || source.browserLogin || source.executionChoice || !capture) return Promise.resolve(null);
+      const revision = historyRevision, generation = historyGeneration;
+      if (captureRead) return captureRead.sourceId === sourceMessageId && captureRead.revision === revision ? captureRead.promise : Promise.resolve(null);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20_000);
+      const promise = (async () => {
+        try {
+          const response = await fetcher("/api/agent/routines/capture", { method: "POST", cache: "no-store", signal: controller.signal,
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId, sourceMessageId, expectedRevision: revision }) });
+          const body = await response.json();
+          const checked = parseBrowserRoutineCapture(body?.capture);
+          const current = state.messages.find(message => message.id === sourceMessageId);
+          if (!response.ok || !checked || body.sourceMessageId !== sourceMessageId || body.revision !== revision || checked.id !== capture.id ||
+              generation !== historyGeneration || historyRevision !== revision || current?.routineCapture?.id !== checked.id || request || loginRequest ||
+              stopRequest || state.pending || state.stopping || state.historyLoading || state.historyError || state.error || state.editRoutineId) return null;
+          return browserRoutineCaptureProposal(checked);
+        } catch { return null; }
+        finally { clearTimeout(timeout); captureRead = null; }
+      })();
+      captureRead = { sourceId: sourceMessageId, revision, promise };
+      return promise;
+    },
     consumeRecoveredDraft: () => { if (state.recoveredDraft) { state = { ...state, recoveredDraft: "" }; publish(); } },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
