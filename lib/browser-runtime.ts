@@ -17,11 +17,13 @@ import { browserLoginImplementationFingerprint, createBrowserLoginManager, captu
 import type { BrowserLoginPage } from "./browser-login-types";
 import { publicBrowserLinkUrl, publicBrowserNavigationUrl } from "./browser-navigation";
 import { assertBrowserTaskContext, runOutsideBrowserTaskContext } from "./browser-task-context";
+import type { ResolvedRoutineBrowserBinding } from "./routine-browser-binding";
+import { verifyRoutineBrowserConfirmation } from "./routine-browser-verification";
 export { BrowserRuntimeError } from "./browser-types";
 
 const MAX_SCREENSHOT_BYTES = 128 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-type PageText = { url: string; title: string; text: string; links?: { url: string; label: string }[] };
+type PageText = { url: string; title: string; text: string; links?: { url: string; label: string }[]; confirmationVerified?: boolean };
 export type BrowserProviderInfo = { sessionId: string; profileId?: string; state: "running" | "stopped"; metadata: Record<string, unknown>; startedAt: Date; closeAt?: Date; viewerUrl?: string | null };
 export type BrowserProviderHandle = {
   sessionId: string;
@@ -29,7 +31,7 @@ export type BrowserProviderHandle = {
   closeAt?: Date;
   viewer(): Promise<string | null>;
   screenshot(): Promise<Uint8Array>;
-  read(signal?: AbortSignal): Promise<PageText>;
+  read(signal?: AbortSignal, binding?: ResolvedRoutineBrowserBinding): Promise<PageText>;
   action(action: Exclude<BrowserAction, { type: "screenshot" } | { type: "heartbeat" } | { type: "read_page" }>): Promise<void>;
   observeActivity?(callback: () => void): Promise<void>;
   loginForm?(): Promise<BrowserLoginForm | null>;
@@ -368,29 +370,36 @@ export function createBrowserRuntime(options: RuntimeOptions) {
       return session(record, provider, "stopped", "The saved browser profile was reset. Reopen the browser and sign in again.");
     });
   }
-  async function performBrowserAction(email: string, agentId: string, provider: BrowserProvider, input: BrowserAction, signal?: AbortSignal): Promise<BrowserActionResult> {
+  async function performBrowserAction(email: string, agentId: string, provider: BrowserProvider, input: BrowserAction, signal?: AbortSignal, binding?: ResolvedRoutineBrowserBinding): Promise<BrowserActionResult & { confirmationVerified?: boolean }> {
     const parsed = browserActionSchema.safeParse(input);
     if (!parsed.success) throw new BrowserRuntimeError("This browser action is invalid.", 400, "BROWSER_INVALID_ACTION");
     const action = parsed.data;
     if (action.type === "open_url") action.url = await validateBrowserUrl(action.url, options.resolveHost);
     return withLease(email, agentId, provider, signal, async (lease, save) => {
       if (!lease.record.sessionId) throw new BrowserRuntimeError("Open this agent's browser first.", 409, "BROWSER_NOT_STARTED");
-      const info = await providers[provider].inspect(lease.record.sessionId); own(info, email, agentId);
+      const info = await providers[provider].inspect(lease.record.sessionId, signal); own(info, email, agentId);
       if (info.state !== "running") throw new BrowserRuntimeError("The browser is closed. Reopen it before continuing.", 409, "BROWSER_STOPPED");
       const handle = handles.get(key(email, agentId, provider));
-      if (!handle) throw new BrowserRuntimeError("Reconnect this browser before continuing.", 409, "BROWSER_RECONNECT_REQUIRED");
+      if (!handle || info.sessionId !== lease.record.sessionId || handle.sessionId !== lease.record.sessionId) throw new BrowserRuntimeError("Reconnect this browser before continuing.", 409, "BROWSER_RECONNECT_REQUIRED");
       let image: BrowserActionResult["image"]; let text: PageText | undefined;
       checkInput(email, agentId, provider, signal);
       if (action.type === "screenshot") {
         const jpeg = await compress(await handle.screenshot()); const size = await sharp(jpeg).metadata();
         if (jpeg.length > MAX_SCREENSHOT_BYTES || !size.width || !size.height || size.width > 1600 || size.height > 1600) throw new BrowserRuntimeError("The screenshot exceeds its preview bounds.", 502, "BROWSER_SCREENSHOT_INVALID");
         image = { mimeType: "image/jpeg", data: jpeg.toString("base64"), width: size.width, height: size.height };
-      } else if (action.type === "read_page") text = await handle.read(signal);
+      } else if (action.type === "read_page") text = await handle.read(signal, binding);
       else if (action.type !== "heartbeat") await handle.action(action);
       checkInput(email, agentId, provider, signal);
       const record = await save({ lastActivityAt: now() }); arm(email, agentId, provider, record.lastActivityAt!);
       return { type: action.type, message: action.type === "heartbeat" ? "Browser activity saved." : "Browser action completed.", ...(action.type === "open_url" ? { url: action.url } : {}), ...(image ? { image } : {}), ...(text ?? {}), session: session(record, provider, "running", "Your browser is running.") };
     });
+  }
+  async function verifyBrowserConfirmation(email: string, agentId: string, provider: BrowserProvider,
+    binding: ResolvedRoutineBrowserBinding, signal?: AbortSignal): Promise<{ verified: boolean; url: string }> {
+    const result = await performBrowserAction(email, agentId, provider, { type: "read_page" }, signal, binding);
+    // Exact URL comparison happens inside the adapter before query redaction.
+    // Providers that cannot verify their own atomic snapshot fail closed.
+    return { verified: result.confirmationVerified === true, url: publicBrowserNavigationUrl(result.url) };
   }
   async function captureBrowserPreview(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal): Promise<Buffer | null> {
     checkInput(email, agentId, provider, signal);
@@ -459,7 +468,7 @@ export function createBrowserRuntime(options: RuntimeOptions) {
     const updated = await save({ lastActivityAt: now() }); arm(email, agentId, provider, updated.lastActivityAt!);
     return result;
   }), () => now().getTime());
-  return { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin: login.prepare, submitBrowserLogin: login.submit, captureBrowserLoginCaptcha: login.captureCaptcha };
+  return { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, verifyBrowserConfirmation, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin: login.prepare, submitBrowserLogin: login.submit, captureBrowserLoginCaptcha: login.captureCaptcha };
 }
 
 const KEY_MAP: Record<string, string> = { Return: "Enter", BackSpace: "Backspace", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Page_Up: "PageUp", Page_Down: "PageDown", "ctrl+a": "Control+A", "ctrl+c": "Control+C", "ctrl+v": "Control+V", "ctrl+l": "Control+L", "ctrl+t": "Control+T", "ctrl+w": "Control+W" };
@@ -538,7 +547,7 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
       // Values entered through the secure handoff stay out of model-facing screenshots.
       return await page.screenshot({ type: "jpeg", quality: 78, timeout: 15_000, mask: [page.locator('input:not([type="button"]):not([type="submit"]):not([type="reset"]), textarea, [contenteditable="true"], [id*="captcha" i], [class*="captcha" i], img[alt*="captcha" i], img[src*="captcha" i], iframe[src*="captcha" i]')] });
     },
-    async read(signal) {
+    async read(signal, binding) {
       for (let attempt = 0; ; attempt++) {
         checkPageReadSignal(signal);
         let page: Page | undefined;
@@ -570,7 +579,8 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
             if (!link.url || seen.has(link.url)) return false;
             seen.add(link.url); return true;
           });
-          return { url: publicBrowserNavigationUrl(snapshot.url), title: snapshot.title, text: snapshot.text, links };
+          return { url: publicBrowserNavigationUrl(snapshot.url), title: snapshot.title, text: snapshot.text, links,
+            ...(binding ? { confirmationVerified: verifyRoutineBrowserConfirmation(binding, snapshot) } : {}) };
         } catch (error) {
           checkPageReadSignal(signal);
           if (attempt >= 2 || !retryablePageRead(error, page, entry)) throw error;
@@ -782,7 +792,7 @@ type Runtime = ReturnType<typeof createBrowserRuntime>;
 // credential handoff was added must never supply undefined login exports.
 // Bump this for runtime behavior or changes to imported login dependencies;
 // the login fingerprint covers that module's own functions and policies.
-const RUNTIME_VERSION = 23;
+const RUNTIME_VERSION = 24;
 const loginImplementation = [browserLoginImplementationFingerprint, createBrowserLoginManager, inspectBrowserLoginForm, revealBrowserLoginModal, captureBrowserCaptchaImage, fillBrowserLoginForm] as const;
 const processRuntime = globalThis as typeof globalThis & {
   aevloBrowserRuntime?: Runtime;
@@ -804,9 +814,9 @@ const sameLoginImplementation = previousLoginImplementation?.length === loginImp
   });
 const browserRuntime = cachedRuntime && processRuntime.aevloBrowserRuntimeVersion === RUNTIME_VERSION &&
   sameLoginImplementation &&
-  typeof cachedRuntime.prepareBrowserLogin === "function" && typeof cachedRuntime.submitBrowserLogin === "function" && typeof cachedRuntime.captureBrowserLoginCaptcha === "function"
+  typeof cachedRuntime.prepareBrowserLogin === "function" && typeof cachedRuntime.submitBrowserLogin === "function" && typeof cachedRuntime.captureBrowserLoginCaptcha === "function" && typeof cachedRuntime.verifyBrowserConfirmation === "function"
   ? cachedRuntime : createBrowserRuntime({ store: agentBrowserStore, providers: { playwright: localPlaywrightProvider, steel: cloudSteelProvider } });
 processRuntime.aevloBrowserRuntime = browserRuntime;
 processRuntime.aevloBrowserRuntimeVersion = RUNTIME_VERSION;
 processRuntime.aevloBrowserLoginImplementation = loginImplementation;
-export const { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin, submitBrowserLogin, captureBrowserLoginCaptcha } = browserRuntime;
+export const { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, verifyBrowserConfirmation, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin, submitBrowserLogin, captureBrowserLoginCaptcha } = browserRuntime;

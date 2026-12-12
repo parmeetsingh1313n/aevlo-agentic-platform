@@ -4,23 +4,26 @@ import { z } from "zod";
 import { getAgentForUser } from "@/db/agents";
 import { getAgentToolsForUser, listToolCatalog } from "@/db/tools";
 import { authorizeRoutineRunDispatch, type ClaimedRoutineRun } from "@/db/routine-runs";
+import { createRoutineBrowserCheckpointCallbacks } from "@/db/routine-browser-checkpoints";
 import { createAgentChatToolsLoader, type AgentChatTools } from "./agent-chat-tools";
 import { AgentChatError } from "./agent-chat-validation";
-import { createExecutionScope } from "./agent-execution-scope";
 import { routineBrowserSchema, type RoutineBrowser } from "./agent-routine";
 import { executeAgentChat, type AgentExecutorReply, type ExecutableAgent } from "./agent-sdk";
 import { browserLoginChallengeSchema, type BrowserLoginChallenge } from "./browser-login-types";
 import { publicBrowserNavigationUrl } from "./browser-navigation";
 import { getBrowserSession } from "./browser-runtime";
-import { executeBrowserTask, type BrowserTaskContext, type BrowserTaskResult } from "./browser-tools";
+import { executeBrowserTask, type BrowserTaskContext, type BrowserTaskResult, type BrowserTaskCheckpointHooks } from "./browser-tools";
 import { BrowserRuntimeError, type BrowserProvider, type BrowserSession } from "./browser-types";
 import { adaptSessionTools, ComposioError, getAgentToolSession, readAgentToolConnections, type ToolExecutionPolicy } from "./composio";
 import type { ScheduledAgentContext } from "./scheduled-agent";
 import type { ToolCatalogItem } from "./tool-catalog";
+import { prepareRoutineBrowserTask } from "./routine-browser-binding";
+import { routineBrowserReceiptSchema } from "./routine-browser-checkpoint";
+import { sanitizeRoutineRunDetails, type RoutineRunDetails } from "./routine-run-details";
 
 const BROWSER_DELIVERY_TIMEOUT_MS = 120_000;
 const browserTools = new Set(["browser_task", "local_browser_task", "cloud_browser_task"]);
-export type RoutineExecutionResult = { status: "succeeded" | "blocked" | "failed" | "uncertain"; response?: string; error?: string; code?: string; browserLogin?: BrowserLoginChallenge };
+export type RoutineExecutionResult = { status: "succeeded" | "blocked" | "failed" | "uncertain"; response?: string; error?: string; code?: string; browserLogin?: BrowserLoginChallenge; details?: RoutineRunDetails };
 export type RoutineExecutionDependencies = {
   getAgent: (email: string, agentId: string) => Promise<ExecutableAgent | null>;
   getCatalog: () => Promise<ToolCatalogItem[]>;
@@ -29,6 +32,7 @@ export type RoutineExecutionDependencies = {
   getBrowser: (email: string, agentId: string, provider: BrowserProvider, signal: AbortSignal) => Promise<BrowserSession>;
   executeBrowser: (task: string, context: BrowserTaskContext) => Promise<BrowserTaskResult>;
   authorize: (claim: ClaimedRoutineRun, phase: "model" | "external") => Promise<boolean>;
+  checkpoint: (claim: ClaimedRoutineRun) => BrowserTaskCheckpointHooks;
 };
 
 async function provider<T>(run: () => Promise<T>): Promise<T> {
@@ -50,7 +54,11 @@ const defaults: RoutineExecutionDependencies = {
   getBrowser: (...args) => getBrowserSession(...args), executeBrowser: (...args) => executeBrowserTask(...args),
   // Keep the imported binding live across development updates to the SDK.
   execute: (...args) => executeAgentChat(...args),
-  authorize: (claim, phase) => authorizeRoutineRunDispatch(claim.runId, new Date(), phase),
+  authorize: (claim, phase) => authorizeRoutineRunDispatch(claim.runId, new Date(), phase, claim.executionId),
+  checkpoint: (claim) => {
+    const hooks = createRoutineBrowserCheckpointCallbacks(claim);
+    return { ...hooks, saveReceipt: (receipt, state, token) => hooks.saveReceipt(routineBrowserReceiptSchema.parse(receipt), state, token) };
+  },
 };
 
 const evidenceUrlSchema = z.string().url().max(2048).refine((value) => publicBrowserNavigationUrl(value) === value);
@@ -95,9 +103,19 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
   let actionSignal = signal;
   let browserResult: BrowserTaskResult | undefined;
   let browserResponse: string | undefined;
-  const retainBrowser = (outcome: RoutineExecutionResult): RoutineExecutionResult => browserResponse ? {
-    ...outcome, response: [browserResponse, outcome.response ?? outcome.error].filter(Boolean).join("\n\n").slice(0, 8000),
-  } : outcome;
+  let executionDetails: RoutineRunDetails | undefined;
+  const retainBrowser = (outcome: RoutineExecutionResult): RoutineExecutionResult => {
+    const details = sanitizeRoutineRunDetails({ version: 1, steps: [
+      ...(browserResult ? [{ name: "Website task", phase: "browser", status: browserResult.resultType === "completed" ? "succeeded" : browserResult.resultType },
+        { name: browserResult.browserLogin ? "Browser kept open for sign-in" : "Browser cleanup", phase: "cleanup",
+          status: browserResult.cleanupFailed ? "uncertain" : browserResult.browserLogin ? "blocked" : "succeeded" }] : []),
+      ...(executionDetails?.steps ?? []),
+    ], evidence: browserResult?.evidence ?? [], ...(executionDetails?.usage ? { usage: executionDetails.usage } : {}),
+      ...(executionDetails?.omittedSteps ? { omittedSteps: executionDetails.omittedSteps } : {}) });
+    return { ...outcome, ...(details ? { details } : {}), ...(browserResponse ? {
+      response: [browserResponse, outcome.response ?? (outcome.error === browserResult?.response ? undefined : outcome.error)].filter(Boolean).join("\n\n").slice(0, 8000),
+    } : {}) };
+  };
   const authorize = async (phase: "model" | "external") => {
     if (actionSignal.aborted || !await deps.authorize(claim, phase) || actionSignal.aborted) throw new AgentChatError("The routine changed or was stopped before this action. No further action was dispatched.", 409);
     if (phase === "external") externalStarted = true;
@@ -110,6 +128,15 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
     if (required.length !== claim.routine.tools.length) return { status: "blocked", error: "The saved routine's integration requirements are invalid.", code: "ROUTINE_TOOLS_INVALID" };
     const browser = claim.routine.browser == null ? undefined : routineBrowserSchema.safeParse(claim.routine.browser);
     if (browser && !browser.success) return { status: "blocked", error: "The saved routine's browser provider or execution limits are invalid. Review its browser settings.", code: "ROUTINE_BROWSER_INVALID" };
+    let preparedBrowser: ReturnType<typeof prepareRoutineBrowserTask> | undefined;
+    if (browser?.success) {
+      try {
+        preparedBrowser = prepareRoutineBrowserTask(claim.routine.instructions, browser.data, new Date(claim.scheduledFor), claim.routine.schedule.timezone);
+      } catch {
+        return { status: "blocked", error: "The saved website binding or occurrence inputs are invalid. Review the target, scope, inputs and confirmation before running this routine.", code: "ROUTINE_BROWSER_BINDING_INVALID" };
+      }
+    }
+    const instructions = preparedBrowser?.task ?? claim.routine.instructions;
     let tools: Tool[] = [];
     if (required.length) {
       const catalog = await deps.getCatalog();
@@ -132,9 +159,10 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
         status: "blocked", error: "The routine's selected browser is unavailable. Configure that provider on the app host before running this occurrence.", code: "ROUTINE_BROWSER_UNAVAILABLE",
       };
       await authorize("model");
-      const raw = await deps.executeBrowser(claim.routine.instructions, {
+      const raw = await deps.executeBrowser(instructions, {
         email: claim.userEmail, agentId: claim.agentId, provider: settings.provider, signal, scheduled: true,
-        authorizedScope: createExecutionScope([claim.routine.instructions]), beforeAction: () => authorize("external"),
+        authorizedScope: preparedBrowser!.authorizedScope, binding: preparedBrowser?.binding, beforeAction: () => authorize("external"),
+        checkpoint: deps.checkpoint(claim),
         maxActions: settings.maxActions, timeoutSeconds: settings.timeoutSeconds,
       });
       const receipt = checkedScheduledBrowserResult(raw, settings);
@@ -144,21 +172,22 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
       externalStarted = false;
       if (signal.aborted) return retainBrowser({ status: "blocked", error: "The routine execution was stopped after the browser result. No further work was dispatched.", code: "ROUTINE_STOPPED" });
       if (receipt.cleanupFailed) return retainBrowser({ status: "uncertain", error: "The browser result was returned, but session cleanup could not be confirmed. Check the browser before repeating this occurrence.", code: "ROUTINE_BROWSER_CLEANUP_UNCERTAIN" });
-      if (receipt.resultType !== "completed") return { status: receipt.resultType, response: browserResponse, error: receipt.response.slice(0, 1000),
+      if (receipt.resultType !== "completed") return retainBrowser({ status: receipt.resultType, error: receipt.response.slice(0, 1000),
         ...(receipt.browserLogin ? { browserLogin: receipt.browserLogin } : {}),
         code: receipt.needsLogin ? "ROUTINE_BROWSER_LOGIN_REQUIRED" : receipt.needsVerification ? "ROUTINE_BROWSER_VERIFICATION_REQUIRED"
-          : receipt.resultType === "uncertain" ? "ROUTINE_BROWSER_ACTION_UNCERTAIN" : receipt.resultType === "failed" ? "ROUTINE_BROWSER_FAILED" : "ROUTINE_BROWSER_BLOCKED" };
-      if (!required.length) return { status: "succeeded", response: browserResponse };
+          : receipt.resultType === "uncertain" ? "ROUTINE_BROWSER_ACTION_UNCERTAIN" : receipt.resultType === "failed" ? "ROUTINE_BROWSER_FAILED" : "ROUTINE_BROWSER_BLOCKED" });
+      if (!required.length) return retainBrowser({ status: "succeeded" });
       tools = tools.filter((tool) => tool.type !== "function" || !browserTools.has(tool.name));
       if (!tools.length) return retainBrowser({ status: "blocked", error: "The required integrations did not expose delivery tools.", code: "ROUTINE_TOOLS_NOT_READY" });
     }
     actionSignal = browserResult ? AbortSignal.any([signal, AbortSignal.timeout(BROWSER_DELIVERY_TIMEOUT_MS)]) : signal;
     await authorize("model");
-    const result = await deps.execute(agent, [{ role: "user", content: claim.routine.instructions }], actionSignal, tools, undefined, {
+    const result = await deps.execute(agent, [{ role: "user", content: instructions }], actionSignal, tools, undefined, {
       routineName: claim.routine.name, goal: claim.routine.goal, scheduledFor: new Date(claim.scheduledFor).toISOString(),
       timezone: claim.routine.schedule.timezone, requiredToolkits: required, beforeExternalAction: () => authorize("external"),
       ...(browserResult ? { browserResult } : {}),
     });
+    executionDetails = sanitizeRoutineRunDetails(result.executionDetails) ?? undefined;
     if (actionSignal.aborted) throw new AgentChatError("The routine execution was stopped before its final result was confirmed.", 499);
     if (result.interaction || result.routine || result.suggestedTools || result.continuation || result.resumeAfterConnection) return retainBrowser({
       status: "blocked", error: "The saved routine needs details or authorization before it can run in the background.", code: "ROUTINE_DETAILS_REQUIRED",

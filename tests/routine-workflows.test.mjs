@@ -99,7 +99,9 @@ test("worker dispatch budgets cover the saved browser duration, cleanup and conf
     [{ browser: { provider: "steel", timeoutSeconds: 180, maxActions: 28 }, tools: [] }, 225_000],
     [{ browser: { provider: "steel", timeoutSeconds: 180, maxActions: 28 }, tools: ["slack"] }, 345_000],
     [{ browser: { provider: "playwright", timeoutSeconds: 600, maxActions: 60 }, tools: ["slack"] }, 765_000],
-    [{ browser: { provider: "steel", timeoutSeconds: 999_999, maxActions: 28 }, tools: ["slack"] }, 765_000]]) {
+    [{ browser: { provider: "steel", timeoutSeconds: 900, maxActions: 28 }, tools: ["slack"] }, 1_065_000],
+    [{ browser: { provider: "steel", timeoutSeconds: 999_999, maxActions: 28 }, tools: ["slack"] }, 1_065_000],
+    [{ browser: { provider: "steel", timeoutSeconds: NaN, maxActions: 28 }, tools: [] }, 345_000]]) {
     const f = fixture({ claim: async () => ({ runId, routine }), execute: async (_claim, signal) => {
       assert.equal(signal.aborted, false); return { status: "blocked", error: "Controlled fixture" };
     } });
@@ -158,6 +160,23 @@ test("failed persistence retries only the cached outcome and never reexecutes th
   const result = await f.workflows.run(runId, d.step);
   assert.equal(result.status, "succeeded"); assert.equal(finishes, 2);
   assert.equal(f.calls.filter(([name]) => name === "claim").length, 1); assert.equal(f.calls.filter(([name]) => name === "execute").length, 1);
+});
+
+test("the durable execution result carries its claim fence to every finish retry", async () => {
+  const executionId = '33333333-3333-4333-8333-333333333333';
+  const tokens = []; let finishes = 0; let executions = 0;
+  const f = fixture({ claim: async () => ({ runId, executionId }), execute: async () => {
+    executions++; return { status: 'succeeded', response: 'Verified result' };
+  }, finish: async (id, outcome, token) => {
+    tokens.push(token); assert.equal(id, runId); assert.equal(outcome.response, 'Verified result');
+    if (++finishes === 1) throw new Error('Persistence interruption');
+    return { runId, status: outcome.status };
+  } });
+  const d = durableSteps();
+  await assert.rejects(() => f.workflows.run(runId, d.step), /Persistence interruption/);
+  assert.equal((await f.workflows.run(runId, d.step)).status, 'succeeded');
+  assert.deepEqual(tokens, [executionId, executionId]); assert.equal(executions, 1);
+  assert.equal(d.cache.get('claim-and-execute-routine').executionId, executionId);
 });
 
 test("a missing terminal storage receipt cannot be reported as confirmed success", async () => {

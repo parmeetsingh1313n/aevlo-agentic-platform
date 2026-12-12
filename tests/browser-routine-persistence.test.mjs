@@ -10,6 +10,7 @@ const runs = loadModule('db/routine-runs.ts');
 const agentId = '11111111-1111-4111-8111-111111111111';
 const routineId = '22222222-2222-4222-8222-222222222222';
 const runId = '33333333-3333-4333-8333-333333333333';
+const executionId = '44444444-4444-4444-8444-444444444444';
 const email = 'owner@example.test';
 const now = new Date('2030-01-07T09:00:00Z');
 // routines stores timestamp without time zone; its driver strings have no Z
@@ -21,7 +22,8 @@ const definition = { name: 'Submit fixture form', goal: 'Submit and verify the f
 const plain = value => JSON.parse(JSON.stringify(value));
 const routineRow = (value = browser, active = false) => [routineId, agentId, email, definition.name, definition.goal, definition.instructions, definition.schedule, [], active, routineTimestamp, routineTimestamp, '43', value];
 const receipt = { runId, routineId, agentId, userEmail: email, trigger: 'manual', scheduledFor: now.toISOString(), schedule: definition.schedule,
-  status: 'running', definition, cancelRequested: false, createdAt: now.toISOString() };
+  status: 'running', definition, cancelRequested: false, createdAt: now.toISOString(), executionId,
+  executionLeaseExpiresAt: new Date(now.getTime() + 1_200_000).toISOString() };
 const receiptRow = record => Object.keys(getTableColumns(schema.routineRuns)).map(key => record[key] ?? null);
 const fixture = respond => {
   const queries = [];
@@ -90,7 +92,7 @@ test('provider or limit changes stop a captured occurrence before external dispa
       if (query.includes('from "routines"')) return [[...routineRow(changed), []]];
       assert.fail('A changed definition must not mark an external action as dispatched.');
     });
-    assert.equal(await runs.authorizeRoutineRunDispatch(runId, now, 'external', f.database), false);
+    assert.equal(await runs.authorizeRoutineRunDispatch(runId, now, 'external', executionId, f.database), false);
     assert.equal(f.queries.filter(({ query }) => query.startsWith('update')).length, 0);
   }
 });

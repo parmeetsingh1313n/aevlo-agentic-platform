@@ -7,10 +7,10 @@ import { BROWSER_HEIGHT, BROWSER_IDLE_SECONDS, BROWSER_WIDTH, BrowserRuntimeErro
 import type { BrowserProviderAdapter, BrowserProviderHandle, BrowserProviderInfo } from "./browser-runtime";
 import type { SteelBrowserRecord, SteelBrowserCleanupRecord, SteelBrowserRegistry } from "./browser-store";
 
-export const STEEL_BROWSER_TIMEOUT_MS = 900_000;
+export const STEEL_BROWSER_TIMEOUT_MS = 1_200_000;
 export const STEEL_REQUEST_TIMEOUT_MS = 20_000;
 export const STEEL_CLOSE_MARGIN_MS = 180_000;
-export const STEEL_INACTIVITY_TIMEOUT_MS = 780_000;
+export const STEEL_INACTIVITY_TIMEOUT_MS = 1_080_000;
 const STATUS_CACHE_MS = 30_000;
 const STATUS_RETRY_MS = 60_000;
 const UNKNOWN_CREATE_WINDOW_MS = STEEL_BROWSER_TIMEOUT_MS + STEEL_REQUEST_TIMEOUT_MS + 60_000;
@@ -215,7 +215,7 @@ export function createSteelBrowserProvider(options: Options): BrowserProviderAda
   function ownedHandle(handle: BrowserProviderHandle, registered: SteelBrowserRecord): BrowserProviderHandle {
     const row = { ...registered };
     const invoke = async <T>(run: () => Promise<T>) => { await guard(row); return run(); };
-    return { sessionId: row.sessionId!, profileId: row.profileId ?? undefined, closeAt: closeAt(row), viewer: () => invoke(async () => steelLiveViewUrl((await handle.viewer()) ?? undefined, row.sessionId!)), screenshot: () => invoke(() => handle.screenshot()), read: signal => invoke(() => handle.read(signal)), action: action => invoke(() => handle.action(action)), observeActivity: callback => invoke(async () => { await handle.observeActivity?.(callback); }), revealLogin: signal => invoke(async () => await handle.revealLogin?.(signal) ?? false), loginForm: () => invoke(() => handle.loginForm!()), loginCaptcha: form => invoke(() => handle.loginCaptcha!(form)), login: (form, values, signal) => invoke(() => handle.login!(form, values, signal)) };
+    return { sessionId: row.sessionId!, profileId: row.profileId ?? undefined, closeAt: closeAt(row), viewer: () => invoke(async () => steelLiveViewUrl((await handle.viewer()) ?? undefined, row.sessionId!)), screenshot: () => invoke(() => handle.screenshot()), read: (signal, binding) => invoke(() => handle.read(signal, binding)), action: action => invoke(() => handle.action(action)), observeActivity: callback => invoke(async () => { await handle.observeActivity?.(callback); }), revealLogin: signal => invoke(async () => await handle.revealLogin?.(signal) ?? false), loginForm: () => invoke(() => handle.loginForm!()), loginCaptcha: form => invoke(() => handle.loginCaptcha!(form)), login: (form, values, signal) => invoke(() => handle.login!(form, values, signal)) };
   }
   async function connect(sessionId: string) {
     const row = scoped(await registry.bySession(sessionId)); quarantineClosing(row);
@@ -232,7 +232,7 @@ export function createSteelBrowserProvider(options: Options): BrowserProviderAda
   function lazyHandle(row: SteelBrowserRecord): BrowserProviderHandle {
     let handle: Promise<BrowserProviderHandle> | undefined;
     const attached = () => handle ??= connect(row.sessionId!).catch(error => { handle = undefined; throw error; });
-    return { sessionId: row.sessionId!, profileId: row.profileId ?? undefined, closeAt: closeAt(row), viewer: async () => (await attached()).viewer(), screenshot: async () => (await attached()).screenshot(), read: async signal => (await attached()).read(signal), action: async action => (await attached()).action(action), observeActivity: async callback => (await attached()).observeActivity?.(callback), revealLogin: async signal => (await attached()).revealLogin?.(signal) ?? false, loginForm: async () => (await attached()).loginForm!(), loginCaptcha: async form => (await attached()).loginCaptcha!(form), login: async (form, values, signal) => (await attached()).login!(form, values, signal) };
+    return { sessionId: row.sessionId!, profileId: row.profileId ?? undefined, closeAt: closeAt(row), viewer: async () => (await attached()).viewer(), screenshot: async () => (await attached()).screenshot(), read: async (signal, binding) => (await attached()).read(signal, binding), action: async action => (await attached()).action(action), observeActivity: async callback => (await attached()).observeActivity?.(callback), revealLogin: async signal => (await attached()).revealLogin?.(signal) ?? false, loginForm: async () => (await attached()).loginForm!(), loginCaptcha: async form => (await attached()).loginCaptcha!(form), login: async (form, values, signal) => (await attached()).login!(form, values, signal) };
   }
   async function acknowledge(row: SteelBrowserRecord, item: SteelBrowserSession, signal?: AbortSignal) {
     const patch = { sessionId: item.id, profileId: item.profileId ?? row.profileId, state: "running" as const, expiresAt: expiry(row, item), updatedAt: now() };

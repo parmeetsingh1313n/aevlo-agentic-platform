@@ -7,6 +7,7 @@ import { useAgentTools } from "@/hooks/use-agent-tools";
 import { routineDraftSchema, type RoutineBrowser, type RoutineProposal } from "@/lib/agent-routine";
 import { AgentRoutineCard } from "./agent-routine-card";
 import styles from "./agent-routine-composer-dialog.module.css";
+import type { BrowserRoutineCapture } from "@/lib/routine-capture";
 
 function RoutineDraftFields({ agentId, draft, onDraftChange }: {
   agentId: string; draft: RoutineProposal; onDraftChange: (draft: RoutineProposal) => void;
@@ -14,7 +15,7 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
   const fieldId = useId();
   const tools = useAgentTools(agentId);
   const records = useAgentRoutines(agentId);
-  const browserPreference = useRef<RoutineBrowser>(draft.browser ?? { provider: "steel", maxActions: 28, timeoutSeconds: 180 });
+  const browserPreference = useRef<RoutineBrowser>(draft.browser ?? { provider: "steel", maxActions: 28, timeoutSeconds: 300 });
   const saved = records.routines.some((routine) => routine.routineId === draft.id);
   const locked = saved || Boolean(records.busy);
   const update = (next: RoutineProposal) => {
@@ -55,12 +56,12 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
     </fieldset>
     <p className={styles.hint}>Review the frequency, date and time below. New drafts start with a one-time schedule.</p>
     <AgentRoutineCard key={`${draft.id}:${Boolean(draft.browser)}`} routine={draft} agentId={agentId} saveDisabled={!valid} onDraftChange={update} />
-    {!valid && !saved && <p className={styles.hint}>Complete the name, goal, instructions and valid schedule before creating this routine.</p>}
+    {!valid && !saved && <p className={styles.hint}>Complete the name, goal, instructions, schedule and any website binding before creating this routine.</p>}
   </>;
 }
 
-export function AgentRoutineComposerDialog({ agentId, draft, onDraftChange, onOpenChange }: {
-  agentId: string; draft: RoutineProposal | null; onDraftChange: (draft: RoutineProposal) => void; onOpenChange: (open: boolean) => void;
+export function AgentRoutineComposerDialog({ agentId, draft, capture, onDraftChange, onOpenChange }: {
+  agentId: string; draft: RoutineProposal | null; capture?: BrowserRoutineCapture | null; onDraftChange: (draft: RoutineProposal) => void; onOpenChange: (open: boolean) => void;
 }) {
   return <Dialog open={Boolean(draft)} onOpenChange={onOpenChange}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
@@ -68,6 +69,11 @@ export function AgentRoutineComposerDialog({ agentId, draft, onDraftChange, onOp
         <DialogTitle>Schedule routine</DialogTitle>
         <DialogDescription>Customize the work and schedule. Create saves an inactive routine; activate it in Schedule when ready.</DialogDescription>
       </DialogHeader>
+      {capture && draft?.id === capture.id && <div className="rounded-md border border-border p-3 text-sm" data-routine-capture-review={capture.id}>
+        <p className="font-medium">Review this verified browser task</p>
+        <p className="mt-1 text-muted-foreground">Review the current instructions and website before reuse. Add any reusable inputs and enter the visible text that confirms success below before creating the routine.</p>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">{capture.evidence.map((entry, index) => <li key={`${entry.url}:${index}`}>{entry.detail} <span className="break-all">({entry.url})</span></li>)}</ul>
+      </div>}
       {draft && <RoutineDraftFields key={draft.id} agentId={agentId} draft={draft} onDraftChange={onDraftChange} />}
     </DialogContent>
   </Dialog>;

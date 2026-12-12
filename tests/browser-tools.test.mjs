@@ -12,7 +12,7 @@ const legacyConfig = () => ({ model: AGENT_MODEL, baseURL: "https://model.exampl
 const responsesConfig = () => ({ model: "gpt-6.1-sol", baseURL: "https://responses.example.test/v1", api: "responses" });
 const filename = resolve("lib/browser-tools.ts"); const nativeRequire = createRequire(filename); const { RunContext } = nativeRequire("@openai/agents"); const target = { exports: {} };
 const compiled = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename });
-runInNewContext(compiled.outputText, { module: target, exports: target.exports, process, console, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout,
+runInNewContext(compiled.outputText, { module: target, exports: target.exports, process, console, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout, structuredClone,
   require(name) { if (name === "server-only") return {}; if (name === "./agent-model-config") return { getAgentModelConfig: legacyConfig };
     if (name === "./browser-runtime") return { getBrowserSession() { throw new Error("Inject session"); }, startBrowserSession() { throw new Error("Inject start"); }, performBrowserAction() { throw new Error("Inject action"); } };
     if (name.startsWith("./")) return loadModule(`lib/${name.slice(2)}.ts`); return nativeRequire(name); } }, { filename });
@@ -77,6 +77,267 @@ const scheduledContext = (overrides = {}) => context({ scheduled: true, maxActio
   authorizedScope: createExecutionScope(["Submit the reviewed status Available on https://example.com/."]),
   beforeAction: async () => {}, ...overrides });
 
+const boundContext = (overrides = {}) => scheduledContext({ binding: { websiteUrl: 'https://example.com/',
+  allowedOrigins: ['https://example.com'], scope: 'Read availability', inputs: {}, confirmation: { text: 'Available' } }, ...overrides });
+const { runWithBrowserTaskContext } = loadModule('lib/browser-task-context.ts');
+const checkpointed = run => runWithBrowserTaskContext({ ownerEmail: email, agentId, provider: 'playwright',
+  taskLeaseId: '33333333-3333-4333-8333-333333333333', signal: new AbortController().signal, assertLease() {} }, run);
+
+test('checkpoint acknowledgment loss prevents browser dispatch and a new mutation', async () => {
+  const calls = [];
+  const f = fixture([complete()]);
+  const result = await checkpointed(() => f.execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async kind => { calls.push(kind); throw new Error('Checkpoint commit acknowledgment lost'); },
+    afterDispatch: async () => assert.fail('No operation was dispatched'),
+    saveReceipt: async () => {},
+  } })));
+  assert.notEqual(result.resultType, 'completed');
+  assert.equal(f.calls.some(([name]) => name === 'start'), false);
+  assert.equal(controls(f.calls).length, 0);
+  assert.deepEqual(calls, ['start']);
+});
+
+test('provider acknowledgment must persist before another mutation or completion', async () => {
+  let begins = 0; let acknowledgments = 0;
+  const f = fixture([complete()]);
+  const result = await checkpointed(() => f.execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async () => { begins++; return 'action-id'; },
+    afterDispatch: async () => { acknowledgments++; throw new Error('Operation acknowledgment write lost'); },
+    saveReceipt: async () => {},
+  } })));
+  assert.equal(result.resultType, 'uncertain');
+  assert.equal(begins, 1); assert.equal(acknowledgments, 1);
+  assert.equal(f.calls.filter(([name]) => name === 'start').length, 1);
+  assert.equal(controls(f.calls).length, 0);
+});
+
+test('the terminal receipt is durable before cleanup and cleanup confirmation follows close', async () => {
+  const order = [];
+  const f = fixture();
+  const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => {
+    order.push('close'); return { ...session, status: 'stopped', sessionId: null };
+  } }, async (options, run) => {
+    const signal = new AbortController().signal;
+    await checkpointed(() => run(signal)); await checkpointed(() => options.cleanup(signal));
+  });
+  const result = await execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async () => 'action-id', afterDispatch: async () => {},
+    saveReceipt: async (receipt, state) => { assert.equal(receipt.resultType, 'completed'); order.push(state); },
+  } }));
+  assert.equal(result.resultType, 'completed');
+  assert.deepEqual(order, ['pending', 'close', 'confirmed']);
+});
+
+test('a receipt persistence interruption preserves the session under the production cleanup runner', async () => {
+  const f = fixture(); let saved = 0; let closed = 0; let released = 0;
+  const { createBrowserTaskLeaseRunner } = loadModule('lib/browser-task-lease.ts');
+  const runLease = createBrowserTaskLeaseRunner({ store: {
+    acquire: async () => ({ taskLeaseId: '33333333-3333-4333-8333-333333333333' }), renew: async () => {}, release: async () => { released++; },
+  } });
+  const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => {
+    closed++; return { ...session, status: 'stopped', sessionId: null };
+  } }, runLease);
+  const result = await execute('Read availability', boundContext({ checkpoint: {
+    beforeDispatch: async () => 'action-id', afterDispatch: async () => {}, saveReceipt: async () => { saved++; throw new Error('Receipt write lost'); },
+  } }));
+  assert.equal(result.resultType, 'uncertain'); assert.equal(saved, 1);
+  assert.ok(result.evidence.length > 0);
+  assert.equal(closed, 0); assert.equal(released, 1); assert.equal(result.cleanupFailed, true);
+});
+
+test('bound routines open the saved target and verify completion with a fresh read', async () => {
+  const f = fixture();
+  const result = await f.execute('Read availability', boundContext());
+  assert.equal(result.resultType, 'completed');
+  assert.deepEqual(controls(f.calls).map(([, action]) => action), [{ type: 'open_url', url: 'https://example.com/' }]);
+  assert.equal(f.calls.filter(([name, action]) => name === 'act' && action.type === 'read_page').length, 2);
+  assert.ok(result.evidence.some(item => /required confirmation/i.test(item.detail)));
+});
+
+test('bound routines reject a model completion when the latest page lacks confirmation', async () => {
+  let reads = 0;
+  const f = fixture([complete()], { act: async (_owner, _id, _provider, action) => ({ type: action.type,
+    url: 'https://example.com/', title: 'Example', text: action.type === 'read_page' && ++reads === 2 ? 'Not submitted' : 'Available' }) });
+  const result = await f.execute('Read availability', boundContext());
+  assert.equal(result.resultType, 'blocked');
+  assert.match(result.response, /confirmation/i);
+  assert.equal(result.evidence, undefined);
+});
+
+test('bound routines fence navigation outside saved origins before dispatch', async () => {
+  const f = fixture([{ type: 'open_url', url: 'https://another.example/' }]);
+  const result = await f.execute('Read availability', boundContext());
+  assert.equal(result.resultType, 'blocked');
+  assert.equal(controls(f.calls).length, 1);
+  assert.match(result.response, /authorized website/i);
+});
+
+test('a redirected bound page cannot authorize another action or model call', async () => {
+  const f = fixture([], { act: async (_owner, _id, _provider, action) => ({ type: action.type,
+    url: 'https://another.example/', title: 'Other website', text: 'Available' }) });
+  const result = await f.execute('Read availability', boundContext());
+  assert.equal(result.resultType, 'blocked');
+  assert.equal(f.calls.filter(([name]) => name === 'model').length, 0);
+});
+
+test('a missing confirmation after a possible submission stays uncertain and is never replayed', async () => {
+  let reads = 0, submissions = 0;
+  const f = fixture([{ type: 'press_key', key: 'Return' }, complete()], { act: async (_owner, _id, _provider, action) => {
+    if (action.type === 'press_key') submissions++;
+    return { type: action.type, url: 'https://example.com/', title: 'Example', text: action.type === 'read_page' && ++reads === 4 ? 'Unknown result' : 'Available' };
+  } });
+  const result = await f.execute('Submit the reviewed status', boundContext());
+  assert.equal(result.resultType, 'uncertain');
+  assert.equal(submissions, 1);
+});
+
+test('bound login, verification and website choices after submission retain uncertainty without handoffs', async (t) => {
+  const choices = { type: 'choose_website', response: 'Choose a destination.', options: [
+    { url: 'https://example.com/one', label: 'One', description: 'First destination' },
+    { url: 'https://example.com/two', label: 'Two', description: 'Second destination' },
+  ] };
+  for (const plan of [{ type: 'needs_login', response: 'Sign in again.' },
+    { type: 'needs_verification', response: 'Complete verification.' }, choices]) await t.test(plan.type, async () => {
+    const f = fixture([{ type: 'press_key', key: 'Return' }, plan]);
+    const result = await f.execute('Submit once', boundContext());
+    assert.equal(result.resultType, 'uncertain');
+    assert.match(result.response, /review.*website.*do not repeat/i);
+    for (const field of ['needsLogin', 'needsVerification', 'browserLogin', 'websiteChoices', 'canContinue']) assert.equal(result[field], undefined);
+    assert.deepEqual(controls(f.calls).map(([, action]) => action.type), ['open_url', 'press_key']);
+    assert.equal(f.calls.filter(([name]) => name === 'model').length, 2);
+  });
+});
+
+test('a newly recognized bound login after submission does not prepare a credential card or recovery action', async () => {
+  let submitted = false, preparationsAfterSubmission = 0, revealsAfterSubmission = 0;
+  const challenge = { id: '12345678-1234-4234-8234-123456789abc', provider: 'playwright', origin: 'https://example.com', siteLabel: 'example.com' };
+  const f = fixture([{ type: 'press_key', key: 'Return' }, { type: 'needs_login', response: 'Sign in again.' }], {
+    prepareLogin: async () => {
+      if (submitted) { preparationsAfterSubmission++; return challenge; }
+      throw new BrowserRuntimeError('No form', 409, 'BROWSER_LOGIN_FORM_REQUIRED');
+    },
+    revealLogin: async () => { if (submitted) revealsAfterSubmission++; return false; },
+  });
+  const act = f.dependencies.act;
+  f.dependencies.act = async (...args) => {
+    const result = await act(...args);
+    if (args[3].type === 'press_key') submitted = true;
+    return { ...result, url: submitted ? 'https://example.com/login' : result.url };
+  };
+  const result = await f.execute('Submit once', boundContext());
+  assert.equal(result.resultType, 'uncertain');
+  assert.equal(preparationsAfterSubmission, 0); assert.equal(revealsAfterSubmission, 0);
+  assert.equal(result.needsLogin, undefined); assert.equal(result.browserLogin, undefined);
+  assert.deepEqual(controls(f.calls).map(([, action]) => action.type), ['open_url', 'press_key']);
+});
+
+test('bound confirmation still completes after submission without new login probing', async () => {
+  let submitted = false, preparationsAfterSubmission = 0, revealsAfterSubmission = 0;
+  const f = fixture([{ type: 'press_key', key: 'Return' }, complete()], {
+    prepareLogin: async () => {
+      if (submitted) preparationsAfterSubmission++;
+      throw new BrowserRuntimeError('No form', 409, 'BROWSER_LOGIN_FORM_REQUIRED');
+    },
+    revealLogin: async () => { if (submitted) revealsAfterSubmission++; return false; },
+  });
+  const act = f.dependencies.act;
+  f.dependencies.act = async (...args) => {
+    const result = await act(...args);
+    if (args[3].type === 'press_key') submitted = true;
+    return { ...result, url: submitted ? 'https://example.com/done' : result.url };
+  };
+  const result = await f.execute('Submit once', boundContext());
+  assert.equal(result.resultType, 'completed');
+  assert.equal(preparationsAfterSubmission, 0); assert.equal(revealsAfterSubmission, 0);
+  assert.ok(result.evidence.some(item => /required confirmation/i.test(item.detail)));
+});
+
+test('bound login before submission and legacy login after submission preserve their handoffs', async () => {
+  const challenge = { id: '12345678-1234-4234-8234-123456789abc', provider: 'playwright', origin: 'https://example.com', siteLabel: 'example.com' };
+  const bound = fixture([], { prepareLogin: async () => challenge });
+  const before = await bound.execute('Submit once', boundContext());
+  assert.equal(before.resultType, 'blocked'); assert.equal(before.needsLogin, true); assert.deepEqual(before.browserLogin, challenge);
+  assert.deepEqual(controls(bound.calls).map(([, action]) => action.type), ['open_url']);
+  for (const type of ['needs_login', 'needs_verification']) {
+    const legacy = fixture([{ type: 'press_key', key: 'Return' }, { type, response: 'Your input is needed.' }]);
+    const after = await legacy.execute('Submit once', scheduledContext());
+    assert.equal(after.resultType, 'blocked'); assert.equal(after[type === 'needs_login' ? 'needsLogin' : 'needsVerification'], true);
+    assert.deepEqual(controls(legacy.calls).map(([, action]) => action.type), ['press_key']);
+  }
+});
+
+test('invalid bound targets stop before session inspection or startup', async () => {
+  const f = fixture();
+  const input = boundContext(); input.binding.websiteUrl = 'https://outside.example.com/';
+  assert.equal((await f.execute('Read availability', input)).resultType, 'blocked');
+  assert.deepEqual(f.calls, []);
+});
+
+test('bound login discovery cannot exceed the saved action cap', async () => {
+  let reveals = 0;
+  const f = fixture([complete()], {
+    prepareLogin: async () => { throw new BrowserRuntimeError('No form', 409, 'BROWSER_LOGIN_FORM_REQUIRED'); },
+    revealLogin: async () => { reveals++; return true; },
+  });
+  const result = await f.execute('Read availability', boundContext({ maxActions: 1 }));
+  assert.equal(result.actions, 1); assert.equal(reveals, 0);
+  assert.equal(result.resultType, 'completed');
+});
+
+test('cancellation during bound confirmation preserves uncertainty after one submission', async () => {
+  const stop = new AbortController(); let reads = 0, submissions = 0;
+  const f = fixture([{ type: 'press_key', key: 'Return' }, complete()], {
+    act: async (_owner, _id, _provider, action) => {
+      if (action.type === 'press_key') submissions++;
+      if (action.type === 'read_page' && ++reads === 4) stop.abort();
+      return { type: action.type, url: 'https://example.com/', title: 'Example', text: 'Available' };
+    },
+  });
+  const result = await f.execute('Submit once', boundContext({ signal: stop.signal }));
+  assert.equal(result.resultType, 'uncertain'); assert.equal(submissions, 1);
+});
+
+test('an outside destination after submission remains uncertain without dispatching it', async () => {
+  const f = fixture([{ type: 'press_key', key: 'Return' }, { type: 'open_url', url: 'https://outside.example.com/' }]);
+  const result = await f.execute('Submit once', boundContext());
+  assert.equal(result.resultType, 'uncertain');
+  assert.deepEqual(controls(f.calls).map(([, action]) => action.type), ['open_url', 'press_key']);
+});
+
+test('an outside screenshot stops bound planning before any click', async () => {
+  const f = fixture([{ type: 'click', x: 10, y: 10 }], { act: async (_owner, _id, _provider, action) => ({ type: action.type,
+    url: action.type === 'screenshot' ? 'https://outside.example.com/' : 'https://example.com/', title: 'Example', text: '', image }) });
+  const result = await f.execute('Read availability', boundContext());
+  assert.equal(result.resultType, 'blocked'); assert.equal(f.calls.filter(([name]) => name === 'model').length, 0);
+});
+
+test('a redirect during planning stops a bound action before dispatch', async () => {
+  let url = 'https://example.com/', submissions = 0;
+  const f = fixture([], {
+    next: async () => { url = 'https://outside.example.com/'; return { type: 'press_key', key: 'Return' }; },
+    act: async (_owner, _id, _provider, action) => {
+      if (action.type === 'press_key') submissions++;
+      return { type: action.type, url, title: 'Example', text: 'Available' };
+    },
+  });
+  const result = await f.execute('Submit once', boundContext());
+  assert.equal(result.resultType, 'blocked'); assert.equal(submissions, 0);
+});
+
+test('bound completion uses the server adapter confirmation verdict and sanitized evidence', async () => {
+  for (const verified of [true, false]) {
+    let checks = 0;
+    const f = fixture([complete()], { verifyConfirmation: async (_owner, _id, _provider, binding, signal) => {
+      checks++; assert.equal(binding.confirmation.url, 'https://example.com/?date=2026-12-11');
+      assert.equal(signal.aborted, false); return { verified, url: 'https://example.com/' };
+    } });
+    const input = boundContext(); input.binding.confirmation.url = 'https://example.com/?date=2026-12-11';
+    const result = await f.execute('Read availability', input);
+    assert.equal(checks, 1); assert.equal(result.resultType, verified ? 'completed' : 'blocked');
+    assert.doesNotMatch(JSON.stringify(result.evidence ?? []), /date=/);
+  }
+});
+
 test("reviewed scheduled browser tasks allow interactive actions using saved limits and full authorization", async () => {
   let authorized = 0;
   const f = fixture([{ type: "inspect_page" }, { type: "click", x: 20, y: 30 }, complete()]);
@@ -139,7 +400,7 @@ test("scheduled limits are enforced and invalid limits never start a browser", a
   assert.equal(controls(f.calls).length, 2);
   assert.match(result.response, /saved action limit.*new run/i);
   assert.doesNotMatch(result.response, /current page|preserved|resume|continue/i);
-  for (const config of [{ maxActions: 0 }, { maxActions: 61 }, { timeoutSeconds: 29 }, { timeoutSeconds: 601 }, { beforeAction: undefined }]) {
+  for (const config of [{ maxActions: 0 }, { maxActions: 61 }, { timeoutSeconds: 29 }, { timeoutSeconds: 901 }, { beforeAction: undefined }]) {
     const invalid = fixture();
     assert.equal((await invalid.execute("Read", scheduledContext(config))).resultType, "blocked");
     assert.equal(invalid.calls.length, 0);

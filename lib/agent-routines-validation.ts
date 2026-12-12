@@ -1,6 +1,7 @@
 import { isAgentId, isAgentVersion } from "./agent-validation";
 import { parseRoutineProposal, type RoutineBrowser, type RoutineProposal, type RoutineSchedule, type ToolSuggestion } from "./agent-routine";
 import type { ToolCatalogItem } from "./tool-catalog";
+import { sameRoutineBrowserBinding } from "./routine-browser-binding";
 export type { RoutineSchedule } from "./agent-routine";
 
 // Persisted legacy rows use SQL null; reviewed drafts represent that as omission.
@@ -80,7 +81,7 @@ export function sameRoutineFields(record: RoutineFields, desired: RoutineFields)
 }
 export function sameRoutineBrowser(record: RoutineBrowser | null | undefined, desired: RoutineBrowser | null | undefined): boolean {
   if (!record || !desired) return !record && !desired;
-  return record.provider === desired.provider && record.maxActions === desired.maxActions && record.timeoutSeconds === desired.timeoutSeconds;
+  return record.provider === desired.provider && record.maxActions === desired.maxActions && record.timeoutSeconds === desired.timeoutSeconds && sameRoutineBrowserBinding(record.binding, desired.binding);
 }
 export function routineSummary(record: RoutineRecordSummary, catalog: ToolCatalogItem[]): RoutineSummary {
   const { tools, nextRunAt, createdAt, browser, ...fields } = record;
@@ -91,7 +92,9 @@ export function routineSummary(record: RoutineRecordSummary, catalog: ToolCatalo
     }) };
 }
 
-const MAX_ROUTINE_REQUEST_BYTES = 20_000;
+// Covers the complete bounded binding and display-tool contract, including
+// six-byte JSON escapes, while still limiting an untrusted request stream.
+const MAX_ROUTINE_REQUEST_BYTES = 384 * 1024;
 export async function readRoutineBody(request: Request): Promise<unknown> {
   if (Number(request.headers.get("content-length")) > MAX_ROUTINE_REQUEST_BYTES) throw new RoutineError("Routine details are too large.", 413);
   if (!request.body) throw new RoutineError("Send valid routine details.", 400);

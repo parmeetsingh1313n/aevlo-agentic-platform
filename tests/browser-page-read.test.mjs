@@ -67,6 +67,27 @@ test("page evidence comes from one document even if navigation follows DOM extra
   assert.equal(f.evaluations(), 1);
 });
 
+test("confirmation compares the complete document URL without returning query data", async t => {
+  const f = await fixture(t);
+  const exactUrl = "https://read.example.test/first?date=2027-01-02&token=private-token";
+  await f.page.goto(exactUrl);
+  const binding = { websiteUrl: exactUrl, allowedOrigins: ["https://read.example.test"], scope: "Read the scheduled report", inputs: {},
+    confirmation: { text: "FIRST   document", url: exactUrl } };
+  const verified = await f.handle.read(undefined, binding);
+  assert.equal(verified.confirmationVerified, true);
+  assert.equal(verified.url, "https://read.example.test/first");
+  assert.doesNotMatch(JSON.stringify(verified), /date=|2027-01-02|private-token/);
+  const wrongDate = await f.handle.read(undefined, { ...binding, confirmation: { ...binding.confirmation, url: exactUrl.replace("2027-01-02", "2027-01-03") } });
+  assert.equal(wrongDate.confirmationVerified, false);
+  const wrongOrigin = await f.handle.read(undefined, { ...binding, allowedOrigins: ["https://other.example.test"] });
+  assert.equal(wrongOrigin.confirmationVerified, false);
+  const wrongText = await f.handle.read(undefined, { ...binding, confirmation: { text: "Missing confirmation", url: exactUrl } });
+  assert.equal(wrongText.confirmationVerified, false);
+  const ordinaryRead = await f.handle.read();
+  assert.equal(Object.hasOwn(ordinaryRead, "confirmationVerified"), false);
+  assert.equal(ordinaryRead.url, "https://read.example.test/first");
+});
+
 test("Ctrl+W preserves the final browser page for sign-in and outcome verification", async t => {
   const f = await fixture(t);
   await assert.rejects(f.handle.action({ type: "press_key", key: "ctrl+w" }), error => {

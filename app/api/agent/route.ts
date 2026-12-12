@@ -17,7 +17,9 @@ const handlers = createAgentHandlers({
   }),
 });
 
-export const GET = handlers.GET;
+export function GET(request: Request) {
+  return handlers.GET(request);
+}
 export const POST = handlers.POST;
 export const PUT = handlers.PUT;
 export const DELETE = handlers.DELETE;

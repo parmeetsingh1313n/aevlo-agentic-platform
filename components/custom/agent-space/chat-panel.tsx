@@ -49,6 +49,9 @@ export function ChatPanel({
   onSubmitBrowserLogin,
   getBrowserLoginResult,
   onContinueBrowserLogin,
+  onCaptureRoutine,
+  capturePendingId,
+  captureError,
   onRetry,
   onNewConversation,
   historyLoading = false,
@@ -81,6 +84,9 @@ export function ChatPanel({
   onSubmitBrowserLogin?: SubmitBrowserLogin;
   getBrowserLoginResult?: import("@/hooks/use-agent-chat").GetBrowserLoginResult;
   onContinueBrowserLogin?: (id: string) => boolean;
+  onCaptureRoutine?: (sourceMessageId: number) => void;
+  capturePendingId?: number | null;
+  captureError?: { sourceMessageId: number; message: string } | null;
   onExample: () => void;
   onRetry: () => boolean;
   onNewConversation: () => void;
@@ -260,7 +266,7 @@ export function ChatPanel({
                         <AgentResponseView
                           agentId={agentId}
                           animate={!message.createdAt && messageIndex === messages.length - 1}
-                          response={{ response: message.text, interaction: message.interaction, routine: message.routine, suggestedTools: message.suggestedTools, executionChoice: message.executionChoice, browserLogin: message.browserLogin }}
+                          response={{ response: message.text, interaction: message.interaction, routine: message.routine, routineCapture: message.routineCapture, suggestedTools: message.suggestedTools, executionChoice: message.executionChoice, browserLogin: message.browserLogin }}
                           answered={messages.slice(messageIndex + 1).some((next) => next.role === "user" && !next.example)}
                           executionSelectedMode={executionState.selectedMode}
                           executionSuperseded={executionState.superseded}
@@ -275,6 +281,9 @@ export function ChatPanel({
                           onSubmitBrowserLogin={onSubmitBrowserLogin}
                           browserLoginResult={message.browserLogin ? getBrowserLoginResult?.(message.browserLogin.id) : undefined}
                           onContinueBrowserLogin={onContinueBrowserLogin}
+                          onCaptureRoutine={onCaptureRoutine && !editRoutineId ? () => onCaptureRoutine(message.id) : undefined}
+                          capturePending={capturePendingId === message.id}
+                          captureError={captureError?.sourceMessageId === message.id ? captureError.message : ""}
                         />
                       ) : message.role === "assistant" ? <AgentMarkdown text={message.text} /> : message.text}
                     </div>

@@ -1,5 +1,6 @@
 import { isAgentId, isAgentVersion } from "./agent-validation";
 import { RoutineError } from "./agent-routines-validation";
+import { parseRoutineRunDetails, type RoutineRunDetails } from "./routine-run-details";
 
 export const ROUTINE_RUN_STATUSES = ["queued", "running", "succeeded", "blocked", "failed", "uncertain", "cancelled"] as const;
 export type RoutineRunStatus = typeof ROUTINE_RUN_STATUSES[number];
@@ -12,6 +13,7 @@ export type RoutineRunSummary = {
   name?: string;
   scheduledFor: string; createdAt: string; startedAt: string | null; finishedAt: string | null;
   response: string | null; error: string | null; code: string | null;
+  details?: RoutineRunDetails | null;
 };
 export const ROUTINE_HISTORY_RETENTION_MS = 72 * 60 * 60_000;
 export type RoutineHistoryCursor = { createdAt: string; runId: string };
@@ -44,5 +46,10 @@ export function parseRoutineRun(value: unknown): RoutineRunSummary | null {
     !["response", "error", "code"].every((key) => row[key] === null || typeof row[key] === "string") ||
     typeof row.response === "string" && row.response.length > 16_000 || typeof row.error === "string" && row.error.length > 1000 || typeof row.code === "string" && row.code.length > 64 ||
     !(row.name === undefined || typeof row.name === "string" && row.name.trim().length > 0 && row.name.length <= 120)) return null;
-  return row as RoutineRunSummary;
+  const details = row.details === undefined || row.details === null ? row.details : parseRoutineRunDetails(row.details);
+  if (row.details !== undefined && row.details !== null && !details) return null;
+  return { runId: row.runId, routineId: row.routineId, agentId: row.agentId, status: row.status, trigger: row.trigger,
+    scheduledFor: row.scheduledFor, createdAt: row.createdAt, startedAt: row.startedAt, finishedAt: row.finishedAt,
+    response: row.response, error: row.error, code: row.code, ...(row.name !== undefined ? { name: row.name } : {}),
+    ...(details !== undefined ? { details } : {}) } as RoutineRunSummary;
 }

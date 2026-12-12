@@ -10,6 +10,44 @@ const claim = () => ({ runId: id, routineId: id, agentId: id, userEmail: 'owner@
 } });
 const signal = () => new AbortController().signal;
 const receipt = overrides => ({ provider: 'steel', resultType: 'completed', response: 'Status Available submitted. Receipt 123.', actions: 3, evidence: [{ url: 'https://example.com/form', detail: 'Receipt 123 is visible.' }], ...overrides });
+
+const binding = { websiteUrl: 'https://example.com/form', scope: 'Submit status {{status}} for {{date}} once.',
+  inputs: [{ name: 'status', source: 'fixed', value: 'Available' }, { name: 'date', source: 'scheduled_date' }],
+  confirmation: { text: 'Receipt 123' } };
+
+test('bound scheduled work resolves saved inputs from its occurrence and passes server-owned binding', async () => {
+  const occurrence = claim();
+  occurrence.routine.browser = { ...browser, binding };
+  occurrence.routine.instructions = 'Open the form and submit {{status}} for {{date}}.';
+  const f = fixture({ executeBrowser: async (task, context) => {
+    assert.match(task, /Available/); assert.match(task, /2026-12-07/);
+    assert.equal(task.includes('{{'), false);
+    assert.equal(context.binding.websiteUrl, binding.websiteUrl);
+    assert.deepEqual(Array.from(context.binding.allowedOrigins), ['https://example.com']);
+    assert.match(context.authorizedScope, /Submit status Available/);
+    return receipt();
+  } });
+  assert.equal((await executeScheduledRoutine(occurrence, signal(), f.deps)).status, 'succeeded');
+});
+
+test('an unresolved saved input blocks before any browser or connected-tool work', async () => {
+  const occurrence = claim(); occurrence.routine.browser = { ...browser, binding };
+  occurrence.routine.instructions = 'Submit {{missing}} once.'; occurrence.routine.tools = ['slack'];
+  const f = fixture({ getTools: () => assert.fail('Invalid inputs cannot authorize connected tools'),
+    getBrowser: () => assert.fail('Invalid inputs cannot inspect the browser'), executeBrowser: () => assert.fail('Invalid inputs cannot dispatch') });
+  const result = await executeScheduledRoutine(occurrence, signal(), f.deps);
+  assert.equal(result.status, 'blocked'); assert.equal(result.code, 'ROUTINE_BROWSER_BINDING_INVALID');
+});
+
+test('connected-tool reporting uses the same occurrence-resolved instructions', async () => {
+  const occurrence = claim(); occurrence.routine.browser = { ...browser, binding }; occurrence.routine.tools = ['slack'];
+  occurrence.routine.instructions = 'Submit {{status}} for {{date}} and report the receipt to Slack.';
+  const f = fixture({ execute: async (_agent, messages, _signal, _tools, _planning, context) => {
+    assert.match(messages[0].content, /Available.*2026-12-07/);
+    assert.ok(context.browserResult); return { response: 'Delivered receipt 123.', executionStatus: 'succeeded' };
+  } });
+  assert.equal((await executeScheduledRoutine(occurrence, signal(), f.deps)).status, 'succeeded');
+});
 function fixture(overrides = {}) {
   const calls = [];
   const deps = {
@@ -30,6 +68,31 @@ test('a browser-only occurrence uses the shared executor and verified evidence w
   const result = await executeScheduledRoutine(claim(), signal(), f.deps);
   assert.equal(result.status, 'succeeded'); assert.match(result.response, /Receipt 123/); assert.match(result.response, /https:\/\/example.com/);
   assert.ok(f.calls.includes('browser'));
+});
+
+test('browser evidence remains structured when a later delivery fails', async () => {
+  const occurrence = claim(); occurrence.routine.tools = ['slack'];
+  const f = fixture({ execute: async () => ({ response: 'Slack rejected the message.', executionStatus: 'failed', executionDetails: {
+    version: 1, steps: [{ name: 'SLACK_SEND_MESSAGE', phase: 'tool', status: 'failed' }], evidence: [],
+    usage: { requests: 1, inputTokens: 20, outputTokens: 10, totalTokens: 30, coverage: 'integration-model' },
+  } }) });
+  const result = await executeScheduledRoutine(occurrence, signal(), f.deps);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.details.evidence[0].url, 'https://example.com/form');
+  assert.equal(result.details.steps.find(step => step.phase === 'browser').status, 'succeeded');
+  assert.equal(result.details.steps.find(step => step.phase === 'tool').status, 'failed');
+  assert.equal(result.details.usage.totalTokens, 30);
+  assert.equal(result.details.usage.coverage, 'integration-model');
+});
+
+test('scheduled browser execution receives the server checkpoint callbacks', async () => {
+  const checkpoint = { beforeDispatch: async () => id, afterDispatch: async () => {}, saveReceipt: async () => {} };
+  const f = fixture({ checkpoint: () => checkpoint, executeBrowser: async (_task, context) => {
+    assert.equal(context.checkpoint, checkpoint); return receipt();
+  } });
+  const result = await executeScheduledRoutine(claim(), signal(), f.deps);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.details.usage, undefined);
 });
 
 test('configured tools are preflighted before browser work and receive only its verified result for delivery', async () => {
@@ -155,7 +218,7 @@ test('browser dispatch receives only saved authority and the reviewed limits', a
 test('invalid saved browser limits and unsafe evidence cannot authorize delivery', async () => {
   for (const invalid of [{ provider: 'firecrawl', maxActions: 28, timeoutSeconds: 180 },
     { provider: 'steel', maxActions: 0, timeoutSeconds: 180 }, { provider: 'steel', maxActions: 61, timeoutSeconds: 180 },
-    { provider: 'steel', maxActions: 28, timeoutSeconds: 29 }, { provider: 'steel', maxActions: 28, timeoutSeconds: 601 }]) {
+    { provider: 'steel', maxActions: 28, timeoutSeconds: 29 }, { provider: 'steel', maxActions: 28, timeoutSeconds: 901 }]) {
     const occurrence = claim(); occurrence.routine.browser = invalid;
     const f = fixture({ executeBrowser: () => assert.fail('Invalid saved browser configuration cannot dispatch') });
     assert.equal((await executeScheduledRoutine(occurrence, signal(), f.deps)).code, 'ROUTINE_BROWSER_INVALID');

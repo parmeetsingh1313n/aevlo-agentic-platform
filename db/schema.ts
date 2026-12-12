@@ -6,6 +6,8 @@ import type { ChatMessage } from "@/lib/agent-chat-validation";
 import type { SavedChatMessage } from "@/lib/agent-chat-history";
 import type { AgentReply } from "@/lib/agent-response";
 import type { AgentContinuation } from "@/lib/agent-continuation-client";
+import type { RoutineBrowserCheckpoint } from "@/lib/routine-browser-checkpoint";
+import type { RoutineRunDetails } from "@/lib/routine-run-details";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
@@ -77,6 +79,10 @@ export const routineRuns = pgTable("routineRuns", {
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
   startedAt: timestamp("startedAt", { withTimezone: true }),
   actionStartedAt: timestamp("actionStartedAt", { withTimezone: true }),
+  executionId: varchar("executionId", { length: 36 }),
+  executionLeaseExpiresAt: timestamp("executionLeaseExpiresAt", { withTimezone: true }),
+  browserCheckpoint: jsonb("browserCheckpoint").$type<RoutineBrowserCheckpoint>(),
+  details: jsonb("details").$type<RoutineRunDetails>(),
   cancelRequested: boolean("cancelRequested").default(false).notNull(),
   finishedAt: timestamp("finishedAt", { withTimezone: true }),
 }, (table) => [

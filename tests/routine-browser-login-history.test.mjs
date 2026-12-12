@@ -14,9 +14,9 @@ const challenge = () => ({ id: randomUUID(), origin: "https://student.glaunivers
 // The injected adapter exercises production settlement and nested transactions
 // without network access. Existing PostgreSQL fixtures verify SQL locking.
 function fixture(provider = "steel", failHistory = false) {
-  const agentId = randomUUID(), runId = randomUUID(), routineId = randomUUID(), email = "owner@example.test";
+  const agentId = randomUUID(), runId = randomUUID(), routineId = randomUUID(), executionId = randomUUID(), email = "owner@example.test";
   let state = {
-    run: { runId, routineId, agentId, userEmail: email, status: "running", trigger: "scheduled", schedule: {}, definition: {
+    run: { runId, routineId, agentId, userEmail: email, executionId, executionLeaseExpiresAt: new Date(now.getTime() + 1_200_000), status: "running", trigger: "scheduled", schedule: {}, definition: {
       name: "Attendance", browser: { provider }, tools: [],
     } },
     routine: { routineId, agentId, userEmail: email, isActive: true, nextRunAt: null },
@@ -50,12 +50,12 @@ function fixture(provider = "steel", failHistory = false) {
       catch (error) { state = before; throw error; }
     },
   };
-  return { database, agentId, runId, email, state: () => state };
+  return { database, agentId, runId, executionId, email, state: () => state };
 }
 
 test("blocked matching routine login challenges settle atomically into a display-only credential card", async () => {
   const f = fixture(), browserLogin = challenge();
-  const result = await finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", error: "Sign in to continue.", browserLogin }, now, f.database);
+  const result = await finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", error: "Sign in to continue.", browserLogin }, now, f.executionId, f.database);
   assert.equal(result.status, "blocked");
   const message = f.state().history.messages.at(-1);
   assert.deepEqual(plain(message.browserLogin), browserLogin);
@@ -63,7 +63,7 @@ test("blocked matching routine login challenges settle atomically into a display
   assert.equal(f.state().routine.isActive, false);
   for (const key of ["executionTask", "executionContext", "executionPreference", "executionChoice"]) assert.equal(message[key], undefined);
   assert.ok(parseChatHistorySnapshot({ revision: f.state().history.revision, messages: [message], pending: false, error: "", retryable: true }));
-  assert.equal(await finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", browserLogin: challenge() }, now, f.database), null);
+  assert.equal(await finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", browserLogin: challenge() }, now, f.executionId, f.database), null);
   assert.equal(f.state().history.messages.length, 1);
   assert.deepEqual(plain(f.state().history.messages[0].browserLogin), browserLogin);
 });
@@ -74,12 +74,12 @@ test("routine settlement drops login cards with a different outcome, code, provi
     { browserLogin: { ...valid.browserLogin, provider: "playwright" } }, { browserLogin: { ...valid.browserLogin, password: "must never persist" } },
     { browserLogin: { ...valid.browserLogin, provider: "firecrawl" } }, { browserLogin: { ...valid.browserLogin, id: "bad" } }]) {
     const f = fixture();
-    await finishRoutineRun(f.runId, { ...valid, response: "Result", ...changes }, now, f.database);
+    await finishRoutineRun(f.runId, { ...valid, response: "Result", ...changes }, now, f.executionId, f.database);
     assert.equal(f.state().history.messages.length, 1);
     assert.equal(f.state().history.messages[0].browserLogin, undefined);
   }
   const f = fixture("playwright"), browserLogin = { ...challenge(), provider: "playwright" };
-  await finishRoutineRun(f.runId, { ...valid, browserLogin }, now, f.database);
+  await finishRoutineRun(f.runId, { ...valid, browserLogin }, now, f.executionId, f.database);
   assert.deepEqual(plain(f.state().history.messages[0].browserLogin), browserLogin);
 });
 
@@ -97,7 +97,7 @@ test("routine append options validate login cards and deduplicate by exact run I
 
 test("a credential-card history failure rolls back terminal run and automatic schedule settlement", async () => {
   const f = fixture("steel", true);
-  await assert.rejects(finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", error: "Sign in", browserLogin: challenge() }, now, f.database), /History fixture failed/);
+  await assert.rejects(finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", error: "Sign in", browserLogin: challenge() }, now, f.executionId, f.database), /History fixture failed/);
   assert.equal(f.state().run.status, "running");
   assert.equal(f.state().routine.isActive, true);
   assert.equal(f.state().history.messages.length, 0);
@@ -106,6 +106,6 @@ test("a credential-card history failure rolls back terminal run and automatic sc
 test("a cancellation recorded before settlement cannot publish a live routine login card", async () => {
   const f = fixture();
   f.state().run.cancelRequested = true;
-  await finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", error: "Sign in", browserLogin: challenge() }, now, f.database);
+  await finishRoutineRun(f.runId, { status: "blocked", code: "ROUTINE_BROWSER_LOGIN_REQUIRED", error: "Sign in", browserLogin: challenge() }, now, f.executionId, f.database);
   assert.equal(f.state().history.messages[0].browserLogin, undefined);
 });

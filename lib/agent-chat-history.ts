@@ -4,6 +4,7 @@ import { parseAgentInteraction } from "./agent-interaction";
 import { parseDisplaySuggestions, parseRoutineProposal } from "./agent-routine";
 import { parseAgentContinuation, type AgentContinuation } from "./agent-continuation-client";
 import { parseRoutineEditFeedback } from "./agent-routine-feedback";
+import { parseBrowserRoutineCapture } from "./routine-capture";
 import { executionModeSchema, historicalExecutionModeSchema, isRetiredExecutionMode, executionSelectionText, parseExecutionChoice, parseExecutionTask, parseHistoricalExecutionChoice, parseHistoricalExecutionTask, type HistoricalExecutionTask, type HistoricalExecutionMode, type ExecutionMode } from "./agent-execution-choice";
 import { parseHistoricalBrowserLoginChallenge } from "./browser-login-types";
 
@@ -88,6 +89,7 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     previousId = m.id as number;
     const interaction = m.interaction === undefined ? undefined : parseAgentInteraction(m.interaction);
     const routine = m.routine === undefined ? undefined : parseRoutineProposal(m.routine);
+    const routineCapture = m.routineCapture === undefined ? undefined : parseBrowserRoutineCapture(m.routineCapture);
     const suggestedTools = m.suggestedTools === undefined ? undefined : parseDisplaySuggestions(m.suggestedTools);
     const routineEditFeedback = m.routineEditFeedback === undefined ? undefined : parseRoutineEditFeedback(m.routineEditFeedback);
     const executionChoice = m.executionChoice === undefined ? undefined : parseHistoricalExecutionChoice(m.executionChoice);
@@ -95,7 +97,8 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     const executionContext = m.executionContext === undefined ? undefined : parseHistoricalExecutionTask(m.executionContext);
     const executionPreference = m.executionPreference === undefined ? undefined : historicalExecutionModeSchema.safeParse(m.executionPreference);
     const browserLogin = m.browserLogin === undefined ? undefined : parseHistoricalBrowserLoginChallenge(m.browserLogin);
-    if (interaction === null || routine === null || suggestedTools === null || routineEditFeedback === null || executionChoice === null || executionTask === null || executionContext === null || executionPreference && !executionPreference.success || browserLogin === null ||
+    if (interaction === null || routine === null || routineCapture === null || suggestedTools === null || routineEditFeedback === null || executionChoice === null || executionTask === null || executionContext === null || executionPreference && !executionPreference.success || browserLogin === null ||
+      routineCapture && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice || browserLogin || m.source) ||
       browserLogin && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice) ||
       executionTask && (m.role !== "assistant" || executionChoice || routine) ||
       executionContext && (m.role !== "user" || routineEditFeedback) ||
@@ -115,7 +118,7 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     }
     const message: SavedChatMessage = { id: m.id as number, role: m.role as "user" | "assistant", text: m.text, example: false, createdAt: m.createdAt,
       ...(m.automatic ? { automatic: true } : {}), ...(routineEditFeedback ? { routineEditFeedback } : {}),
-      ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(executionTask ? { executionTask } : {}), ...(executionContext ? { executionContext } : {}), ...(executionPreference?.success ? { executionPreference: executionPreference.data } : {}), ...(browserLogin ? { browserLogin } : {}), ...(source ? { source } : {}) };
+      ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(routineCapture ? { routineCapture } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(executionTask ? { executionTask } : {}), ...(executionContext ? { executionContext } : {}), ...(executionPreference?.success ? { executionPreference: executionPreference.data } : {}), ...(browserLogin ? { browserLogin } : {}), ...(source ? { source } : {}) };
     length += getPreviewMessageContent(message).length;
     if (length > MAX_CHAT_HISTORY_LENGTH || getPreviewMessageContent(message).length > (message.role === "user" ? MAX_PREVIEW_MESSAGE_LENGTH : MAX_ASSISTANT_MESSAGE_LENGTH)) return null;
     messages.push(message);

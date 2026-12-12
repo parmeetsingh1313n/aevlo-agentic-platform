@@ -7,7 +7,8 @@ import { createRoutineWorkflows } from "./routine-workflows";
 
 const workflows = createRoutineWorkflows({
   reserve: enqueueDueRoutineRuns, queued: listQueuedRoutineRuns, claim: claimRoutineRun,
-  execute: executeScheduledRoutine, finish: finishRoutineRun, recover: recoverRoutineRunFailure, recoverInterrupted: recoverInterruptedRoutineRun,
+  execute: executeScheduledRoutine, finish: (runId, outcome, executionId) => finishRoutineRun(runId, outcome, new Date(), executionId),
+  recover: recoverRoutineRunFailure, recoverInterrupted: recoverInterruptedRoutineRun,
 });
 
 export const cleanupAgentHistory = inngest.createFunction(

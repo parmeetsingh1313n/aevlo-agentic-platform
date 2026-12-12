@@ -139,6 +139,55 @@ test("read_page passes cancellation to its provider handle", async () => {
   await runtime.performBrowserAction(email, agentId, "steel", { type: "read_page" }, stop.signal);
 });
 
+test("confirmation verification forwards the saved binding under an owned lease and returns only a public receipt", async () => {
+  const f = fixture(), runtime = f.runtime(), stop = new AbortController();
+  const started = await runtime.startBrowserSession(email, agentId, "steel");
+  const binding = { websiteUrl: "https://example.com/report?date=2027-01-02", allowedOrigins: ["https://example.com"], scope: "Read report", inputs: {},
+    confirmation: { text: "Report ready", url: "https://example.com/report?date=2027-01-02" } };
+  f.handles.get(started.sessionId).read = async (signal, receivedBinding) => {
+    assert.equal(signal, stop.signal); assert.equal(receivedBinding, binding); assert.equal(f.leases.has("steel"), true);
+    return { url: "https://example.com/report?date=2027-01-02&token=private-token", title: "Report", text: "Report ready", confirmationVerified: true };
+  };
+  const result = await runtime.verifyBrowserConfirmation(email, agentId, "steel", binding, stop.signal);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { verified: true, url: "https://example.com/report" });
+  assert.doesNotMatch(JSON.stringify(result), /date=|private-token|Report ready/);
+  assert.equal(f.leases.size, 0);
+  f.handles.get(started.sessionId).read = async () => ({ url: "https://example.com/report", title: "Report", text: "Report ready" });
+  assert.equal((await runtime.verifyBrowserConfirmation(email, agentId, "steel", binding)).verified, false, "A provider without internal verification fails closed.");
+});
+
+test("confirmation verification rejects foreign or replaced provider sessions before reading", async () => {
+  for (const change of ["owner", "provider", "handle"]) {
+    const f = fixture(), runtime = f.runtime(), started = await runtime.startBrowserSession(email, agentId, "steel");
+    const binding = { websiteUrl: "https://example.com/", allowedOrigins: ["https://example.com"], scope: "Read", inputs: {}, confirmation: { text: "Available" } };
+    if (change === "owner") f.infos.get(started.sessionId).metadata.owner = "foreign-owner";
+    if (change === "provider") f.infos.get(started.sessionId).sessionId = "replacement";
+    if (change === "handle") f.handles.get(started.sessionId).sessionId = "replacement";
+    f.calls.length = 0;
+    await assert.rejects(runtime.verifyBrowserConfirmation(email, agentId, "steel", binding), error =>
+      error.code === (change === "owner" ? "BROWSER_OWNER_MISMATCH" : "BROWSER_RECONNECT_REQUIRED"));
+    assert.equal(f.calls.some(([name]) => name === "read_page"), false);
+    assert.equal(f.leases.size, 0);
+  }
+});
+
+test("confirmation verification honors cancellation before and after its page read", async () => {
+  const f = fixture(), runtime = f.runtime(), started = await runtime.startBrowserSession(email, agentId, "steel");
+  const binding = { websiteUrl: "https://example.com/", allowedOrigins: ["https://example.com"], scope: "Read", inputs: {}, confirmation: { text: "Available" } };
+  const stopped = new AbortController(); stopped.abort(); f.calls.length = 0;
+  await assert.rejects(runtime.verifyBrowserConfirmation(email, agentId, "steel", binding, stopped.signal), error => error.code === "BROWSER_CANCELLED");
+  assert.equal(f.calls.length, 0);
+  const duringRead = new AbortController();
+  f.handles.get(started.sessionId).read = async signal => {
+    assert.equal(signal, duringRead.signal); duringRead.abort();
+    return { url: "https://example.com/", title: "Report", text: "Available", confirmationVerified: true };
+  };
+  f.calls.length = 0;
+  await assert.rejects(runtime.verifyBrowserConfirmation(email, agentId, "steel", binding, duringRead.signal), error => error.code === "BROWSER_CANCELLED");
+  assert.equal(f.calls.some(([name]) => name === "save"), false);
+  assert.equal(f.leases.size, 0);
+});
+
 test("expired task contexts cannot reach browser storage or provider operations", async () => {
   const { runWithBrowserTaskContext } = loadModule("lib/browser-task-context.ts");
   const f = fixture();

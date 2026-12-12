@@ -106,7 +106,7 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
   }
   const schema = loadModule("db/schema.ts");
   const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory,
-    schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions];
+    schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions, schema.browserSessionCookies];
   const rollback = new Error("Rollback only the isolated migration verification schema.");
   const [before] = await queryRows(database, sql`select count(*)::int as count from pg_namespace where nspname=${namespace}`);
   assert.equal(before.count, 0);
@@ -134,7 +134,8 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
           left join pg_attrdef definition on definition.adrelid=relation.oid and definition.adnum=attribute.attnum
         where space.nspname=${namespace} and relation.relname=${name} and attribute.attnum>0 and not attribute.attisdropped
         order by attribute.attnum`);
-      assert.deepEqual([...actualColumns].map(column => column.name), Object.values(columns).map(column => column.name), `${name} columns`);
+      // Additive migrations append columns; physical order is not a schema contract.
+      assert.deepEqual([...actualColumns].map(column => column.name).sort(), Object.values(columns).map(column => column.name).sort(), `${name} columns`);
       for (const actual of actualColumns) {
         const expected = Object.values(columns).find(column => column.name === actual.name);
         const type = expected.getSQLType().replace(/^serial$/, "integer").replace(/^varchar/, "character varying").replace(/^timestamp$/, "timestamp without time zone");
@@ -153,6 +154,9 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
       for (const column of Object.values(columns)) {
         if (column.primary) expectedIndexes.push({ name: `${name}_pkey`, unique: true, primary: true, columns: [column.name] });
         if (column.isUnique) expectedIndexes.push({ name: column.uniqueName, unique: true, primary: false, columns: [column.name] });
+      }
+      for (const key of config.primaryKeys) {
+        expectedIndexes.push({ name: key.getName(), unique: true, primary: true, columns: Array.from(key.columns, column => column.name) });
       }
       assert.deepEqual([...actualIndexes].sort((a, b) => a.name.localeCompare(b.name)), expectedIndexes.sort((a, b) => a.name.localeCompare(b.name)), `${name} indexes`);
       const actualConstraints = await queryRows(transaction, sql`

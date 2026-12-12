@@ -1,0 +1,84 @@
+name: Worker release checks
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/worker-release.yml'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'app/api/inngest/**'
+      - 'worker/**'
+      - 'lib/**'
+      - 'db/**'
+      - 'drizzle/**'
+      - 'scripts/build-worker.mjs'
+      - 'scripts/smoke-worker-container.mjs'
+      - 'tests/worker-*.test.mjs'
+      - 'tests/migration-chain.test.mjs'
+      - 'tests/routines-database.test.mjs'
+      - 'tests/helpers/**'
+  pull_request:
+    paths:
+      - '.github/workflows/worker-release.yml'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'app/api/inngest/**'
+      - 'worker/**'
+      - 'lib/**'
+      - 'db/**'
+      - 'drizzle/**'
+      - 'scripts/build-worker.mjs'
+      - 'scripts/smoke-worker-container.mjs'
+      - 'tests/worker-*.test.mjs'
+      - 'tests/migration-chain.test.mjs'
+      - 'tests/routines-database.test.mjs'
+      - 'tests/helpers/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  worker-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-release-fixture
+          POSTGRES_DB: aevlo_release_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d aevlo_release_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Worker regression tests and complete migration manifest
+        run: node --test --test-concurrency=4 tests/worker-*.test.mjs tests/migration-chain.test.mjs
+      - name: Apply complete migration chain in a rolled-back fixture namespace
+        env:
+          AEVLO_ROUTINE_DATABASE_TEST: '1'
+          DATABASE_URL: postgresql://postgres:synthetic-release-fixture@127.0.0.1:5432/aevlo_release_fixture
+        run: node --test --test-name-pattern='the full checked-in Drizzle migration chain' tests/routines-database.test.mjs
+      - name: Build and run the credential-free worker container
+        run: npm run smoke:worker-container

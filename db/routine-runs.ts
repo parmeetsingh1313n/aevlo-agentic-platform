@@ -1,21 +1,25 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, lt, lte, or, sql, type SQLWrapper } from "drizzle-orm";
-import { db, routines, routineRuns, agentConfig, type RoutineRunRecord } from "@/db";
+import { db, routines, routineRuns, agentConfig, agentBrowsers, type RoutineRunRecord } from "@/db";
 import { RoutineError, sameRoutineFields, sameRoutineSchedule, type RoutineFields, type RoutineRecordSummary } from "@/lib/agent-routines-validation";
 import { nextRoutineRun } from "@/lib/routine-schedule";
 import { formatRoutineHistoryCursor, ROUTINE_HISTORY_RETENTION_MS, routineRunChatText, type RoutineHistoryCursor } from "@/lib/routine-run-validation";
 import { appendRoutineChatResult } from "@/db/agent-chat-history";
 import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "@/lib/browser-login-types";
+import { parseRoutineBrowserCheckpoint } from "@/lib/routine-browser-checkpoint";
+import { sanitizeRoutineRunDetails, type RoutineRunDetails } from "@/lib/routine-run-details";
 
 export type RoutineRunStatus = RoutineRunRecord["status"];
-export type RoutineRunOutcome = { status: "succeeded" | "blocked" | "failed" | "uncertain"; response?: string; error?: string; code?: string; browserLogin?: BrowserLoginChallenge };
-export type ClaimedRoutineRun = { runId: string; routineId: string; agentId: string; userEmail: string; scheduledFor: Date; routine: RoutineRecordSummary; trigger: "scheduled" | "manual" };
+export type RoutineRunOutcome = { status: "succeeded" | "blocked" | "failed" | "uncertain"; response?: string; error?: string; code?: string; browserLogin?: BrowserLoginChallenge; details?: RoutineRunDetails };
+export type ClaimedRoutineRun = { runId: string; routineId: string; agentId: string; userEmail: string; scheduledFor: Date; routine: RoutineRecordSummary; trigger: "scheduled" | "manual"; executionId: string };
 type RunDatabase = Pick<typeof db, "select" | "update" | "insert" | "transaction">;
 type RunTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type ReadDatabase = Pick<typeof db, "select">;
 export const MAX_SCHEDULED_ROUTINE_BATCH = 50;
-export const STALE_ROUTINE_RUN_MS = 15 * 60_000;
+// Keep the full 1,065s browser/cleanup/reporting workflow inside the worker's
+// 1,200s request and termination grace before reconciling an interrupted run.
+export const STALE_ROUTINE_RUN_MS = 20 * 60_000;
 export const MAX_ROUTINE_LATENESS_MS = 15 * 60_000;
 const version = sql<string>`${routines}.${sql.identifier("xmin")}::text`;
 const routineSelection = { routineId: routines.routineId, agentId: routines.agentId, userEmail: routines.userEmail, name: routines.name,
@@ -46,7 +50,7 @@ async function settleAutomaticSchedule(run: Pick<RoutineRunRecord, "routineId" |
 }
 
 /** Always lock a definition before its receipt, matching routine edits and scans. */
-async function lockRoutineAndRun(runId: string, transaction: RunTransaction) {
+export async function lockRoutineAndRun(runId: string, transaction: RunTransaction) {
   const [identity] = await transaction.select().from(routineRuns).where(eq(routineRuns.runId, runId)).limit(1);
   if (!identity) return { run: null, routine: null };
   const [routine] = await transaction.select({ ...routineSelection, agentTools: agentConfig.tools }).from(routines).innerJoin(agentConfig,
@@ -54,6 +58,49 @@ async function lockRoutineAndRun(runId: string, transaction: RunTransaction) {
     .where(runScope(identity)).limit(1).for("update", { of: routines });
   const [run] = await transaction.select().from(routineRuns).where(eq(routineRuns.runId, runId)).limit(1).for("update");
   return { run: run ?? null, routine: routine ?? null };
+}
+
+export function routineRunLeaseActive(run: RoutineRunRecord, executionId: string | undefined, now: Date): boolean {
+  return Boolean(executionId && run.status === "running" && run.executionId === executionId && run.executionLeaseExpiresAt && run.executionLeaseExpiresAt > now);
+}
+
+export function routineRunDefinitionAuthorized(run: RoutineRunRecord, routine: Awaited<ReturnType<typeof lockRoutineAndRun>>["routine"]): boolean {
+  return Boolean(routine && run.definition && !run.cancelRequested && sameRoutineFields(routine, run.definition) &&
+    (run.trigger !== "scheduled" || routine.isActive) && run.definition.tools.every(slug => routine.agentTools.includes(slug)));
+}
+
+function expiredRoutineRun(run: RoutineRunRecord, now: Date): boolean {
+  return run.status === "running" && Boolean(run.executionLeaseExpiresAt ? run.executionLeaseExpiresAt <= now :
+    run.startedAt && run.startedAt.getTime() <= now.getTime() - STALE_ROUTINE_RUN_MS);
+}
+
+async function liveRoutineBrowserTask(run: RoutineRunRecord, now: Date, transaction: RunTransaction): Promise<boolean> {
+  const provider = run.definition?.browser?.provider;
+  if (!provider) return false;
+  const [browser] = await transaction.select({ taskLeaseId: agentBrowsers.taskLeaseId, taskLeaseExpiresAt: agentBrowsers.taskLeaseExpiresAt })
+    .from(agentBrowsers).where(and(eq(agentBrowsers.userEmail, run.userEmail), eq(agentBrowsers.agentId, run.agentId), eq(agentBrowsers.provider, provider))).limit(1).for("update");
+  return Boolean(browser?.taskLeaseId && browser.taskLeaseExpiresAt && browser.taskLeaseExpiresAt > now);
+}
+
+function interruptedOutcome(run: RoutineRunRecord, message: string): RoutineRunOutcome {
+  const checkpoint = parseRoutineBrowserCheckpoint(run.browserCheckpoint);
+  if (checkpoint?.receipt) {
+    const receipt = checkpoint.receipt;
+    const response = [receipt.response, ...(receipt.evidence ?? []).map(source => `${source.detail}\n${source.url}`)].join("\n\n").slice(0, 16_000);
+    const uncertain = checkpoint.deliveryStartedAt || checkpoint.cleanupState === "pending" || checkpoint.cleanupState === "uncertain" ||
+      receipt.resultType === "completed" && checkpoint.cleanupState !== "confirmed" || receipt.resultType === "uncertain";
+    const status = uncertain ? "uncertain" : receipt.resultType === "completed" ?
+      run.cancelRequested || run.definition?.tools.length ? "blocked" : "succeeded" : receipt.resultType;
+    const error = uncertain ? "The saved browser result was recovered, but cleanup or connected delivery remains unconfirmed. No action was repeated." :
+      status === "blocked" && receipt.resultType === "completed" ? "The browser result was recovered. Remaining delivery was stopped; no action was repeated." : status === "succeeded" ? undefined : receipt.response;
+    return { status, response, error, code: uncertain ? "ROUTINE_RECOVERY_UNCERTAIN" : "ROUTINE_BROWSER_RECEIPT_RESTORED",
+      details: { version: 1, steps: [{ name: "Recovered browser result", phase: "browser", status: receipt.resultType === "completed" ? "succeeded" : receipt.resultType },
+        { name: "Browser cleanup", phase: "cleanup", status: checkpoint.cleanupState === "confirmed" ? "succeeded" : checkpoint.cleanupState === "retained" ? "blocked" : "uncertain" }],
+        evidence: receipt.evidence ?? [], recovery: { status: "receipt-restored", reason: error ?? "Recovered the persisted browser receipt without repeating its actions." } } };
+  }
+  return { status: run.actionStartedAt ? "uncertain" : "failed", error: message, code: "ROUTINE_RUN_INTERRUPTED",
+    details: { version: 1, steps: [{ name: "Interrupted execution", phase: "recovery", status: run.actionStartedAt ? "uncertain" : "failed" }], evidence: [],
+      recovery: { status: "interrupted", reason: "The execution lease expired without a terminal browser receipt. No action was repeated." } } };
 }
 
 async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
@@ -70,16 +117,16 @@ async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
   });
   const cutoff = new Date(now.getTime() - STALE_ROUTINE_RUN_MS);
   const interrupted = await database.select({ runId: routineRuns.runId }).from(routineRuns)
-    .where(and(eq(routineRuns.status, "running"), lte(routineRuns.startedAt, cutoff)))
+    .where(and(eq(routineRuns.status, "running"), or(lte(routineRuns.executionLeaseExpiresAt, now), and(isNull(routineRuns.executionLeaseExpiresAt), lte(routineRuns.startedAt, cutoff)))))
     .orderBy(asc(routineRuns.startedAt), asc(routineRuns.runId)).limit(MAX_SCHEDULED_ROUTINE_BATCH);
   for (const candidate of interrupted) await database.transaction(async (transaction) => {
     const { run } = await lockRoutineAndRun(candidate.runId, transaction);
-    if (!run || run.status !== "running" || !run.startedAt || run.startedAt > cutoff) return;
-    const status = run.actionStartedAt ? "uncertain" : "failed";
-    const error = run.actionStartedAt ? "This run stopped before its outcome was confirmed. Check connected services before repeating its work." : "This run stopped before any external action was dispatched.";
-    await transaction.update(routineRuns).set({ status, finishedAt: now, code: "ROUTINE_RUN_INTERRUPTED", error }).where(eq(routineRuns.runId, run.runId));
+    if (!run || !expiredRoutineRun(run, now) || await liveRoutineBrowserTask(run, now, transaction)) return;
+    const outcome = interruptedOutcome(run, run.actionStartedAt ? "This run stopped before its outcome was confirmed. Check connected services before repeating its work." : "This run stopped before any external action was dispatched.");
+    await transaction.update(routineRuns).set({ status: outcome.status, response: outcome.response ?? null, finishedAt: now, code: outcome.code, error: outcome.error ?? null,
+      details: sanitizeRoutineRunDetails(outcome.details) }).where(eq(routineRuns.runId, run.runId));
     await settleAutomaticSchedule(run, transaction);
-    await recordTerminalRunChat(run, status, null, error, now, transaction);
+    await recordTerminalRunChat(run, outcome.status, outcome.response, outcome.error, now, transaction);
   });
 }
 
@@ -179,22 +226,27 @@ export async function claimRoutineRun(runId: string, now = new Date(), database:
       await recordTerminalRunChat(run, "blocked", null, "This occurrence waited too long to execute. Review the routine before requesting another run.", now, transaction);
       return null;
     }
-    await transaction.update(routineRuns).set({ status: "running", startedAt: now, definition: fields(routine) }).where(eq(routineRuns.runId, runId));
+    const executionId = randomUUID();
+    await transaction.update(routineRuns).set({ status: "running", startedAt: now, definition: fields(routine), executionId,
+      executionLeaseExpiresAt: new Date(now.getTime() + STALE_ROUTINE_RUN_MS) }).where(eq(routineRuns.runId, runId));
     const summary: RoutineRecordSummary = { ...fields(routine), routineId: routine.routineId, agentId: routine.agentId,
       isActive: routine.isActive, nextRunAt: routine.nextRunAt, createdAt: routine.createdAt, version: routine.version };
-    return { runId, routineId: run.routineId, agentId: run.agentId, userEmail: routine.userEmail, scheduledFor: run.scheduledFor, routine: summary, trigger: run.trigger };
+    return { runId, routineId: run.routineId, agentId: run.agentId, userEmail: routine.userEmail, scheduledFor: run.scheduledFor, routine: summary, trigger: run.trigger, executionId };
   });
 }
 
 /** Recheck the captured task immediately before model/provider dispatch. */
-export async function authorizeRoutineRunDispatch(runId: string, now = new Date(), phase: "model" | "external" = "model", database: RunDatabase = db): Promise<boolean> {
+export async function authorizeRoutineRunDispatch(runId: string, now = new Date(), phase: "model" | "external" = "model", executionId?: string, database: RunDatabase = db): Promise<boolean> {
   validNow(now);
   return database.transaction(async (transaction) => {
     const { run, routine } = await lockRoutineAndRun(runId, transaction);
-    if (!run || run.status !== "running" || run.cancelRequested || !run.definition) return false;
-    if (!routine || !sameRoutineFields(routine, run.definition) || run.trigger === "scheduled" && !routine.isActive
-      || run.definition.tools.some((slug) => !routine.agentTools.includes(slug))) return false;
-    if (phase === "external") await transaction.update(routineRuns).set({ actionStartedAt: sql`coalesce(${routineRuns.actionStartedAt}, ${now.toISOString()}::timestamptz)` }).where(eq(routineRuns.runId, runId));
+    if (!run || !routineRunLeaseActive(run, executionId, now) || !routineRunDefinitionAuthorized(run, routine)) return false;
+    if (phase === "external") {
+      const checkpoint = parseRoutineBrowserCheckpoint(run.browserCheckpoint);
+      await transaction.update(routineRuns).set({ actionStartedAt: run.actionStartedAt ?? now,
+        ...(checkpoint?.receipt ? { browserCheckpoint: { ...checkpoint, deliveryStartedAt: checkpoint.deliveryStartedAt ?? now.toISOString() } } : {}) })
+        .where(and(eq(routineRuns.runId, runId), eq(routineRuns.executionId, executionId!)));
+    }
     return true;
   });
 }
@@ -215,17 +267,19 @@ export async function cancelPendingRoutineRunsForUser(email: string, agentId: st
 }
 
 /** Only the running owner can finish; lost replies and duplicate events cannot reopen a run. */
-export async function finishRoutineRun(runId: string, outcome: RoutineRunOutcome, now = new Date(), database: RunDatabase = db): Promise<{ runId: string; status: RoutineRunStatus } | null> {
+export async function finishRoutineRun(runId: string, outcome: RoutineRunOutcome, now = new Date(), executionId?: string, database: RunDatabase = db): Promise<{ runId: string; status: RoutineRunStatus } | null> {
   validNow(now);
   if (!['succeeded', 'blocked', 'failed', 'uncertain'].includes(outcome.status)) throw new Error("Choose a terminal routine outcome.");
-  const code = outcome.code && /^[A-Z][A-Z0-9_]{0,63}$/.test(outcome.code) ? outcome.code : null;
   return database.transaction(async (transaction) => {
     const { run } = await lockRoutineAndRun(runId, transaction);
-    if (!run || run.status !== "running") return null;
+    if (!run || !routineRunLeaseActive(run, executionId, now)) return null;
+    if (run.cancelRequested && outcome.status === "succeeded") outcome = { ...outcome, status: "blocked", code: "ROUTINE_CANCELLED", error: "This occurrence was stopped. Confirmed results were retained; no further work was authorized." };
+    const code = outcome.code && /^[A-Z][A-Z0-9_]{0,63}$/.test(outcome.code) ? outcome.code : null;
     const challenge = !run.cancelRequested && outcome.status === "blocked" && code === "ROUTINE_BROWSER_LOGIN_REQUIRED" ? parseBrowserLoginChallenge(outcome.browserLogin) : null;
     const browserLogin = challenge && challenge.provider === run.definition?.browser?.provider ? challenge : undefined;
     const [finished] = await transaction.update(routineRuns).set({ status: outcome.status, response: outcome.response?.slice(0, 16_000) ?? null,
-      error: outcome.error?.slice(0, 1000) ?? null, code, finishedAt: now }).where(and(eq(routineRuns.runId, runId), eq(routineRuns.status, "running")))
+      error: outcome.error?.slice(0, 1000) ?? null, code: run.cancelRequested && code === null ? "ROUTINE_CANCELLED" : code, finishedAt: now,
+      details: sanitizeRoutineRunDetails(outcome.details) }).where(and(eq(routineRuns.runId, runId), eq(routineRuns.status, "running"), eq(routineRuns.executionId, executionId!)))
       .returning({ runId: routineRuns.runId, status: routineRuns.status });
     await settleAutomaticSchedule(run, transaction);
     if (finished) await recordTerminalRunChat(run, outcome.status, outcome.response?.slice(0, 16_000), outcome.error?.slice(0, 1000), now, transaction, browserLogin);
@@ -234,27 +288,28 @@ export async function finishRoutineRun(runId: string, outcome: RoutineRunOutcome
 }
 
 /** Inngest's terminal failure hook never reopens an occurrence for dispatch. */
-async function recoverFailure(runId: string, message: string, now: Date, database: RunDatabase, runningOnly: boolean): Promise<{ runId: string; status: RoutineRunStatus } | null> {
+async function recoverFailure(runId: string, message: string, now: Date, database: RunDatabase): Promise<{ runId: string; status: RoutineRunStatus } | null> {
   validNow(now);
   return database.transaction(async (transaction) => {
     const { run } = await lockRoutineAndRun(runId, transaction);
-    if (!run || (runningOnly ? run.status !== "running" : !["queued", "running"].includes(run.status))) return null;
-    const status = run.actionStartedAt ? "uncertain" : "failed";
-    const [finished] = await transaction.update(routineRuns).set({ status, error: message.slice(0, 1000), code: "ROUTINE_WORKER_FAILED", finishedAt: now })
+    if (!run || !expiredRoutineRun(run, now) || await liveRoutineBrowserTask(run, now, transaction)) return null;
+    const outcome = interruptedOutcome(run, message.slice(0, 1000));
+    const [finished] = await transaction.update(routineRuns).set({ status: outcome.status, response: outcome.response ?? null, error: outcome.error?.slice(0, 1000) ?? null,
+      code: outcome.code, details: sanitizeRoutineRunDetails(outcome.details), finishedAt: now })
       .where(eq(routineRuns.runId, runId)).returning({ runId: routineRuns.runId, status: routineRuns.status });
     await settleAutomaticSchedule(run, transaction);
-    if (finished) await recordTerminalRunChat(run, status, null, message.slice(0, 1000), now, transaction);
+    if (finished) await recordTerminalRunChat(run, outcome.status, outcome.response, outcome.error, now, transaction);
     return finished ?? null;
   });
 }
 
 export async function recoverRoutineRunFailure(runId: string, message: string, now = new Date(), database: RunDatabase = db) {
-  return recoverFailure(runId, message, now, database, false);
+  return recoverFailure(runId, message, now, database);
 }
 
 /** A duplicate event cannot turn a not-yet-due queued occurrence into failure. */
 export async function recoverInterruptedRoutineRun(runId: string, message: string, now = new Date(), database: RunDatabase = db) {
-  return recoverFailure(runId, message, now, database, true);
+  return recoverFailure(runId, message, now, database);
 }
 
 /** Owner-scoped receipts expose no private routing definition through event payloads. */
@@ -263,7 +318,7 @@ export async function listRoutineRunsForUser(email: string, agentId: string, rou
   const cutoff = new Date(validNow(options.now ?? new Date()).getTime() - ROUTINE_HISTORY_RETENTION_MS);
   return database.select({ runId: routineRuns.runId, routineId: routineRuns.routineId, agentId: routineRuns.agentId, status: routineRuns.status, scheduledFor: routineRuns.scheduledFor,
     name: sql<string>`coalesce(${routineRuns.definition}->>'name', ${routines.name}, 'Deleted routine')`,
-    trigger: routineRuns.trigger, createdAt: routineRuns.createdAt, startedAt: routineRuns.startedAt, finishedAt: routineRuns.finishedAt, response: routineRuns.response, error: routineRuns.error, code: routineRuns.code })
+    trigger: routineRuns.trigger, createdAt: routineRuns.createdAt, startedAt: routineRuns.startedAt, finishedAt: routineRuns.finishedAt, response: routineRuns.response, error: routineRuns.error, code: routineRuns.code, details: routineRuns.details })
     .from(routineRuns).leftJoin(routines, and(eq(routines.routineId, routineRuns.routineId), eq(routines.agentId, routineRuns.agentId), eq(routines.userEmail, routineRuns.userEmail)))
     .where(and(eq(routineRuns.userEmail, email.trim().toLowerCase()), eq(routineRuns.agentId, agentId), ...(routineId ? [eq(routineRuns.routineId, routineId)] : []),
       or(sql`${routineRuns.status} in ('queued', 'running')`, sql`coalesce(${routineRuns.finishedAt}, ${routineRuns.createdAt}) > ${cutoff.toISOString()}::timestamptz`),
@@ -281,9 +336,9 @@ export async function listRoutineRunHistoryForUser(email: string, agentId: strin
 /** Keep minimal occurrence identities so an expired log can never dispatch again. */
 export async function pruneRoutineRunHistory(now = new Date(), database: Pick<typeof db, "update"> = db) {
   const cutoff = new Date(validNow(now).getTime() - ROUTINE_HISTORY_RETENTION_MS);
-  const expired = await database.update(routineRuns).set({ response: null, error: null, definition: null })
+  const expired = await database.update(routineRuns).set({ response: null, error: null, definition: null, browserCheckpoint: null, details: null })
     .where(and(sql`${routineRuns.status} not in ('queued', 'running')`, sql`coalesce(${routineRuns.finishedAt}, ${routineRuns.createdAt}) <= ${cutoff.toISOString()}::timestamptz`,
-      or(sql`${routineRuns.response} is not null`, sql`${routineRuns.error} is not null`, sql`${routineRuns.definition} is not null`)))
+      or(sql`${routineRuns.response} is not null`, sql`${routineRuns.error} is not null`, sql`${routineRuns.definition} is not null`, sql`${routineRuns.browserCheckpoint} is not null`, sql`${routineRuns.details} is not null`)))
     .returning({ runId: routineRuns.runId });
   return expired.length;
 }

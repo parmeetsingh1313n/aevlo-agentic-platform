@@ -246,6 +246,7 @@ test("an explicit browser selection dispatches the complete authorized task with
     const reply = await f.execute(saved, messages, signal(), [browser], { toolCatalog: [], timezone: "UTC", executionTask: { mode: "playwright", summary: "A lossy summary does not replace the authorized task.", scope: currentScope } });
     assert.ok(reply.response.startsWith(result.response));
     assert.equal(reply.awaitingBrowserInput, result.needsLogin || result.needsVerification ? true : undefined);
+    assert.equal(reply.browserTaskReceipt?.resultType, result.resultType === "completed" ? "completed" : undefined);
     assert.equal(invocations, 1); assert.equal(f.requests.length, 0);
     if (result.evidence) { assert.ok(reply.response.includes(result.evidence[0].url)); assert.ok(reply.response.includes(result.evidence[0].detail)); }
   }
@@ -268,6 +269,7 @@ test("verified Steel attendance proceeds to a native mentor email card and prese
   assert.equal(browserRuns, 1);
   assert.equal(f.requests.length, 2);
   assert.equal(reply.browserWorkflowComplete, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.browserTaskReceipt)), attendanceReceipt);
   assert.match(reply.response, /Physics attendance: 14 of 20 classes \(70%\)/);
   assert.deepEqual(JSON.parse(JSON.stringify(reply.interaction.questions)), [mentorQuestion]);
   assert.ok(f.requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("14 of 20")));
@@ -289,6 +291,7 @@ test("a mixed workflow sends only the verified browser report to the supplied me
   assert.deepEqual(sent, [{ recipient_email: "mentor@example.test", subject: "Attendance report", body: attendanceReceipt.response }]);
   assert.equal(f.requests.length, 3);
   assert.match(reply.response, /emailed to your mentor/);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.browserTaskReceipt)), attendanceReceipt);
 });
 
 test("mixed workflows stop on every unconfirmed browser receipt before any mentor delivery", async () => {
@@ -308,6 +311,7 @@ test("mixed workflows stop on every unconfirmed browser receipt before any mento
     const reply = await f.execute(saved, [{ role: "user", content: text }], signal(), [browser, mail], mixedTask(text));
     assert.equal(reply.response, partial.response);
     assert.equal(reply.browserWorkflowComplete, undefined);
+    assert.equal(reply.browserTaskReceipt, undefined);
     assert.equal(f.requests.length, 1);
     assert.equal(sent, 0);
   }
@@ -881,7 +885,7 @@ test("strict native optional schedule fields accept null without persisting it a
 });
 
 test("native and text routine proposals preserve reviewed browser choices while only native nulls normalize", async () => {
-  const defaults = { provider: "steel", maxActions: 28, timeoutSeconds: 180 };
+  const defaults = { provider: "steel", maxActions: 28, timeoutSeconds: 300 };
   const local = { provider: "playwright", maxActions: 40, timeoutSeconds: 300 };
   for (const [browser, expected] of [[null, undefined], [{}, defaults], [{ provider: null, maxActions: null, timeoutSeconds: null }, defaults], [local, local]]) {
     const f = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine, browser })));
@@ -899,6 +903,31 @@ test("native and text routine proposals preserve reviewed browser choices while 
     const invalid = fixture(async () => Response.json(completion(JSON.stringify({ ...routineInput, routine: { ...routineInput.routine, browser } }))));
     await expectSafeError(() => invalid.execute(saved, messages, signal(), [], planningContext), 502);
   }
+});
+
+test("native website bindings strip only nullable optional fields and expose representable strict schemas", async () => {
+  const binding = { websiteUrl: "https://example.com/status", allowedOrigins: null, scope: "Submit only the reviewed status.",
+    inputs: [{ name: "status", source: "fixed", value: "Available" }, { name: "date", source: "scheduled_date", value: null }],
+    confirmation: { text: "Status saved", url: null } };
+  const f = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine,
+    browser: { provider: null, maxActions: null, timeoutSeconds: null, binding } })));
+  const reply = await f.execute(saved, messages, signal(), [], planningContext);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.routine.browser)), { provider: "steel", maxActions: 28, timeoutSeconds: 300,
+    binding: { websiteUrl: binding.websiteUrl, scope: binding.scope, inputs: [{ name: "status", source: "fixed", value: "Available" }, { name: "date", source: "scheduled_date" }], confirmation: { text: "Status saved" } } });
+  assert.equal(f.requests.length, 1);
+  const schema = f.requests[0].body.tools.find(({ function: fn }) => fn.name === "propose_routine").function.parameters;
+  assert.match(JSON.stringify(schema.properties.browser), /allowedOrigins/);
+  assert.match(JSON.stringify(schema.properties.browser), /scheduled_date/);
+  assert.match(JSON.stringify(schema.properties.browser), /confirmation/);
+  for (const optional of [{ ...binding, inputs: null }, { ...binding, inputs: [] }]) {
+    const empty = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine, browser: { binding: optional } })));
+    const draft = (await empty.execute(saved, messages, signal(), [], planningContext)).routine;
+    assert.deepEqual(draft.browser.binding.inputs === undefined ? undefined : JSON.parse(JSON.stringify(draft.browser.binding.inputs)), optional.inputs ?? undefined);
+  }
+  const invalid = fixture(async () => Response.json(functionCompletion("propose_routine", { ...routineInput.routine,
+    browser: { binding: { ...binding, inputs: [{ name: "status", source: "fixed", value: null }] } } })));
+  await expectSafeError(() => invalid.execute(saved, messages, signal(), [], planningContext), 502);
+  assert.equal(invalid.requests.length, 1);
 });
 
 test("routine and suggestion JSON fallback envelopes retain the same catalog validation as native planning tools", async () => {

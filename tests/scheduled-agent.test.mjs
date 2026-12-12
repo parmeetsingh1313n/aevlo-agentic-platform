@@ -20,19 +20,83 @@ function call(name, args, id = "call-scheduled") {
   const result = completion(null); result.choices[0].message.tool_calls = [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }];
   result.choices[0].finish_reason = "tool_calls"; return result;
 }
-function fixture(replies) {
+function fixture(replies, api = "chat_completions") {
   const requests = [];
   const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-    getModelConfig: () => ({ model: "MiniMax-M4", baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+    getModelConfig: () => ({ model: "MiniMax-M4", baseURL: "https://api.hcnsec.cn/v1", api }),
     now: () => new Date("2026-11-29T03:30:00.000Z"), fetch: async (input, init) => {
     const request = new Request(input, init); requests.push(JSON.parse(await request.text()));
-    assert.equal(request.url, "https://api.hcnsec.cn/v1/chat/completions");
+    assert.equal(request.url, `https://api.hcnsec.cn/v1/${api === "responses" ? "responses" : "chat/completions"}`);
     assert.equal(request.headers.get("authorization"), "Bearer fixture-server-key");
     assert.equal(requests.at(-1).model, "MiniMax-M4");
     assert.ok(replies.length, "An unfinished routine must not make extra model calls."); return Response.json(replies.shift());
   } }); return { execute, requests };
 }
 const completionCall = (status = "succeeded", response = "The saved task completed.") => call("complete_routine", { status, response }, "call-complete");
+
+function completionWithUsage(api, usage) {
+  if (api === "chat_completions") return { ...completionCall(), usage };
+  return { id: "resp-scheduled", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null,
+    model: "MiniMax-M4", output: [{ id: "fc-complete", type: "function_call", call_id: "call-complete", name: "complete_routine",
+      arguments: JSON.stringify({ status: "succeeded", response: "The saved task completed." }), status: "completed" }], usage };
+}
+
+for (const api of ["chat_completions", "responses"]) {
+  const input = api === "responses" ? "input_tokens" : "prompt_tokens";
+  const output = api === "responses" ? "output_tokens" : "completion_tokens";
+  for (const [name, usage] of [
+    ["total only", { total_tokens: 20 }],
+    ["input only", { [input]: 10 }],
+    ["missing input", { [output]: 10, total_tokens: 20 }],
+    ["missing output", { [input]: 10, total_tokens: 20 }],
+    ["missing total", { [input]: 10, [output]: 10 }],
+    ["null input", { [input]: null, [output]: 10, total_tokens: 20 }],
+    ["boolean input", { [input]: false, [output]: 10, total_tokens: 20 }],
+    ["string input", { [input]: "10", [output]: 10, total_tokens: 20 }],
+    ["fractional input", { [input]: 0.5, [output]: 19.5, total_tokens: 20 }],
+    ["negative input", { [input]: -1, [output]: 21, total_tokens: 20 }],
+    ["unsafe total", { [input]: 10, [output]: 10, total_tokens: Number.MAX_SAFE_INTEGER + 1 }],
+  ]) {
+    test(`scheduled ${api} usage remains unknown for ${name} provider counts`, async () => {
+      const result = await fixture([completionWithUsage(api, usage)], api).execute(saved, messages, signal(), [], undefined, scheduled([]));
+      assert.equal(result.executionStatus, "succeeded");
+      assert.equal(result.executionDetails.usage, undefined);
+    });
+  }
+  test(`scheduled ${api} keeps explicitly measured zero token counts`, async () => {
+    const result = await fixture([completionWithUsage(api, { [input]: 0, [output]: 0, total_tokens: 0 })], api)
+      .execute(saved, messages, signal(), [], undefined, scheduled([]));
+    assert.ok(result.executionDetails.usage, "Explicit zero counts are measured provider usage.");
+    assert.deepEqual(JSON.parse(JSON.stringify(result.executionDetails.usage)),
+      { requests: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0, coverage: "integration-model" });
+  });
+}
+
+test("scheduled execution exposes real step verdicts and measured usage without tool payloads", async () => {
+  const external = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
+    execute: async () => JSON.stringify({ resultType: "completed", data: { private_value: "not retained" } }) });
+  const f = fixture([call(external.name, { text: "Private message body" }), completionCall()]);
+  const result = await f.execute(saved, messages, signal(), [external], undefined, scheduled());
+  assert.ok(result.executionDetails, "Scheduled results must include checked execution details.");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.executionDetails)), { version: 1,
+    steps: [{ name: "SLACK_SEND_MESSAGE", phase: "tool", status: "succeeded" }], evidence: [],
+    usage: { requests: 2, inputTokens: 20, outputTokens: 20, totalTokens: 40, coverage: "integration-model" } });
+  assert.doesNotMatch(JSON.stringify(result.executionDetails), /Private message body|private_value|not retained/);
+});
+
+test("scheduled failure keeps failed step evidence and omitted provider usage remains unknown", async () => {
+  const external = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
+    execute: async () => JSON.stringify({ resultType: "failed", error: "Provider failed" }) });
+  const f = fixture([call(external.name, { text: "Saved note" }), completionCall()]);
+  const failed = await f.execute(saved, messages, signal(), [external], undefined, scheduled());
+  assert.equal(failed.executionStatus, "failed");
+  assert.ok(failed.executionDetails, "Failed scheduled results must retain checked step details.");
+  assert.equal(failed.executionDetails.steps[0].status, "failed");
+  const reply = completionCall("succeeded", "The requested summary."); delete reply.usage;
+  const unknown = await fixture([reply]).execute(saved, messages, signal(), [], undefined, scheduled([]));
+  assert.equal(unknown.executionDetails.version, 1);
+  assert.equal(unknown.executionDetails.usage, undefined);
+});
 
 test("background SDK exposes completion and reviewed external tools, with no interactive or planning tools", async () => {
   const f = fixture([completionCall("blocked", "The saved destination is missing.")]);
