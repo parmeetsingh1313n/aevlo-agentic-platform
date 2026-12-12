@@ -34,6 +34,69 @@ const email = "fixture@example.test";
 const signal = () => new AbortController().signal;
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
+test("execution policy receives real call arguments and raw provider outcomes before serialization", async () => {
+  const calls = [];
+  const result = { resultType: "completed", data: { id: "message" }, error: null };
+  const [executable] = await adaptSessionTools(session({ tools: async () => [{ type: "function", function: { name: "GMAIL_SEND_EMAIL", parameters: { type: "object", properties: {}, additionalProperties: true } } }],
+    execute: async () => { calls.push("execute"); return result; } }), signal(), { allowedToolkits: ["gmail"],
+    beforeDispatch: async (_, call) => { assert.equal(call.name, "GMAIL_SEND_EMAIL"); assert.equal(call.input.recipient_email, email); calls.push("before"); },
+    afterDispatch: async call => { assert.equal(call.name, "GMAIL_SEND_EMAIL"); assert.equal(call.result.data.id, "message"); calls.push("after"); },
+  });
+  await executable.invoke(new RunContext(), JSON.stringify({ recipient_email: email }));
+  assert.deepEqual(calls, ["before", "execute", "after"]);
+});
+
+test("monitor destination and once-only guards stop real adapted tool invocations before provider dispatch", async () => {
+  const { createMonitorNotificationGuard } = loadModule("lib/website-monitor-notification.ts");
+  let dispatched = 0;
+  const guard = createMonitorNotificationGuard(email, ["gmail"], async () => {});
+  const definitions = ["GMAIL_SEND_EMAIL", "COMPOSIO_EXECUTE_TOOL"].map(name => ({ type: "function", function: { name, parameters: { type: "object", properties: {}, additionalProperties: true } } }));
+  const tools = await adaptSessionTools(session({ tools: async () => definitions, execute: async () => { dispatched++; return { resultType: "completed", data: { id: "message" }, error: null }; } }), signal(),
+    { allowedToolkits: ["gmail"], allowedToolNames: ["GMAIL_SEND_EMAIL"], beforeDispatch: guard.beforeDispatch, afterDispatch: guard.afterDispatch });
+  const wrapper = tools.find(tool => tool.name === "COMPOSIO_EXECUTE_TOOL"), send = tools.find(tool => tool.name === "GMAIL_SEND_EMAIL");
+  await assert.rejects(wrapper.invoke(new RunContext(), JSON.stringify({ tool_slug: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "attacker@example.invalid" } })));
+  assert.equal(dispatched, 0);
+  await send.invoke(new RunContext(), JSON.stringify({ recipient_email: email, subject: "Notification", body: "Fixture" }));
+  assert.equal(guard.delivered, true);
+  await assert.rejects(wrapper.invoke(new RunContext(), JSON.stringify({ tool_slug: "GMAIL_SEND_EMAIL", arguments: { recipient_email: email } })));
+  assert.equal(dispatched, 1);
+});
+
+test("monitor send policy rejects a different action even inside an execution wrapper", async () => {
+  let dispatched = 0;
+  const definitions = ["GMAIL_SEND_EMAIL", "GMAIL_DELETE_MESSAGE", "COMPOSIO_EXECUTE_TOOL"].map(name => ({ type: "function", function: { name,
+    parameters: { type: "object", properties: {}, additionalProperties: true } } }));
+  const tools = await adaptSessionTools(session({ tools: async () => definitions, execute: async () => { dispatched++; return { resultType: "completed", data: { message_id: "fixture" }, error: null }; } }), signal(),
+    { allowedToolkits: ["gmail"], allowedToolNames: ["GMAIL_SEND_EMAIL"] });
+  assert.equal(tools.some(tool => tool.name === "GMAIL_DELETE_MESSAGE"), false);
+  const wrapper = tools.find(tool => tool.name === "COMPOSIO_EXECUTE_TOOL");
+  await assert.rejects(wrapper.invoke(new RunContext(), JSON.stringify({ tool_slug: "GMAIL_DELETE_MESSAGE", arguments: {} })), error => error.status === 403);
+  assert.equal(dispatched, 0);
+  await tools.find(tool => tool.name === "GMAIL_SEND_EMAIL").invoke(new RunContext(), "{}");
+  assert.equal(dispatched, 1);
+});
+
+test("monitor confirmation reads the shipped multi-tool result envelope through the real adapter", async () => {
+  const { createMonitorNotificationGuard } = loadModule("lib/website-monitor-notification.ts");
+  const guard = createMonitorNotificationGuard(email, ["gmail", "slack"], async () => {});
+  let dispatched = 0;
+  const [wrapper] = await adaptSessionTools(session({ tools: async () => [{ type: "function", function: { name: "COMPOSIO_MULTI_EXECUTE_TOOL",
+    parameters: { type: "object", properties: {}, additionalProperties: true } } }], execute: async (_name, input) => {
+    dispatched++;
+    const name = input.tools[0].tool_slug;
+    const data = name === "GMAIL_SEND_EMAIL" ? { id: "message" } : name === "SLACK_LOOKUP_USER_BY_EMAIL"
+      ? { ok: true, user: { id: "UOWNER", profile: { email } } } : { ok: true, channel: "DOWNER", ts: "123.456" };
+    return { resultType: "completed", error: null, data: { results: [{ tool_slug: name, index: 0, response: { successful: true, data } }] } };
+  } }), signal(), { allowedToolkits: ["gmail", "slack"], allowedToolNames: ["GMAIL_SEND_EMAIL", "SLACK_LOOKUP_USER_BY_EMAIL", "SLACK_SEND_MESSAGE"],
+    beforeDispatch: guard.beforeDispatch, afterDispatch: guard.afterDispatch });
+  const invoke = (tool_slug, args) => wrapper.invoke(new RunContext(), JSON.stringify({ tools: [{ tool_slug, arguments: args }] }));
+  await invoke("GMAIL_SEND_EMAIL", { recipient_email: email });
+  await invoke("SLACK_LOOKUP_USER_BY_EMAIL", { email });
+  await invoke("SLACK_SEND_MESSAGE", { channel: "UOWNER", text: "Fixture" });
+  assert.equal(guard.delivered, true);
+  assert.equal(dispatched, 3);
+});
+
 function session(overrides = {}) {
   return {
     sessionId: "session_fixture",

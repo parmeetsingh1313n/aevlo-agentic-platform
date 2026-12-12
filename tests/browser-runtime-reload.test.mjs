@@ -167,24 +167,27 @@ test("a same-version reload updates a private challenge lifetime and keeps its b
   }
 });
 
-test("version twenty-four replaces cached runtimes with older lifecycle, page-observation, live-view and confirmation policies", () => {
+test("version twenty-six replaces cached runtimes with older lifecycle, observation and confirmation policies", () => {
   const loginModule = loadModule("lib/browser-login.ts");
-  for (const legacyVersion of [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]) {
+  for (const legacyVersion of [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]) {
     const legacySource = readFileSync(resolve("lib/browser-runtime.ts"), "utf8").replace(/const RUNTIME_VERSION = \d+;/, `const RUNTIME_VERSION = ${legacyVersion};`);
     const first = reload({}, {}, loginModule, legacySource);
     delete first.cached.aevloBrowserRuntime.observeCurrentBrowserPage;
+    delete first.cached.aevloBrowserRuntime.observeMonitorPage;
     const legacyCache = { aevloBrowserRuntime: first.cached.aevloBrowserRuntime, aevloBrowserRuntimeVersion: legacyVersion,
       aevloBrowserLoginImplementation: first.cached.aevloBrowserLoginImplementation };
     const compatible = reload(legacyCache, {}, loginModule, legacySource);
     assert.equal(compatible.exports.startBrowserSession, first.exports.startBrowserSession, "The fixture is a compatible cached runtime.");
     assert.equal(compatible.exports.observeCurrentBrowserPage, undefined, "Older retained runtimes do not provide current-page observations.");
+    assert.equal(compatible.exports.observeMonitorPage, undefined, "Older retained runtimes do not provide monitored observations.");
     const migrated = reload(legacyCache, {}, loginModule);
     assert.notEqual(migrated.exports.startBrowserSession, first.exports.startBrowserSession, "Current lifecycle and page-observation policies must replace retained browser closures.");
     assert.notEqual(migrated.cached.aevloBrowserRuntime, first.cached.aevloBrowserRuntime);
-    assert.equal(migrated.cached.aevloBrowserRuntimeVersion, 24);
+    assert.equal(migrated.cached.aevloBrowserRuntimeVersion, 26);
     assert.equal(typeof migrated.exports.revealBrowserLoginForm, "function");
     assert.equal(typeof migrated.exports.observeCurrentBrowserPage, "function");
     assert.equal(typeof migrated.exports.verifyBrowserConfirmation, "function");
+    assert.equal(typeof migrated.exports.observeMonitorPage, "function");
   }
 });
 

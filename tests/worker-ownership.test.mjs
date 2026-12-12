@@ -15,7 +15,7 @@ function nextRoute(owner) {
     require: (name) => {
       if (name === "inngest/next") return { serve: (options) => { calls.push(options); return Object.fromEntries(["GET", "POST", "PUT"].map((method) => [method, async () => Response.json({ method })])); } };
       if (name === "@/lib/inngest/client") return { inngest: {} };
-      if (name === "@/lib/inngest/functions") return { scheduleRoutineRuns: {}, executeRoutineRun: {}, cleanupAgentHistory: {}, cleanupSteelBrowsers: {} };
+      if (name === "@/lib/inngest/functions") return { scheduleRoutineRuns: {}, executeRoutineRun: {}, cleanupAgentHistory: {}, cleanupSteelBrowsers: {}, scheduleWebsiteMonitors: {}, executeWebsiteMonitorCheck: {}, deliverWebsiteMonitorEvent: {} };
       if (name === "@/worker/ownership") return loadModule("worker/ownership.ts");
       throw new Error(`Unexpected import ${name}`);
     },
@@ -30,11 +30,12 @@ test("worker ownership disables every Next registration method before creating a
   assert.equal(route.maxDuration, 1200);
 });
 
-test("the default app owner retains all four existing functions and request methods", async () => {
+test("the default app owner serves all seven routine and monitor functions through one adapter", async () => {
   const { route, calls } = nextRoute();
   for (const method of ["GET", "POST", "PUT"]) assert.equal((await (await route[method](new Request("http://localhost/api/inngest"))).json()).method, method);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].functions.length, 4);
+  assert.equal(calls[0].functions.length, 7);
+  assert.ok(calls[0].functions.every(Boolean));
 });
 
 test("an invalid owner fails closed instead of exposing a second registration endpoint", async () => {
@@ -56,7 +57,7 @@ test("enabled workers require sole ownership and production signing configuratio
   assert.throws(() => workerConfiguration({ AEVLO_WORKER_JOBS_ENABLED: "0", PORT: "not-a-port" }), /PORT/);
 });
 
-test("the worker registers the four existing job IDs on its signed Inngest path", () => {
+test("the worker registers routine and monitor job IDs on its sole signed Inngest path", () => {
   const client = { createFunction: (options) => ({ id: options.id }) };
   const noExecution = () => assert.fail("Manifest inspection cannot execute a job, database query, or provider call.");
   const functions = { exports: {} };
@@ -69,8 +70,10 @@ test("the worker registers the four existing job IDs on its signed Inngest path"
       if (name === "./client") return { inngest: client };
       if (name === "inngest") return { NonRetriableError: Error };
       if (name === "./routine-workflows") return loadModule("lib/inngest/routine-workflows.ts");
+      if (name === "./monitor-workflows") return loadModule("lib/inngest/monitor-workflows.ts");
       if (name === "@/db/routine-runs" || name === "@/db/agent-chat-history") return new Proxy({}, { get: () => noExecution });
       if (name === "@/lib/routine-execution") return { executeScheduledRoutine: noExecution };
+      if (name === "@/db/website-monitors" || name === "@/lib/website-monitor-execution") return new Proxy({}, { get: () => noExecution });
       throw new Error(`Unexpected import ${name}`);
     },
   });
@@ -87,7 +90,7 @@ test("the worker registers the four existing job IDs on its signed Inngest path"
     },
   });
   const { options } = registration.exports;
-  assert.deepEqual(Array.from(options.functions, (fn) => fn.id), ["schedule-routine-runs", "execute-routine-run", "cleanup-agent-history", "cleanup-steel-browsers"]);
+  assert.deepEqual(Array.from(options.functions, (fn) => fn.id), ["schedule-routine-runs", "execute-routine-run", "cleanup-agent-history", "cleanup-steel-browsers", "schedule-website-monitors", "execute-website-monitor-check", "deliver-website-monitor-event"]);
   assert.equal(options.client, client);
   assert.equal(options.servePath, "/api/inngest");
   assert.equal(options.signingKey, "synthetic-signing-key");

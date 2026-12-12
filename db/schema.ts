@@ -8,6 +8,7 @@ import type { AgentReply } from "@/lib/agent-response";
 import type { AgentContinuation } from "@/lib/agent-continuation-client";
 import type { RoutineBrowserCheckpoint } from "@/lib/routine-browser-checkpoint";
 import type { RoutineRunDetails } from "@/lib/routine-run-details";
+import type { MonitorConfig, MonitorSnapshot, MonitorCheckSummary } from "@/lib/website-monitor";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
@@ -43,6 +44,7 @@ export const tools = pgTable("tools", {
 export const routines = pgTable("routines", {
   id: serial("id").primaryKey(),
   routineId: varchar("routineId", { length: 36 }).notNull().unique(),
+  mode: varchar("mode", { length: 16 }).$type<"routine" | "monitor">().default("routine").notNull(),
   agentId: varchar("agentId", { length: 36 }).notNull().references(() => agentConfig.agentId),
   userEmail: text("userEmail").notNull().references(() => users.email),
   name: varchar("name", { length: 120 }).notNull(),
@@ -135,6 +137,92 @@ export type AgentConfig = typeof agentConfig.$inferSelect;
 export type RoutineRecord = typeof routines.$inferSelect;
 export type NewRoutineRecord = typeof routines.$inferInsert;
 export type RoutineRunRecord = typeof routineRuns.$inferSelect;
+
+// Definitions retain their valid baseline independently of the 30-day log.
+export const websiteMonitors = pgTable("websiteMonitors", {
+  monitorId: varchar("monitorId", { length: 36 }).primaryKey(),
+  routineId: varchar("routineId", { length: 36 }).unique(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  version: varchar("version", { length: 36 }).notNull(),
+  config: jsonb("config").$type<MonitorConfig>().notNull(),
+  isActive: boolean("isActive").default(false).notNull(),
+  nextCheckAt: timestamp("nextCheckAt", { withTimezone: true }),
+  baseline: jsonb("baseline").$type<MonitorSnapshot>(),
+  previewSnapshot: jsonb("previewSnapshot").$type<MonitorSnapshot>(),
+  previewVersion: varchar("previewVersion", { length: 36 }),
+  previewedAt: timestamp("previewedAt", { withTimezone: true }),
+  reconnectIncidentId: varchar("reconnectIncidentId", { length: 36 }),
+  lastCheck: jsonb("lastCheck").$type<MonitorCheckSummary>(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("website_monitors_owner_agent_idx").on(table.userEmail, table.agentId),
+  index("website_monitors_active_next_idx").on(table.isActive, table.nextCheckAt),
+  foreignKey({ name: "website_monitors_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+export const websiteMonitorChecks = pgTable("websiteMonitorChecks", {
+  checkId: varchar("checkId", { length: 36 }).primaryKey(),
+  monitorId: varchar("monitorId", { length: 36 }).notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  version: varchar("version", { length: 36 }).notNull(),
+  scheduledFor: timestamp("scheduledFor", { withTimezone: true }).notNull(),
+  trigger: varchar("trigger", { length: 16 }).$type<"scheduled" | "manual">().default("scheduled").notNull(),
+  status: varchar("status", { length: 24 }).$type<"queued" | "running" | "cancelled" | "unchanged" | "changed" | "could-not-check" | "reconnection-required">().default("queued").notNull(),
+  executionId: varchar("executionId", { length: 36 }),
+  leaseExpiresAt: timestamp("leaseExpiresAt", { withTimezone: true }),
+  snapshot: jsonb("snapshot").$type<MonitorSnapshot>(),
+  message: text("message"),
+  code: varchar("code", { length: 64 }),
+  matched: boolean("matched").default(false).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  startedAt: timestamp("startedAt", { withTimezone: true }),
+  finishedAt: timestamp("finishedAt", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("website_monitor_checks_occurrence_unique").on(table.monitorId, table.version, table.scheduledFor),
+  index("website_monitor_checks_status_created_idx").on(table.status, table.createdAt),
+  index("website_monitor_checks_owner_idx").on(table.userEmail, table.agentId, table.monitorId, table.createdAt),
+  foreignKey({ name: "website_monitor_checks_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+export const websiteMonitorEvents = pgTable("websiteMonitorEvents", {
+  eventId: varchar("eventId", { length: 36 }).primaryKey(),
+  checkId: varchar("checkId", { length: 36 }).notNull().unique(),
+  monitorId: varchar("monitorId", { length: 36 }).notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  version: varchar("version", { length: 36 }).notNull(),
+  kind: varchar("kind", { length: 16 }).$type<"matched" | "reconnect">().notNull(),
+  message: text("message"),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("website_monitor_events_owner_idx").on(table.userEmail, table.agentId, table.createdAt),
+  foreignKey({ name: "website_monitor_events_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+// A committed dispatch intent is never automatically replayed after interruption.
+export const websiteMonitorDeliveries = pgTable("websiteMonitorDeliveries", {
+  eventId: varchar("eventId", { length: 36 }).primaryKey().references(() => websiteMonitorEvents.eventId),
+  monitorId: varchar("monitorId", { length: 36 }).notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  version: varchar("version", { length: 36 }).notNull(),
+  tools: jsonb("tools").$type<string[]>(),
+  message: text("message"),
+  status: varchar("status", { length: 16 }).$type<"pending" | "dispatched" | "delivered" | "failed" | "uncertain" | "cancelled">().default("pending").notNull(),
+  executionId: varchar("executionId", { length: 36 }),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  dispatchedAt: timestamp("dispatchedAt", { withTimezone: true }),
+  finishedAt: timestamp("finishedAt", { withTimezone: true }),
+  result: text("result"),
+}, (table) => [
+  index("website_monitor_deliveries_pending_idx").on(table.status, table.createdAt),
+  foreignKey({ name: "website_monitor_deliveries_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+export type WebsiteMonitorRecord = typeof websiteMonitors.$inferSelect;
+export type WebsiteMonitorCheckRecord = typeof websiteMonitorChecks.$inferSelect;
 export type AgentChatHistoryRecord = typeof agentChatHistory.$inferSelect;
 
 // The opaque cloud identity belongs to the same owner as its agent. Provider

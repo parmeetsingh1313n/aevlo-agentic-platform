@@ -4,12 +4,20 @@ import { claimRoutineRun, enqueueDueRoutineRuns, finishRoutineRun, listQueuedRou
 import { pruneAgentChatHistories } from "@/db/agent-chat-history";
 import { executeScheduledRoutine } from "@/lib/routine-execution";
 import { createRoutineWorkflows } from "./routine-workflows";
+import { createMonitorWorkflows } from "./monitor-workflows";
+import { enqueueDueMonitorChecks, listQueuedMonitorChecks, claimMonitorCheck, finishMonitorCheck, recoverInterruptedMonitorCheck,
+  listPendingMonitorDeliveries, claimMonitorDelivery, finishMonitorDelivery, recoverInterruptedMonitorDelivery, pruneMonitorHistory } from "@/db/website-monitors";
+import { executeMonitorCheck, deliverMonitorEvent } from "@/lib/website-monitor-execution";
 
 const workflows = createRoutineWorkflows({
   reserve: enqueueDueRoutineRuns, queued: listQueuedRoutineRuns, claim: claimRoutineRun,
   execute: executeScheduledRoutine, finish: (runId, outcome, executionId) => finishRoutineRun(runId, outcome, new Date(), executionId),
   recover: recoverRoutineRunFailure, recoverInterrupted: recoverInterruptedRoutineRun,
 });
+const monitorWorkflows = createMonitorWorkflows({ reserve: enqueueDueMonitorChecks, queued: listQueuedMonitorChecks,
+  claim: claimMonitorCheck, execute: executeMonitorCheck, finish: finishMonitorCheck, recover: recoverInterruptedMonitorCheck,
+  pending: listPendingMonitorDeliveries, claimDelivery: claimMonitorDelivery, deliver: deliverMonitorEvent,
+  finishDelivery: finishMonitorDelivery, recoverDelivery: recoverInterruptedMonitorDelivery });
 
 export const cleanupAgentHistory = inngest.createFunction(
   { id: "cleanup-agent-history", name: "Prune Expired Agent History", retries: 3, concurrency: 1 },
@@ -18,7 +26,8 @@ export const cleanupAgentHistory = inngest.createFunction(
     const now = await step.run("history-retention-cutoff", async () => new Date().toISOString());
     const chats = await step.run("prune-expired-chat-messages", () => pruneAgentChatHistories(new Date(now)));
     const runs = await step.run("prune-expired-routine-details", () => pruneRoutineRunHistory(new Date(now)));
-    return { chats, runs };
+    const monitors = await step.run("prune-expired-monitor-details", () => pruneMonitorHistory(new Date(now)));
+    return { chats, runs, monitors };
   },
 );
 
@@ -60,5 +69,34 @@ export const executeRoutineRun = inngest.createFunction(
   async ({ event, step }) => {
     if (!workflows.validEvent(event.data)) throw new NonRetriableError("A saved routine run reference is required.");
     return workflows.run(event.data.runId, step);
+  },
+);
+
+export const scheduleWebsiteMonitors = inngest.createFunction(
+  { id: "schedule-website-monitors", name: "Discover Website Monitor Checks", retries: 3, concurrency: 1 },
+  { cron: "* * * * *" }, async ({ step }) => monitorWorkflows.scan(step),
+);
+export const executeWebsiteMonitorCheck = inngest.createFunction(
+  { id: "execute-website-monitor-check", name: "Check Website Monitor", retries: 3,
+    concurrency: [{ limit: 1, key: "event.data.checkId" }, { limit: 10 }],
+    onFailure: async ({ event, step }) => {
+      const data = event.data.event?.data;
+      if (monitorWorkflows.validCheckEvent(data)) await step.run("recover-interrupted-monitor-check", () => monitorWorkflows.recover(data.checkId));
+    },
+  }, { event: "aevlo/monitor.check" }, async ({ event, step }) => {
+    if (!monitorWorkflows.validCheckEvent(event.data)) throw new NonRetriableError("A monitor check reference is required.");
+    return monitorWorkflows.run(event.data.checkId, step);
+  },
+);
+export const deliverWebsiteMonitorEvent = inngest.createFunction(
+  { id: "deliver-website-monitor-event", name: "Deliver Website Monitor Notification", retries: 3,
+    concurrency: [{ limit: 1, key: "event.data.eventId" }, { limit: 10 }],
+    onFailure: async ({ event, step }) => {
+      const data = event.data.event?.data;
+      if (monitorWorkflows.validDeliveryEvent(data)) await step.run("recover-interrupted-monitor-delivery", () => monitorWorkflows.recoverDelivery(data.eventId));
+    },
+  }, { event: "aevlo/monitor.deliver" }, async ({ event, step }) => {
+    if (!monitorWorkflows.validDeliveryEvent(event.data)) throw new NonRetriableError("A monitor notification reference is required.");
+    return monitorWorkflows.deliver(event.data.eventId, step);
   },
 );

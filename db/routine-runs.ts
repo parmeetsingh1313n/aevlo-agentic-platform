@@ -24,7 +24,7 @@ export const MAX_ROUTINE_LATENESS_MS = 15 * 60_000;
 const version = sql<string>`${routines}.${sql.identifier("xmin")}::text`;
 const routineSelection = { routineId: routines.routineId, agentId: routines.agentId, userEmail: routines.userEmail, name: routines.name,
   goal: routines.goal, instructions: routines.instructions, schedule: routines.schedule, tools: routines.tools, isActive: routines.isActive,
-  nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version"), browser: routines.browser };
+  nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version"), browser: routines.browser, mode: routines.mode };
 const limitBatch = (limit: number) => Math.min(MAX_SCHEDULED_ROUTINE_BATCH, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : MAX_SCHEDULED_ROUTINE_BATCH));
 const validNow = (now: Date) => { if (!Number.isFinite(now.getTime())) throw new Error("A valid scheduler time is required."); return now; };
 const fields = (routine: RoutineFields): RoutineFields => ({ name: routine.name, goal: routine.goal, instructions: routine.instructions, schedule: routine.schedule, tools: routine.tools, ...(routine.browser ? { browser: routine.browser } : {}) });
@@ -65,7 +65,7 @@ export function routineRunLeaseActive(run: RoutineRunRecord, executionId: string
 }
 
 export function routineRunDefinitionAuthorized(run: RoutineRunRecord, routine: Awaited<ReturnType<typeof lockRoutineAndRun>>["routine"]): boolean {
-  return Boolean(routine && run.definition && !run.cancelRequested && sameRoutineFields(routine, run.definition) &&
+  return Boolean(routine && routine.mode !== "monitor" && run.definition && !run.cancelRequested && sameRoutineFields(routine, run.definition) &&
     (run.trigger !== "scheduled" || routine.isActive) && run.definition.tools.every(slug => routine.agentTools.includes(slug)));
 }
 
@@ -112,7 +112,7 @@ async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
     const cancelled = await transaction.update(routineRuns).set({ status: "cancelled", finishedAt: now, code: "ROUTINE_NO_LONGER_SCHEDULED", error: "The saved routine was removed, deactivated, or rescheduled before execution." })
     .where(and(eq(routineRuns.status, "queued"), sql`not exists (select 1 from ${routines} where ${routines.routineId} = ${routineRuns.routineId}
       and ${routines.agentId} = ${routineRuns.agentId} and ${routines.userEmail} = ${routineRuns.userEmail}
-      and (${routineRuns.trigger} = 'manual' or ${routines.isActive} = true) and ${sameSavedSchedule(routines.schedule, routineRuns.schedule)})`)).returning();
+      and ${routines.mode} = 'routine' and (${routineRuns.trigger} = 'manual' or ${routines.isActive} = true) and ${sameSavedSchedule(routines.schedule, routineRuns.schedule)})`)).returning();
     for (const run of cancelled) await recordTerminalRunChat(run, "cancelled", null, run.error, now, transaction);
   });
   const cutoff = new Date(now.getTime() - STALE_ROUTINE_RUN_MS);
@@ -137,7 +137,7 @@ export async function enqueueDueRoutineRuns(now = new Date(), limit = MAX_SCHEDU
   return database.transaction(async (transaction) => {
     const due = await transaction.select(routineSelection).from(routines).innerJoin(agentConfig,
       and(eq(agentConfig.agentId, routines.agentId), eq(agentConfig.userEmail, routines.userEmail)))
-      .where(and(eq(routines.isActive, true), lte(routines.nextRunAt, now), sql`not exists (select 1 from ${routineRuns}
+      .where(and(eq(routines.mode, "routine"), eq(routines.isActive, true), lte(routines.nextRunAt, now), sql`not exists (select 1 from ${routineRuns}
         where ${routineRuns.routineId} = ${routines.routineId} and ${routineRuns.status} in ('queued', 'running'))`))
       .orderBy(asc(routines.nextRunAt), asc(routines.routineId)).limit(limitBatch(limit)).for("update", { of: routines, skipLocked: true });
     const queued: { runId: string; routineId: string }[] = [];
@@ -163,7 +163,9 @@ export async function enqueueDueRoutineRuns(now = new Date(), limit = MAX_SCHEDU
 
 /** Queued rows remain publishable until a worker starts; event IDs use runId. */
 export async function listQueuedRoutineRuns(limit = MAX_SCHEDULED_ROUTINE_BATCH, database: ReadDatabase = db): Promise<{ runId: string; routineId: string }[]> {
-  return database.select({ runId: routineRuns.runId, routineId: routineRuns.routineId }).from(routineRuns).where(eq(routineRuns.status, "queued"))
+  return database.select({ runId: routineRuns.runId, routineId: routineRuns.routineId }).from(routineRuns).where(and(eq(routineRuns.status, "queued"),
+    sql`exists (select 1 from ${routines} where ${routines.routineId} = ${routineRuns.routineId} and ${routines.agentId} = ${routineRuns.agentId}
+      and ${routines.userEmail} = ${routineRuns.userEmail} and ${routines.mode} = 'routine')`))
     .orderBy(asc(routineRuns.createdAt), asc(routineRuns.runId)).limit(limitBatch(limit));
 }
 
@@ -187,7 +189,7 @@ export async function enqueueManualRoutineRun(input: { runId: string; routineId:
     const [routine] = await transaction.select(routineSelection).from(routines).innerJoin(agentConfig,
       and(eq(agentConfig.agentId, routines.agentId), eq(agentConfig.userEmail, routines.userEmail)))
       .where(and(eq(routines.routineId, input.routineId), eq(routines.agentId, input.agentId), eq(routines.userEmail, owner))).limit(1).for("update", { of: routines });
-    if (!routine) throw new RoutineError("This routine is unavailable.", 404, "ROUTINE_NOT_FOUND");
+    if (!routine || routine.mode === "monitor") throw new RoutineError("This routine is unavailable.", 404, "ROUTINE_NOT_FOUND");
     // A same-ID request can commit while this transaction waits on the
     // definition lock. Replay it before version and busy checks.
     const afterLock = await replay();
@@ -214,7 +216,7 @@ export async function claimRoutineRun(runId: string, now = new Date(), database:
   return database.transaction(async (transaction) => {
     const { run, routine } = await lockRoutineAndRun(runId, transaction);
     if (!run || run.status !== "queued" || run.scheduledFor.getTime() > now.getTime()) return null;
-    if (!routine || run.cancelRequested || run.trigger === "scheduled" && !routine.isActive || !sameRoutineSchedule(routine.schedule, run.schedule)) {
+    if (!routine || routine.mode === "monitor" || run.cancelRequested || run.trigger === "scheduled" && !routine.isActive || !sameRoutineSchedule(routine.schedule, run.schedule)) {
       await transaction.update(routineRuns).set({ status: "cancelled", finishedAt: now, code: "ROUTINE_NO_LONGER_SCHEDULED", error: "The saved routine was removed, deactivated, or rescheduled before execution." }).where(eq(routineRuns.runId, runId));
       await recordTerminalRunChat(run, "cancelled", null, "The saved routine was removed, deactivated, or rescheduled before execution.", now, transaction);
       return null;

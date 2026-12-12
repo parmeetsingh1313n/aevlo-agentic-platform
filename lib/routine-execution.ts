@@ -48,6 +48,7 @@ const loadTools = createAgentChatToolsLoader({
   status: (session, selected, signal) => provider(() => readAgentToolConnections(session, selected, signal)),
   adapt: (session, signal, policy) => provider(() => adaptSessionTools(session, signal, policy)),
 });
+export const loadScheduledAgentTools = loadTools;
 
 const defaults: RoutineExecutionDependencies = {
   getAgent: getAgentForUser, getCatalog: listToolCatalog, getTools: loadTools,

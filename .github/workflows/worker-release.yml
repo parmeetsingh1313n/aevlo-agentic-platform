@@ -19,6 +19,7 @@ on:
       - 'tests/worker-*.test.mjs'
       - 'tests/migration-chain.test.mjs'
       - 'tests/routines-database.test.mjs'
+      - 'tests/website-monitor*.test.mjs'
       - 'tests/helpers/**'
   pull_request:
     paths:
@@ -37,6 +38,7 @@ on:
       - 'tests/worker-*.test.mjs'
       - 'tests/migration-chain.test.mjs'
       - 'tests/routines-database.test.mjs'
+      - 'tests/website-monitor*.test.mjs'
       - 'tests/helpers/**'
 
 permissions:
@@ -73,12 +75,19 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Worker regression tests and complete migration manifest
-        run: node --test --test-concurrency=4 tests/worker-*.test.mjs tests/migration-chain.test.mjs
+      - name: Install Chromium for isolated monitoring UI fixtures
+        run: npx playwright install --with-deps chromium
+      - name: Worker and monitoring regressions with complete migration manifest
+        run: node --test --test-concurrency=4 tests/worker-*.test.mjs tests/website-monitor*.test.mjs tests/migration-chain.test.mjs
       - name: Apply complete migration chain in a rolled-back fixture namespace
         env:
           AEVLO_ROUTINE_DATABASE_TEST: '1'
           DATABASE_URL: postgresql://postgres:synthetic-release-fixture@127.0.0.1:5432/aevlo_release_fixture
         run: node --test --test-name-pattern='the full checked-in Drizzle migration chain' tests/routines-database.test.mjs
+      - name: Verify monitor conversion and delivery fences in disposable PostgreSQL
+        env:
+          AEVLO_ROUTINE_DATABASE_TEST: '1'
+          DATABASE_URL: postgresql://postgres:synthetic-release-fixture@127.0.0.1:5432/aevlo_release_fixture
+        run: node --test --test-name-pattern='fresh PostgreSQL migrations' tests/website-monitors-persistence.test.mjs
       - name: Build and run the credential-free worker container
         run: npm run smoke:worker-container
