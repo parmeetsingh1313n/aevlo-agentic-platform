@@ -1,8 +1,10 @@
 import { createServer, IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { workerReadiness, type WorkerReadinessReport } from "./readiness";
 
 type Options = {
   jobsEnabled?: boolean;
+  readiness?: WorkerReadinessReport;
   inngestHandler?: RequestListener;
   bodyLimitBytes?: number;
   bodyTimeoutMs?: number;
@@ -69,6 +71,8 @@ export function createWorkerServer(options: Options = {}) {
     onShutdown = async () => {}, reportError = () => console.error("The worker request failed."),
   } = options;
   if (jobsEnabled && !inngestHandler) throw new Error("Enabled worker jobs require an Inngest handler.");
+  const readinessEnvironment = { AEVLO_WORKER_JOBS_ENABLED: jobsEnabled ? "1" : "0" };
+  const readiness = jobsEnabled && options.readiness ? options.readiness : workerReadiness(readinessEnvironment);
   const sockets = new Set<Socket>(); const activeHandlers = new Set<Promise<void>>();
   let closing = false; let shutdownPromise: Promise<void> | undefined;
   const server = createServer((request, response) => {
@@ -76,10 +80,15 @@ export function createWorkerServer(options: Options = {}) {
     // after their response completes instead of waiting for the force deadline.
     response.once("finish", () => { if (closing) server.closeIdleConnections(); });
     const handle = async () => {
-      if (closing) { json(response, 503, { error: "Worker is shutting down." }, true); return; }
       let pathname: string;
       try { pathname = new URL(request.url || "/", "http://worker.invalid").pathname; }
       catch { json(response, 400, { error: "Invalid request URL." }, true); return; }
+      if (pathname === "/ready") {
+        if (!["GET", "HEAD"].includes(request.method || "")) { response.setHeader("allow", "GET, HEAD"); json(response, 405, { error: "Method not allowed." }, closing); return; }
+        const report = closing ? workerReadiness(readinessEnvironment, { shuttingDown: true }) : readiness;
+        json(response, report.status === "ready" && jobsEnabled ? 200 : 503, report, closing); return;
+      }
+      if (closing) { json(response, 503, { error: "Worker is shutting down." }, true); return; }
       if (pathname === "/health") {
         if (!["GET", "HEAD"].includes(request.method || "")) { response.setHeader("allow", "GET, HEAD"); json(response, 405, { error: "Method not allowed." }); return; }
         json(response, 200, { status: "ok", service: "aevlo-worker", jobsEnabled }); return;

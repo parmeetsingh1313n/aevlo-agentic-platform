@@ -40,6 +40,7 @@ test("enabled worker startup rejects unsigned execution when NODE_ENV is absent"
   const port = await availablePort();
   const child = spawn(process.execPath, [outfile], { cwd: root, env: {
     ...environment, HOST: "127.0.0.1", PORT: String(port), AEVLO_INNGEST_OWNER: "worker", INNGEST_SIGNING_KEY: `signkey-test-${"0".repeat(64)}`,
+    DATABASE_URL: "postgresql://worker:synthetic-password@127.0.0.1:5432/worker_fixture", INNGEST_EVENT_KEY: "synthetic-event-key",
   }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   const exited = once(child, "exit");
   t.after(async () => { child.kill("SIGTERM"); await exited; });
