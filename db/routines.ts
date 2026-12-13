@@ -9,7 +9,7 @@ const version = sql<string>`${routines}.${sql.identifier("xmin")}::text`;
 const selection = { routineId: routines.routineId, agentId: routines.agentId, name: routines.name, goal: routines.goal,
   instructions: routines.instructions, schedule: routines.schedule, tools: routines.tools, isActive: routines.isActive,
   nextRunAt: routines.nextRunAt, createdAt: routines.createdAt, version: version.as("version"), browser: routines.browser };
-const ownerScope = (email: string, agentId: string) => and(eq(routines.userEmail, email.trim().toLowerCase()), eq(routines.agentId, agentId));
+const ownerScope = (email: string, agentId: string) => and(eq(routines.userEmail, email.trim().toLowerCase()), eq(routines.agentId, agentId), eq(routines.mode, "routine"));
 const notFound = () => new RoutineError("This routine is unavailable.", 404, "ROUTINE_NOT_FOUND");
 const conflict = () => new RoutineError("This routine changed since it was loaded. Reload it before saving.", 409, "ROUTINE_CONFLICT");
 const mutableFields = (input: RoutineFields) => ({ name: input.name, goal: input.goal, instructions: input.instructions, schedule: input.schedule, tools: input.tools, browser: input.browser ?? null });

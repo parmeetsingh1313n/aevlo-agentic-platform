@@ -14,6 +14,7 @@ import type { RoutineSchedule } from "@/lib/agent-routine";
 import { sameRoutineSchedule } from "@/lib/agent-routines-validation";
 import { routineScheduleIssues } from "@/lib/routine-schedule-editor";
 import { RoutineScheduleEditor, RoutineWeekdayBoxes } from "./routine-schedule-editor";
+import { WebsiteMonitors } from "./website-monitors";
 
 type ConfirmAction = { routine: RoutineSummary; kind: "delete" | "activate" | "run" };
 
@@ -105,6 +106,7 @@ export function ScheduleTab({ agentId, editDisabled = false, editDisabledReason 
     {routines.length > 0 && editDisabled && editDisabledReason && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{editDisabledReason}</p>}
     <RoutineList routines={routines} disabled={blocked} editDisabled={editDisabled} runs={execution.runs} accepted={execution.accepted} onConfirm={setConfirmation} onScheduleSave={async (routine, schedule) => { const okay = await updateSchedule(routine, schedule); if (okay) void execution.refresh(); return okay; }} onEdit={(routine) => window.dispatchEvent(new CustomEvent("aevlo:edit-routine", { detail: { agentId, routineId: routine.routineId } }))} />
     {!loading && !error && !routines.length && <div className="py-8 text-center"><CalendarClock size={30} className="mx-auto text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><h4 className="mt-4 text-sm font-medium">No routines yet</h4><p className="mx-auto mt-2 max-w-60 text-xs leading-5 text-muted-foreground">Ask your agent to prepare a recurring task, review the draft, then choose Create routine.</p></div>}
+    <WebsiteMonitors agentId={agentId} routines={routines} editDisabled={editDisabled} onConverted={() => { void refresh(); void execution.refresh(); }} />
     <AlertDialog open={Boolean(confirmation)} onOpenChange={(open) => { if (!open && !busy && !execution.busy) setConfirmation(null); }}>
       <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{verb} {confirmation?.routine.name}{runningNow ? " now" : ""}?</AlertDialogTitle><AlertDialogDescription>{runningNow ? `This executes the saved instructions once in the background and may take actions in ${confirmation?.routine.browser ? "websites and connected services" : "connected services"}. Your regular schedule stays as saved.` : deleting ? "This removes the saved routine and cancels pending work. This cannot be undone." : confirmation?.routine.isActive ? "This stops future scheduled actions. Actions already sent to a connected service cannot be undone here." : `This enables background execution at the saved schedule.${confirmation?.routine.browser ? " It authorizes the reviewed website instructions and browser method." : ""} Required tools must be enabled and connected.`}</AlertDialogDescription></AlertDialogHeader>
         {(runningNow ? execution.error : error) && <p role="alert" className="text-xs leading-5 text-destructive">{runningNow ? execution.error : error}</p>}

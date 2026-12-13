@@ -367,6 +367,7 @@ export function ChatPanel({
         {onExitRoutineEdit && <Button type="button" variant="outline" className="min-h-11 text-xs" disabled={pending} onClick={onExitRoutineEdit}>Exit edit</Button>}
       </div>}
       <ChatComposer
+        key={agentId}
         active={active}
         pending={pending}
         stopping={stopping}
@@ -377,6 +378,7 @@ export function ChatPanel({
         capacityReached={capacityReached}
         historyLoading={historyLoading}
         historyUnavailable={Boolean(historyError)}
+        promptHistory={example ? [] : messages.filter(message => message.role === "user" && !message.example && !message.automatic && !message.source && message.text.trim()).map(message => ({ id: message.id, text: message.text }))}
         draft={draft}
         onDraft={onDraft}
         onSend={onSend}

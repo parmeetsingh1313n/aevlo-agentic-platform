@@ -19,6 +19,8 @@ import { publicBrowserLinkUrl, publicBrowserNavigationUrl } from "./browser-navi
 import { assertBrowserTaskContext, runOutsideBrowserTaskContext } from "./browser-task-context";
 import type { ResolvedRoutineBrowserBinding } from "./routine-browser-binding";
 import { verifyRoutineBrowserConfirmation } from "./routine-browser-verification";
+import type { MonitorConfig } from "./website-monitor";
+import { observeMonitorDocument } from "./website-monitor-page";
 export { BrowserRuntimeError } from "./browser-types";
 
 const MAX_SCREENSHOT_BYTES = 128 * 1024;
@@ -32,6 +34,7 @@ export type BrowserProviderHandle = {
   viewer(): Promise<string | null>;
   screenshot(): Promise<Uint8Array>;
   read(signal?: AbortSignal, binding?: ResolvedRoutineBrowserBinding): Promise<PageText>;
+  observeMonitor?(config: MonitorConfig, signal: AbortSignal): Promise<unknown>;
   action(action: Exclude<BrowserAction, { type: "screenshot" } | { type: "heartbeat" } | { type: "read_page" }>): Promise<void>;
   observeActivity?(callback: () => void): Promise<void>;
   loginForm?(): Promise<BrowserLoginForm | null>;
@@ -468,7 +471,21 @@ export function createBrowserRuntime(options: RuntimeOptions) {
     const updated = await save({ lastActivityAt: now() }); arm(email, agentId, provider, updated.lastActivityAt!);
     return result;
   }), () => now().getTime());
-  return { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, verifyBrowserConfirmation, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin: login.prepare, submitBrowserLogin: login.submit, captureBrowserLoginCaptcha: login.captureCaptcha };
+  async function observeMonitorPage(email: string, agentId: string, config: MonitorConfig, expectedSessionId: string, signal: AbortSignal): Promise<unknown> {
+    return withLease(email, agentId, config.provider, signal, async (lease, save) => {
+      checkInput(email, agentId, config.provider, signal);
+      if (lease.record.sessionId !== expectedSessionId) throw new BrowserRuntimeError("The observation session was replaced.", 409, "MONITOR_SESSION_REPLACED");
+      const info = await providers[config.provider].inspect(expectedSessionId, signal); own(info, email, agentId);
+      const handle = handles.get(key(email, agentId, config.provider));
+      if (info.state !== "running" || info.sessionId !== expectedSessionId || handle?.sessionId !== expectedSessionId || !handle.observeMonitor)
+        throw new BrowserRuntimeError("The selected provider cannot collect this monitor.", 409, "MONITOR_BROWSER_UNAVAILABLE");
+      const snapshot = await handle.observeMonitor(config, signal);
+      checkInput(email, agentId, config.provider, signal);
+      await save({ lastActivityAt: now() });
+      return snapshot;
+    });
+  }
+  return { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, verifyBrowserConfirmation, observeMonitorPage, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin: login.prepare, submitBrowserLogin: login.submit, captureBrowserLoginCaptcha: login.captureCaptcha };
 }
 
 const KEY_MAP: Record<string, string> = { Return: "Enter", BackSpace: "Backspace", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Page_Up: "PageUp", Page_Down: "PageDown", "ctrl+a": "Control+A", "ctrl+c": "Control+C", "ctrl+v": "Control+V", "ctrl+l": "Control+L", "ctrl+t": "Control+T", "ctrl+w": "Control+W" };
@@ -542,6 +559,7 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
   const entry = connected.get(sessionId)!;
   return {
     sessionId, viewer,
+    observeMonitor: (config, signal) => observeMonitorDocument(entry.context, config, signal, validateBrowserUrl),
     async screenshot() {
       const page = await currentPage(entry);
       // Values entered through the secure handoff stay out of model-facing screenshots.
@@ -792,7 +810,7 @@ type Runtime = ReturnType<typeof createBrowserRuntime>;
 // credential handoff was added must never supply undefined login exports.
 // Bump this for runtime behavior or changes to imported login dependencies;
 // the login fingerprint covers that module's own functions and policies.
-const RUNTIME_VERSION = 24;
+const RUNTIME_VERSION = 26;
 const loginImplementation = [browserLoginImplementationFingerprint, createBrowserLoginManager, inspectBrowserLoginForm, revealBrowserLoginModal, captureBrowserCaptchaImage, fillBrowserLoginForm] as const;
 const processRuntime = globalThis as typeof globalThis & {
   aevloBrowserRuntime?: Runtime;
@@ -819,4 +837,4 @@ const browserRuntime = cachedRuntime && processRuntime.aevloBrowserRuntimeVersio
 processRuntime.aevloBrowserRuntime = browserRuntime;
 processRuntime.aevloBrowserRuntimeVersion = RUNTIME_VERSION;
 processRuntime.aevloBrowserLoginImplementation = loginImplementation;
-export const { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, verifyBrowserConfirmation, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin, submitBrowserLogin, captureBrowserLoginCaptcha } = browserRuntime;
+export const { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, verifyBrowserConfirmation, observeMonitorPage, captureBrowserPreview, observeCurrentBrowserPage, revealBrowserLoginForm, prepareBrowserLogin, submitBrowserLogin, captureBrowserLoginCaptcha } = browserRuntime;

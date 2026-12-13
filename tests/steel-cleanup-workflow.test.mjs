@@ -27,7 +27,8 @@ function cleanupWorkflow(reconcile) {
       if (name === "@/lib/browser-runtime") return { reconcileSteelBrowserSessions: reconcile };
       if (name === "./client") return loadModule("lib/inngest/client.ts");
       if (name === "./routine-workflows") return loadModule("lib/inngest/routine-workflows.ts");
-      if (["@/db/routine-runs", "@/db/agent-chat-history", "@/lib/routine-execution"].includes(name)) return unused;
+      if (name === "./monitor-workflows") return loadModule("lib/inngest/monitor-workflows.ts");
+      if (["@/db/routine-runs", "@/db/agent-chat-history", "@/lib/routine-execution", "@/db/website-monitors", "@/lib/website-monitor-execution"].includes(name)) return unused;
       return nativeRequire(name);
     },
   }, { filename });

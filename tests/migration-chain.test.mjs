@@ -2,7 +2,38 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { readMigrationFiles } from "drizzle-orm/migrator";
+import { getTableColumns, getTableName } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { fileURLToPath } from "node:url";
+import { loadModule } from "./helpers/load-ts-module.mjs";
+
+function assertPostgresIdentifier(name, source) {
+  assert.equal(typeof name, "string", `${source} requires a named constraint or index.`);
+  assert.ok(Buffer.byteLength(name, "utf8") <= 63, `${source}: ${name} exceeds PostgreSQL's 63-byte identifier limit and would be truncated.`);
+}
+
+test("every checked-in migration constraint and index name fits PostgreSQL's identifier byte limit", async () => {
+  const directory = new URL("../drizzle/", import.meta.url);
+  const files = (await readdir(directory)).filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+  for (const file of files) {
+    const source = await readFile(new URL(file, directory), "utf8");
+    for (const [, name] of source.matchAll(/\b(?:CONSTRAINT|INDEX)\s+"((?:[^"]|"")+)"/g)) assertPostgresIdentifier(name.replaceAll('""', '"'), file);
+  }
+});
+
+test("the complete Drizzle constraint and index manifest fits PostgreSQL's identifier byte limit", () => {
+  const schema = loadModule("db/schema.ts");
+  for (const table of Object.values(schema)) {
+    const tableName = getTableName(table), config = getTableConfig(table);
+    const names = [...config.indexes.map(index => index.config.name), ...config.foreignKeys.map(key => key.getName()),
+      ...config.primaryKeys.map(key => key.getName()), ...config.uniqueConstraints.map(key => key.getName()), ...config.checks.map(check => check.name)];
+    for (const column of Object.values(getTableColumns(table))) {
+      if (column.primary) names.push(`${tableName}_pkey`);
+      if (column.isUnique) names.push(column.uniqueName);
+    }
+    for (const name of names) assertPostgresIdentifier(name, tableName);
+  }
+});
 
 test("the fresh-database migration journal includes every checked-in SQL migration in order", async () => {
   const directory = new URL("../drizzle/", import.meta.url);
@@ -11,7 +42,7 @@ test("the fresh-database migration journal includes every checked-in SQL migrati
     "0003_scheduled_routine_runs", "0004_agent_chat_history", "0005_agent_desktops",
     "0006_normal_mercury", "0007_firecrawl_browser_sessions", "0008_steel_browser_sessions",
     "0009_quiet_kabuki", "0010_browser_session_cookies", "0011_browser_closure",
-    "0012_routine_browser_checkpoints",
+    "0012_routine_browser_checkpoints", "0013_website_monitors",
   ];
   const journal = JSON.parse(await readFile(new URL("meta/_journal.json", directory), "utf8"));
   assert.equal(journal.dialect, "postgresql");
@@ -24,8 +55,10 @@ test("the fresh-database migration journal includes every checked-in SQL migrati
     if (index) assert.ok(entry.when > journal.entries[index - 1].when);
   });
   const migrations = readMigrationFiles({ migrationsFolder: fileURLToPath(directory) });
-  assert.equal(migrations.length, 13);
+  assert.equal(migrations.length, 14);
   assert.match(migrations[10].sql.join("\n"), /CREATE TABLE "browserSessionCookies"/);
   assert.match(migrations[11].sql.join("\n"), /ADD COLUMN "closedSessionId"/);
   assert.match(migrations[12].sql.join("\n"), /ADD COLUMN "executionId"/);
+  assert.match(migrations[13].sql.join("\n"), /CREATE TABLE "websiteMonitors"/);
+  assert.match(migrations[13].sql.join("\n"), /\("monitorId","version","scheduledFor"\)/);
 });

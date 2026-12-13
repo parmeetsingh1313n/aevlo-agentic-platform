@@ -24,7 +24,8 @@
     "db:generate": "node --require ./scripts/development-env.cjs ./node_modules/drizzle-kit/bin.cjs generate",
     "db:push": "node --require ./scripts/development-env.cjs ./node_modules/drizzle-kit/bin.cjs push",
     "db:studio": "node --require ./scripts/development-env.cjs ./node_modules/drizzle-kit/bin.cjs studio",
-    "inngest:dev": "npx --yes inngest-cli@latest dev --host 127.0.0.1 --no-discovery --persist -u http://localhost:3000/api/inngest"
+    "inngest:dev": "npx --yes inngest-cli@latest dev --host 127.0.0.1 --no-discovery --persist -u http://localhost:3000/api/inngest",
+    "db:migrate:website-monitors": "node --require ./scripts/development-env.cjs scripts/apply-website-monitors-schema.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

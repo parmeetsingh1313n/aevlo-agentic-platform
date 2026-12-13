@@ -1,6 +1,6 @@
 import { serve } from 'inngest/next';
 import { inngest } from '@/lib/inngest/client';
-import { scheduleRoutineRuns, executeRoutineRun, cleanupAgentHistory, cleanupSteelBrowsers } from '@/lib/inngest/functions';
+import { scheduleRoutineRuns, executeRoutineRun, cleanupAgentHistory, cleanupSteelBrowsers, scheduleWebsiteMonitors, executeWebsiteMonitorCheck, deliverWebsiteMonitorEvent } from '@/lib/inngest/functions';
 import { appOwnsInngest } from '@/worker/ownership';
 import type { RequestHandler } from 'inngest/next';
 
@@ -14,7 +14,7 @@ let handlers: ReturnType<typeof serve> | undefined;
 function handler(method: 'GET' | 'POST' | 'PUT'): RequestHandler {
   return async (request, context) => {
     if (!appOwnsInngest(process.env)) return Response.json({ error: 'Inngest registration belongs to the worker deployment.' }, { status: 503 });
-    handlers ??= serve({ client: inngest, functions: [scheduleRoutineRuns, executeRoutineRun, cleanupAgentHistory, cleanupSteelBrowsers] });
+    handlers ??= serve({ client: inngest, functions: [scheduleRoutineRuns, executeRoutineRun, cleanupAgentHistory, cleanupSteelBrowsers, scheduleWebsiteMonitors, executeWebsiteMonitorCheck, deliverWebsiteMonitorEvent] });
     return handlers[method](request, context);
   };
 }

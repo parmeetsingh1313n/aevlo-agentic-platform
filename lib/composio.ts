@@ -25,19 +25,25 @@ type SessionClient = Pick<Composio<OpenAIProvider>, "create" | "use">;
 type ConnectionClient = Pick<Composio<OpenAIProvider>, "connectedAccounts">;
 type ToolSchema = { type: "object"; properties: Record<string, Record<string, unknown>>; required: string[]; additionalProperties: true };
 export type ComposioFunctionTool = FunctionTool<unknown, ToolSchema, unknown> & { executionState: { dispatched: boolean } };
-export type ToolExecutionPolicy = { allowedToolkits: string[]; beforeDispatch?: (discoveryOnly: boolean) => Promise<void> };
+export type ToolDispatch = { name: string; input: Record<string, unknown> };
+export type ToolExecutionPolicy = { allowedToolkits: string[]; allowedToolNames?: string[];
+  beforeDispatch?: (discoveryOnly: boolean, call: ToolDispatch) => Promise<void>;
+  afterDispatch?: (call: ToolDispatch & { result: Awaited<ReturnType<ComposioSession["execute"]>> }) => Promise<void> };
 const discoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 const executionWrappers = new Set(["COMPOSIO_EXECUTE_TOOL", "COMPOSIO_MULTI_EXECUTE_TOOL"]);
 
 function allowedToolName(name: string, allowed: string[]) {
   return allowed.some((slug) => name.toLowerCase().startsWith(`${slug.toLowerCase()}_`));
 }
+function allowedPolicyTool(name: string, policy: ToolExecutionPolicy) {
+  return allowedToolName(name, policy.allowedToolkits) && (!policy.allowedToolNames || policy.allowedToolNames.includes(name));
+}
 
 /** A routine can use only its reviewed integrations, including calls inside meta wrappers. */
 function assertRoutineToolPolicy(name: string, input: Record<string, unknown>, policy: ToolExecutionPolicy) {
   if (discoveryTools.has(name)) return;
   if (!executionWrappers.has(name)) {
-    if (allowedToolName(name, policy.allowedToolkits)) return;
+    if (allowedPolicyTool(name, policy)) return;
     throw new ComposioError("This tool is not required by the saved routine.", 403);
   }
   const entries = name === "COMPOSIO_MULTI_EXECUTE_TOOL" ? input.tools : [input];
@@ -45,7 +51,7 @@ function assertRoutineToolPolicy(name: string, input: Record<string, unknown>, p
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
     const call = entry as Record<string, unknown>;
     const nested = call.tool_slug ?? call.tool_name ?? call.name;
-    return typeof nested !== "string" || !allowedToolName(nested, policy.allowedToolkits);
+    return typeof nested !== "string" || !allowedPolicyTool(nested, policy);
   })) throw new ComposioError("Every tool call must use an integration required by the saved routine.", 403);
 }
 
@@ -361,10 +367,12 @@ export async function adaptSessionTools(session: ComposioSession, signal: AbortS
         const executionSignal = AbortSignal.any([signal, ...(details?.signal ? [details.signal] : []), AbortSignal.timeout(COMPOSIO_TIMEOUT_MS)]);
         try {
           stopped(executionSignal);
-          if (policy?.beforeDispatch) await policy.beforeDispatch(discoveryTools.has(name));
+          const call = { name, input: arguments_ as Record<string, unknown> };
+          if (policy?.beforeDispatch) await policy.beforeDispatch(discoveryTools.has(name), call);
           stopped(executionSignal);
           executionState.dispatched = true;
           const result = await session.execute(name, arguments_ as Record<string, unknown>, undefined, { signal: executionSignal });
+          if (policy?.afterDispatch) await policy.afterDispatch({ ...call, result });
           return serializeResult(result);
         } catch (error) {
           if (signal.aborted) throw new ComposioError("The tool request was stopped.", 499);
@@ -374,5 +382,5 @@ export async function adaptSessionTools(session: ComposioSession, signal: AbortS
         }
       },
     }), { executionState });
-  }).filter((entry) => !policy || discoveryTools.has(entry.name) || executionWrappers.has(entry.name) || allowedToolName(entry.name, policy.allowedToolkits));
+  }).filter((entry) => !policy || discoveryTools.has(entry.name) || executionWrappers.has(entry.name) || allowedPolicyTool(entry.name, policy));
 }
