@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { drizzle } from "drizzle-orm/pg-proxy";
 import { getTableColumns, getTableName } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const schema = loadModule("db/schema.ts"), store = loadModule("db/website-monitors.ts");
@@ -357,6 +358,50 @@ test("the scoped installer rejects altered migration source before any storage c
   assert.equal(calls, 2);
   await assert.rejects(installWebsiteMonitorsSchema(async query => query.includes("pg_advisory") ? [] : [], source.replace(/\r?\n/g, "\r\n")), /requires existing owned routine/);
 });
+test("the scoped installer accepts existing catalog references visible without a schema qualifier", async () => {
+  const { installWebsiteMonitorsSchema } = await import("../scripts/website-monitors-schema.mjs");
+  const source = await readFile(new URL("../drizzle/0013_website_monitors.sql", import.meta.url), "utf8");
+  const tables = [schema.websiteMonitors, schema.websiteMonitorChecks, schema.websiteMonitorEvents, schema.websiteMonitorDeliveries];
+  const columnCatalog = table => Object.values(getTableColumns(table)).map(column => ({ name: column.name,
+    type: column.getSQLType().replace("varchar", "character varying"), required: column.notNull,
+    default_value: column.default === undefined ? null : typeof column.default === "boolean" ? String(column.default)
+      : typeof column.default === "string" ? `'${column.default}'::character varying` : "now()",
+  }));
+  const quotedColumns = columns => columns.map(column => `"${column.name}"`).join(", ");
+  const constraints = [], indexes = [];
+  for (const table of tables) {
+    const name = getTableName(table), config = getTableConfig(table);
+    for (const column of Object.values(getTableColumns(table))) {
+      if (column.primary) constraints.push({ table_name: name, name: `${name}_pkey`, definition: `PRIMARY KEY ("${column.name}")` });
+      if (column.isUnique) constraints.push({ table_name: name, name: column.uniqueName, definition: `UNIQUE ("${column.name}")` });
+    }
+    for (const key of config.foreignKeys) {
+      const reference = key.reference();
+      // pg_get_constraintdef omits a target schema visible in search_path and
+      // prints update/delete actions in catalog order rather than SQL order.
+      constraints.push({ table_name: name, name: key.getName(), definition:
+        `FOREIGN KEY (${quotedColumns(reference.columns)}) REFERENCES "${getTableName(reference.foreignTable)}"(${quotedColumns(reference.foreignColumns)})`
+          + (key.onUpdate === "no action" ? "" : ` ON UPDATE ${key.onUpdate.toUpperCase()}`)
+          + (key.onDelete === "no action" ? "" : ` ON DELETE ${key.onDelete.toUpperCase()}`) });
+    }
+    for (const index of config.indexes) indexes.push({ table_name: name, name: index.config.name,
+      definition: `CREATE ${index.config.unique ? "UNIQUE " : ""}INDEX "${index.config.name}" ON public."${name}" USING btree (${quotedColumns(index.config.columns)})` });
+  }
+  const calls = [];
+  const query = async (text, parameters = []) => {
+    calls.push(text);
+    if (text.includes("pg_advisory_xact_lock")) return [];
+    if (text.includes("table_name IN ('routines'")) return ["routines", "routineRuns", "agentConfig"].map(table_name => ({ table_name }));
+    if (text.includes("information_schema.tables")) return tables.map(table => ({ table_name: getTableName(table) }));
+    if (text.includes("FROM pg_attribute attribute")) return columnCatalog(parameters[0] === "routines" ? schema.routines : tables.find(table => getTableName(table) === parameters[0]));
+    if (text.includes("FROM pg_constraint")) return constraints;
+    if (text.includes("FROM pg_indexes")) return indexes;
+    assert.fail(`An equivalent existing schema must not run DDL: ${text}`);
+  };
+  assert.equal(await installWebsiteMonitorsSchema(query, source), "existing");
+  assert.ok(calls.every(text => /^SELECT /i.test(text)), "An equivalent catalog requires no storage changes.");
+});
+
 test("migration identity constraint names match Drizzle's complete schema manifest", async () => {
   const source = await readFile(new URL("../drizzle/0013_website_monitors.sql", import.meta.url), "utf8");
   for (const table of [schema.websiteMonitors, schema.websiteMonitorEvents]) {

@@ -204,7 +204,7 @@ export const websiteMonitorEvents = pgTable("websiteMonitorEvents", {
 
 // A committed dispatch intent is never automatically replayed after interruption.
 export const websiteMonitorDeliveries = pgTable("websiteMonitorDeliveries", {
-  eventId: varchar("eventId", { length: 36 }).primaryKey().references(() => websiteMonitorEvents.eventId),
+  eventId: varchar("eventId", { length: 36 }).primaryKey(),
   monitorId: varchar("monitorId", { length: 36 }).notNull(),
   agentId: varchar("agentId", { length: 36 }).notNull(),
   userEmail: text("userEmail").notNull(),
@@ -219,6 +219,7 @@ export const websiteMonitorDeliveries = pgTable("websiteMonitorDeliveries", {
   result: text("result"),
 }, (table) => [
   index("website_monitor_deliveries_pending_idx").on(table.status, table.createdAt),
+  foreignKey({ name: "website_monitor_deliveries_event_fk", columns: [table.eventId], foreignColumns: [websiteMonitorEvents.eventId] }),
   foreignKey({ name: "website_monitor_deliveries_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
 ]);
 export type WebsiteMonitorRecord = typeof websiteMonitors.$inferSelect;

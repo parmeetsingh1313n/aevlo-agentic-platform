@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 
-const migrationHash = "cf40b06044669afc8bcc764c4a7813ccbeb90354f291b38e0462031b7cfb85b3";
+const migrationHash = "dc15fbe196ea5d1da9c506de5cb9d6bf873fa3738e817f2d11aaa31f4cdd384d";
 const tableNames = ["websiteMonitors", "websiteMonitorChecks", "websiteMonitorEvents", "websiteMonitorDeliveries"];
 const normalizeDefault = value => value?.replace(/::(?:character varying|text|boolean)/g, "").replace(/\s/g, "") ?? null;
-const compact = text => text.replace(/"|\bpublic\.|\s|;/g, "").toLowerCase();
+const compact = text => text.replace(/"/g, "").replace(/\bpublic\.|\s|;/g, "").toLowerCase();
 function expectedColumns(statement) {
   return [...statement.matchAll(/^\s*"([^"]+)"\s+(varchar\(\d+\)|timestamp with time zone|text|jsonb|boolean)([^\n]*)/gm)].map(([, name, type, tail]) => ({
     name, type: type.replace("varchar", "character varying"), required: /NOT NULL|PRIMARY KEY/.test(tail),

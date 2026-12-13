@@ -75,7 +75,7 @@ ALTER TABLE "websiteMonitorEvents" ADD CONSTRAINT "website_monitor_events_agent_
 --> statement-breakpoint
 ALTER TABLE "websiteMonitorDeliveries" ADD CONSTRAINT "website_monitor_deliveries_agent_owner_fk" FOREIGN KEY ("agentId","userEmail") REFERENCES "public"."agentConfig"("agentId","userEmail") ON DELETE cascade ON UPDATE cascade;
 --> statement-breakpoint
-ALTER TABLE "websiteMonitorDeliveries" ADD CONSTRAINT "websiteMonitorDeliveries_eventId_websiteMonitorEvents_eventId_fk" FOREIGN KEY ("eventId") REFERENCES "public"."websiteMonitorEvents"("eventId") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "websiteMonitorDeliveries" ADD CONSTRAINT "website_monitor_deliveries_event_fk" FOREIGN KEY ("eventId") REFERENCES "public"."websiteMonitorEvents"("eventId") ON DELETE no action ON UPDATE no action;
 --> statement-breakpoint
 CREATE INDEX "website_monitors_owner_agent_idx" ON "websiteMonitors" USING btree ("userEmail","agentId");
 --> statement-breakpoint
