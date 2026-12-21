@@ -33,8 +33,8 @@ const loadChatTools = createAgentChatToolsLoader({
 });
 
 export const runtime = "nodejs";
-// Allow task assessment plus execution and persistence within the history lease.
-export const maxDuration = 1320;
+// Vercel Hobby functions are limited to 300 seconds.
+export const maxDuration = 300;
 export const POST = createAgentChatHandler({
   getSession: () => getServerSession(authOptions),
   get: getAgentForUser,

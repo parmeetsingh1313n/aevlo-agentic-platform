@@ -8,7 +8,8 @@ import { collectMonitorSnapshot } from "@/lib/website-monitor-collector";
 import { createWebsiteMonitorsHandlers } from "@/lib/website-monitors-api";
 
 export const runtime = "nodejs";
-export const maxDuration = 1200;
+// Vercel Hobby functions are limited to 300 seconds.
+export const maxDuration = 300;
 const handlers = createWebsiteMonitorsHandlers({
   getSession: () => getServerSession(authOptions), getAgent: getAgentForUser,
   list: listMonitorsForUser, get: getMonitorForUser, create: createMonitorForUser, update: updateMonitorForUser,

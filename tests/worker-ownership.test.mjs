@@ -27,7 +27,7 @@ test("worker ownership disables every Next registration method before creating a
   const { route, calls } = nextRoute("worker");
   for (const method of ["GET", "POST", "PUT"]) assert.equal((await route[method](new Request("http://localhost/api/inngest"))).status, 503);
   assert.equal(calls.length, 0);
-  assert.equal(route.maxDuration, 1200);
+  assert.equal(route.maxDuration, 300);
 });
 
 test("the default app owner serves all seven routine and monitor functions through one adapter", async () => {

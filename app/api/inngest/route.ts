@@ -5,9 +5,9 @@ import { appOwnsInngest } from '@/worker/ownership';
 import type { RequestHandler } from 'inngest/next';
 
 export const runtime = "nodejs";
-// Browser routines allow 900s work + 45s cleanup + 120s delivery. The deployment
-// must support this route budget; this export alone does not extend host limits.
-export const maxDuration = 1200;
+// Vercel Hobby functions are limited to 300 seconds. Production routine jobs
+// belong to the standalone worker, whose request budget remains 1,200 seconds.
+export const maxDuration = 300;
 
 // Create an API route that serves Inngest functions
 let handlers: ReturnType<typeof serve> | undefined;
