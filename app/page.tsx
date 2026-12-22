@@ -3,6 +3,8 @@ import type { Metadata } from "next";
 import { ArrowDown, ArrowUpRight, Check, Plus } from "lucide-react";
 import { Brand, BrandMark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LandingNavigation } from "@/components/landing/landing-navigation";
+import { LandingSampleProvider } from "@/components/landing/landing-sample-context";
 import { CloudBackdrop } from "@/components/landing/cloud-backdrop";
 import { RoutineDemo } from "@/components/landing/routine-demo";
 import { RoutineShowcase } from "@/components/landing/routine-showcase";
@@ -29,79 +31,70 @@ export default function Home() {
   return (
     <div className={styles.landing}>
       <a className={styles.skip} href="#main-content">Skip to content</a>
-      <main id="main-content">
-      <section className={styles.hero} aria-labelledby="hero-title">
-        <CloudBackdrop />
-        <div className={styles.cloudTint} aria-hidden="true" />
-        <header className={styles.header}>
-          <Brand className={styles.brand} />
-          <nav className={styles.nav} aria-label="Main navigation">
-            <a href="#how-it-works">How it works</a>
-            <a href="#routines">Routines</a>
-            <a href="#browser">Browser</a>
-            <a href="#integrations">Integrations</a>
-          </nav>
-          <div className={styles.headerActions}>
-            <ThemeToggle />
-            <Link href="/sign-in" className={styles.signIn}>Sign in <ArrowUpRight size={15} aria-hidden="true" /></Link>
-          </div>
-        </header>
-        <div className={styles.heroBody}>
-          <div className={styles.heroDemo}><RoutineDemo compact /></div>
-          <div className={styles.heroBottom}>
-            <div className={styles.heroCopy}>
-              <h1 id="hero-title">Make room for<br />your real work.</h1>
-              <p>Your personal agents. Your connected tools. The everyday work that takes care of itself—with you in control.</p>
-              <div className={styles.actions}>
-                <Link href="/sign-up" className={styles.primary}>Create an account <ArrowUpRight size={18} aria-hidden="true" /></Link>
-                <a href="#how-it-works" className={styles.heroExplore}>Explore Aevlo <ArrowDown size={16} aria-hidden="true" /></a>
+      <LandingNavigation brand={<Brand className={styles.brand} />} themeToggle={<ThemeToggle />} />
+      <LandingSampleProvider>
+        <main id="main-content" tabIndex={-1}>
+          <section className={styles.hero} aria-labelledby="hero-title">
+            <CloudBackdrop />
+            <div className={styles.cloudTint} aria-hidden="true" />
+            <div className={styles.heroBody}>
+              <div className={styles.heroCopy}>
+                <h1 id="hero-title">Make room for<br />your real work.</h1>
+                <p>Create personal AI agents that work across your apps and the web. Automate everyday tasks, monitor changes, and stay in control of what happens next.</p>
+                <div className={styles.actions}>
+                  <Link href="/sign-up" className={styles.primary}>Create your first agent <ArrowUpRight size={18} aria-hidden="true" /></Link>
+                  <a href="#how-it-works" className={styles.heroExplore}>See Aevlo in action <ArrowDown size={16} aria-hidden="true" /></a>
+                </div>
+              </div>
+              <div className={styles.heroDemo}>
+                <p className={styles.demoDisclosure}><strong>Interactive sample</strong><span>Try it without connecting an account. Nothing runs or saves on this page.</span></p>
+                <RoutineDemo compact />
               </div>
             </div>
-          </div>
-        </div>
-      </section>
-        <PlatformStory />
-        <RoutineShowcase />
-        <BrowserShowcase />
-        <section id="integrations" className={styles.integrations} aria-labelledby="integrations-title">
-          <div className={styles.integrationCopy}>
-            <h2 id="integrations-title">Your tools.<br />A shared direction.</h2>
-            <p>Your work already lives in different places. Give your agent the connections it needs, without changing where you work.</p>
-            <ul className={styles.checklist}>
-              <li><Check size={17} aria-hidden="true" /> Choose tools for each agent</li>
-              <li><Check size={17} aria-hidden="true" /> Review instructions before saving</li>
-              <li><Check size={17} aria-hidden="true" /> Keep the results in one history</li>
-            </ul>
-            <Link href="/sign-up" className={styles.textLink}>Bring your work together <ArrowUpRight size={17} aria-hidden="true" /></Link>
-          </div>
-          <IntegrationScene />
-        </section>
-        <section className={styles.controlSection} aria-labelledby="control-title">
-          <div className={styles.controlHeading}>
-            <h2 id="control-title">A little more space.<br />A lot more intention.</h2>
-            <p>Hand off the repeat work. Keep the decisions that matter.</p>
-          </div>
-          <div className={styles.controlRows}>
-            <article><span>Before it runs</span><h3>You set the direction.</h3><p>Describe the task. Answer the missing details. Review the instructions and schedule.</p></article>
-            <article><span>When you are ready</span><h3>You choose to activate.</h3><p>A newly saved routine starts inactive. Enable its schedule when the plan feels right.</p></article>
-            <article><span>After each run</span><h3>You see what happened.</h3><p>Find the outcome in History, including work that was blocked, failed or needs attention.</p></article>
-          </div>
-        </section>
-        <section id="questions" className={styles.questions} aria-labelledby="questions-title">
-          <div><h2 id="questions-title">A few things<br />worth knowing.</h2><p>A clearer picture before you get started.</p></div>
-          <div className={styles.questionList}>
-            {questions.map(([question, answer]) => <details key={question}><summary>{question}<Plus size={19} aria-hidden="true" /></summary><p>{answer}</p></details>)}
-          </div>
-        </section>
-        <section className={styles.closing} aria-labelledby="closing-title">
-          <span className={styles.closingShape} aria-hidden="true" />
-          <span className={styles.closingCorner} aria-hidden="true" />
-          <BrandMark className={styles.closingMark} />
-          <h2 id="closing-title">Give your real work<br />a little more room.</h2>
-          <Link href="/sign-up" className={styles.primary}>Create an account <ArrowUpRight size={18} aria-hidden="true" /></Link>
-          <p>Your next routine starts with a task.</p>
-        </section>
-      </main>
+          </section>
+          <PlatformStory />
+          <div id="routines" className={styles.routineAnchor}><RoutineShowcase /></div>
+          <BrowserShowcase />
+          <section id="integrations" className={styles.integrations} aria-labelledby="integrations-title">
+            <div className={styles.integrationCopy}>
+              <h2 id="integrations-title">Your tools.<br />A shared direction.</h2>
+              <p>Your work already lives in different places. Give your agent the connections it needs, without changing where you work.</p>
+              <ul className={styles.checklist}>
+                <li><Check size={17} aria-hidden="true" /> Choose tools for each agent</li>
+                <li><Check size={17} aria-hidden="true" /> Review instructions before saving</li>
+                <li><Check size={17} aria-hidden="true" /> Keep the results in one history</li>
+              </ul>
+              <Link href="/sign-up" className={styles.textLink}>Bring your work together <ArrowUpRight size={17} aria-hidden="true" /></Link>
+            </div>
+            <IntegrationScene />
+          </section>
+          <section className={styles.controlSection} aria-labelledby="control-title">
+            <div className={styles.controlHeading}>
+              <h2 id="control-title">A little more space.<br />A lot more intention.</h2>
+              <p>Hand off the repeat work. Keep the decisions that matter.</p>
+            </div>
+            <div className={styles.controlRows}>
+              <article><span>Before it runs</span><h3>You set the direction.</h3><p>Describe the task. Answer the missing details. Review the instructions and schedule.</p></article>
+              <article><span>When you are ready</span><h3>You choose to activate.</h3><p>A newly saved routine starts inactive. Enable its schedule when the plan feels right.</p></article>
+              <article><span>After each run</span><h3>You see what happened.</h3><p>Find the outcome in History, including work that was blocked, failed or needs attention.</p></article>
+            </div>
+          </section>
+          <section id="questions" className={styles.questions} aria-labelledby="questions-title">
+            <div><h2 id="questions-title">A few things<br />worth knowing.</h2><p>A clearer picture before you get started.</p></div>
+            <div className={styles.questionList}>
+              {questions.map(([question, answer]) => <details key={question}><summary>{question}<Plus size={19} aria-hidden="true" /></summary><p>{answer}</p></details>)}
+            </div>
+          </section>
+          <section className={styles.closing} aria-labelledby="closing-title">
+            <span className={styles.closingShape} aria-hidden="true" />
+            <span className={styles.closingCorner} aria-hidden="true" />
+            <BrandMark className={styles.closingMark} />
+            <h2 id="closing-title">Give your real work<br />a little more room.</h2>
+            <Link href="/sign-up" className={styles.primary}>Create an account <ArrowUpRight size={18} aria-hidden="true" /></Link>
+            <p>Your next routine starts with a task.</p>
+          </section>
+        </main>
+      </LandingSampleProvider>
       <footer className={styles.footer}>
         <Brand />
         <p>Personal agents. Thoughtful routines.</p>
