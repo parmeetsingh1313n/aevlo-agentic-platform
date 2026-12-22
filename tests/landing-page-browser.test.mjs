@@ -70,7 +70,6 @@ test("landing route has one readable main story and working account/navigation c
   await mobileHowItWorks.click();
   assert.equal(new URL(page.url()).origin, new URL(baseURL).origin, "sample navigation should remain same-origin");
   assert.deepEqual(sameOriginRequests(requests), [], "sample navigation must not request an external origin");
-
 });
 
 test("agent showcase selection follows the shared sample catalog", {
@@ -111,4 +110,51 @@ test("agent showcase selection follows the shared sample catalog", {
   await weeklyOption.click();
   assert.equal(await weeklyOption.getAttribute("aria-pressed"), "true", "reselecting the selected agent should preserve selection");
   assert.match(await page.locator("body").innerText(), /Sample|Illustrative/i, "the synthetic sample disclosure should remain visible");
+});
+
+test("routine demos share edited sample drafts and preserve them when switching", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+
+  const hero = page.locator('[data-routine-demo="hero"]');
+  const prompt = hero.locator("textarea");
+  assert.equal(await hero.count(), 1, "the hero routine should expose a named shared sample demo");
+  await prompt.press("Control+A");
+  await prompt.type("Morning draft preserved between examples.");
+  await page.locator('[data-agent-option="weekly"]').click();
+  assert.equal(await prompt.inputValue(), landingSamples.weekly.prompt, "switching samples should load the weekly draft");
+  await prompt.press("Control+A");
+  await prompt.type("Weekly draft preserved between examples.");
+  await page.locator('[data-agent-option="morning"]').click();
+  assert.equal(await prompt.inputValue(), "Morning draft preserved between examples.", "switching back should restore the morning draft");
+  await page.locator('[data-agent-option="morning"]').click();
+  assert.equal(await prompt.inputValue(), "Morning draft preserved between examples.", "reselecting an example should not reset its draft");
+
+  const routine = page.locator('[data-routine-showcase]');
+  assert.equal(await routine.count(), 1, "the routine showcase should consume the shared sample");
+  await page.locator('[data-agent-option="weekly"]').click();
+  assert.equal(await routine.locator('[data-routine-template="weekly"]').getAttribute("aria-pressed"), "true", "the routine showcase should follow the shared sample");
+});
+
+test("routine results remain directly reachable with reduced motion", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+
+  const routine = page.locator('[data-routine-showcase]');
+  await routine.getByRole("button", { name: "Show sample result" }).click();
+  assert.match(await routine.innerText(), /Sample result ready|Synthetic sample/i, "the completed sample should be reachable directly");
+  assert.doesNotMatch(await routine.innerText(), /Watch the sample reach its result/i, "reduced motion should not leave a watch-only dead end");
 });

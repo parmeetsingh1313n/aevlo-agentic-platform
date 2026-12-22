@@ -1,54 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { ArrowRight, CalendarDays, Check, Clock3, FileText, Globe2, Layers3, Mail, RotateCcw, Send, Sun } from "lucide-react";
+import { ArrowRight, CalendarDays, Check, Clock3, FileText, Globe2, Layers3, Mail, Send, Sun } from "lucide-react";
+import { useLandingSample } from "./landing-sample-context";
+import type { LandingSampleId } from "./landing-samples";
 import styles from "./routine-showcase.module.css";
 
-type Template = "morning" | "research";
 type View = "schedule" | "run" | "result";
 type Approval = "draft" | "review" | "inactive" | "active";
 type Schedule = { cadence: "selected" | "daily"; days: number[]; time: string; duration: string };
-type RunReceipt = { run: number; title: string; time: string };
+type RunReceipt = { id: string; title: string; detail: string };
 
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const presets = {
-  morning: {
-    name: "Morning brief",
-    instruction: "Gather today’s calendar, important emails, and priorities into one brief.",
-    sources: "Calendar, Gmail, Notion",
-    heading: "Your morning, already gathered.",
-    schedule: { cadence: "selected", days: [0, 1, 2, 3, 4], time: "08:30", duration: "Until paused" } as Schedule,
-    output: [
-      ["Your calendar", "09:30 · Product check-in", "Bring the launch checklist and the decisions still waiting on you."],
-      ["Important thread", "Confirm the partner review", "The sample inbox has one reply to make before Thursday."],
-      ["First priority", "Finish the launch checklist", "Start with the items marked for today, then prepare the review."],
-    ],
-  },
-  research: {
-    name: "Weekly research",
-    instruction: "Research reusable packaging, compare the sources, and collect useful questions in a document.",
-    sources: "Browser, Google Docs",
-    heading: "Useful research. Ready to pick up.",
-    schedule: { cadence: "selected", days: [4], time: "16:00", duration: "4 weeks" } as Schedule,
-    output: [
-      ["Research direction", "Compare reusable systems", "Organize the sample notes around collection, cleaning, and return."],
-      ["Open question", "How would collection work?", "Keep the assumptions visible before choosing a system."],
-      ["Next conversation", "Prepare the supplier questions", "A sample document gathers the points to check with a partner."],
-    ],
-  },
-} as const;
-
 const phases = [
-  { title: "Queued", detail: "The scheduled moment arrives", icon: Clock3, duration: 1500 },
-  { title: "Gather context", detail: "Bring the task and its sources together", icon: Layers3, duration: 2200 },
-  { title: "Use the right tools", detail: "Coordinate the reviewed steps", icon: Globe2, duration: 2400 },
-  { title: "Deliver the result", detail: "Keep the result and its run history", icon: Send, duration: 3000 },
-  { title: "Ready for next time", detail: "Wait for the next occurrence", icon: RotateCcw, duration: 1900 },
+  { title: "Queued", detail: "The illustrative scheduled moment arrives", icon: Clock3, duration: 1100 },
+  { title: "Gather context", detail: "Bring the sample task and sources together", icon: Layers3, duration: 1500 },
+  { title: "Use the right tools", detail: "Coordinate the reviewed sample steps", icon: Globe2, duration: 1700 },
+  { title: "Deliver the result", detail: "Prepare the synthetic sample receipt", icon: Send, duration: 1900 },
 ] as const;
-
-function copySchedule(schedule: Schedule): Schedule {
-  return { ...schedule, days: [...schedule.days] };
-}
 
 function cadenceLabel(schedule: Schedule) {
   if (schedule.cadence === "daily") return "Every day";
@@ -58,51 +27,41 @@ function cadenceLabel(schedule: Schedule) {
 
 export function RoutineShowcase() {
   const id = useId();
+  const { sampleId, sample, draft, selectSample, updateDraft } = useLandingSample();
   const panelRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [template, setTemplate] = useState<Template>("morning");
-  const [schedule, setSchedule] = useState<Schedule>(() => copySchedule(presets.morning.schedule));
-  const [reviewed, setReviewed] = useState<Schedule | null>(() => copySchedule(presets.morning.schedule));
+  const [duration, setDuration] = useState("Until paused");
+  const [reviewed, setReviewed] = useState<Schedule | null>(null);
   const [approval, setApproval] = useState<Approval>("active");
   const [view, setView] = useState<View>("run");
   const [phase, setPhase] = useState(0);
-  const [run, setRun] = useState(1);
   const [history, setHistory] = useState<RunReceipt[]>([]);
   const [inView, setInView] = useState(false);
   const [pageVisible, setPageVisible] = useState(true);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [loopVersion, setLoopVersion] = useState(0);
+  const [playbackActive, setPlaybackActive] = useState(true);
   const [message, setMessage] = useState("Explore the schedule, workflow, and result.");
   const epoch = useRef(0);
   const phaseRef = useRef(0);
-  const runRef = useRef(1);
   const playback = useRef({ active: true, visible: false, hidden: false, reduced: false });
-  const selectedTemplate = useRef<Template>("morning");
-  const selectedTime = useRef("08:30");
-  const sample = presets[template];
-  const eligible = approval === "active" && inView && pageVisible && !reducedMotion;
+  const schedule: Schedule = { cadence: "selected", days: [...draft.days], time: draft.time, duration };
+  const eligible = approval === "active" && inView && pageVisible && !reducedMotion && playbackActive && phase < phases.length - 1;
   const tabs: View[] = ["schedule", "run", "result"];
 
-  function invalidateTimer() {
-    epoch.current++;
-    setLoopVersion(epoch.current);
-  }
-
-  const advancePhase = useCallback(() => {
-    if (!playback.current.active) return;
-    const next = (phaseRef.current + 1) % phases.length;
-    phaseRef.current = next;
-    setPhase(next);
-    if (next === 3) {
-      const receipt = { run: runRef.current, title: presets[selectedTemplate.current].name, time: selectedTime.current };
-      setHistory((previous) => previous.some((item) => item.run === receipt.run) ? previous : [receipt, ...previous].slice(0, 3));
-    }
-    if (next === 0) {
-      runRef.current++;
-      setRun(runRef.current);
-    }
-    return next;
-  }, []);
+  // The selected sample is shared with the agent and hero demos; reset only the local playback view.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    setReviewed(null);
+    setApproval("active");
+    setView("run");
+    setPhase(0);
+    phaseRef.current = 0;
+    playback.current.active = true;
+    setPlaybackActive(true);
+    setHistory([]);
+    setMessage(`${sample.name}: illustrative sample selected.`);
+  }, [sampleId, sample.name]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
     const playbackState = playback.current;
@@ -132,7 +91,27 @@ export function RoutineShowcase() {
     };
   }, []);
 
-  // One timeout owns each visible sample phase; edits revoke its epoch immediately.
+  function invalidateTimer() {
+    epoch.current++;
+    setLoopVersion(epoch.current);
+  }
+
+  const addReceipt = useCallback(() => {
+    setHistory((previous) => previous.length ? previous : [{ id: sampleId, title: sample.name, detail: "Synthetic sample result" }]);
+  }, [sampleId, sample.name]);
+
+  const advancePhase = useCallback(() => {
+    if (!playback.current.active) return;
+    const next = Math.min(phaseRef.current + 1, phases.length - 1);
+    phaseRef.current = next;
+    setPhase(next);
+    if (next >= 3) {
+      addReceipt();
+      playback.current.active = false;
+      setPlaybackActive(false);
+    }
+  }, [addReceipt]);
+
   useEffect(() => {
     if (!eligible) return;
     const version = loopVersion;
@@ -144,33 +123,24 @@ export function RoutineShowcase() {
     return () => window.clearTimeout(timer);
   }, [eligible, phase, loopVersion, advancePhase]);
 
-  function chooseTemplate(next: Template) {
+  function chooseSample(next: LandingSampleId) {
     invalidateTimer();
-    selectedTemplate.current = next;
-    selectedTime.current = presets[next].schedule.time;
-    setTemplate(next);
-    setSchedule(copySchedule(presets[next].schedule));
-    setReviewed(copySchedule(presets[next].schedule));
-    setApproval("active");
     playback.current.active = true;
-    phaseRef.current = 0;
-    runRef.current = 1;
-    setPhase(0);
-    setRun(1);
-    setHistory([]);
-    setMessage(`${presets[next].name}: preconfigured active sample selected.`);
+    setPlaybackActive(true);
+    selectSample(next);
   }
 
   function editSchedule(next: Schedule) {
     invalidateTimer();
     playback.current.active = false;
-    selectedTime.current = next.time;
-    setSchedule(next);
+    setPlaybackActive(false);
+    updateDraft({ days: next.days, time: next.time });
+    setDuration(next.duration);
     setReviewed(null);
     setApproval("draft");
-    setHistory([]);
     phaseRef.current = 0;
     setPhase(0);
+    setHistory([]);
     setMessage("Schedule changed. Review it again before saving and activating.");
   }
 
@@ -180,11 +150,11 @@ export function RoutineShowcase() {
   }
 
   function reviewSchedule() {
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.time) || (schedule.cadence === "selected" && !schedule.days.length)) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.time) || !schedule.days.length) {
       setMessage("Choose a valid time and at least one scheduled day.");
       return;
     }
-    setReviewed(copySchedule(schedule));
+    setReviewed({ ...schedule, days: [...schedule.days] });
     setApproval("review");
     setMessage("Review the schedule below. Saving will leave the sample inactive.");
   }
@@ -199,47 +169,62 @@ export function RoutineShowcase() {
     if (approval !== "inactive" || !reviewed) return;
     invalidateTimer();
     playback.current.active = true;
+    setPlaybackActive(true);
     setApproval("active");
     phaseRef.current = 0;
     setPhase(0);
+    setView("run");
     setMessage("Edited sample activated. Its illustrative run is ready.");
   }
 
   function deactivateSample() {
     invalidateTimer();
     playback.current.active = false;
+    setPlaybackActive(false);
     setApproval("inactive");
     setMessage("Sample inactive. Its playback is paused.");
   }
 
+  function showSampleResult() {
+    invalidateTimer();
+    playback.current.active = false;
+    setPlaybackActive(false);
+    phaseRef.current = 3;
+    setPhase(3);
+    addReceipt();
+    setView("result");
+    setMessage("Synthetic sample result opened. No accounts were read and no message was sent.");
+  }
+
   const output = <div className={styles.output} data-ready={phase >= 3}>
-    <div className={styles.outputHeader}><FileText aria-hidden="true" /><span>{phase >= 3 ? "Sample result ready" : "Sample output preview"}</span><span className={styles.runId}>Run {String(run).padStart(2, "0")}</span></div>
-    <h3>{sample.heading}</h3>
-    <ul className={styles.outputList}>{sample.output.map(([label, title, detail]) => <li key={label}><span>{label}</span><strong>{title}</strong><p>{detail}</p></li>)}</ul>
-    <div className={styles.delivery}><Mail aria-hidden="true" /><span>{template === "morning" ? "Example inbox" : "Example document"}</span>{phase >= 3 && <Check aria-label="Sample result ready" />}</div>
+    <div className={styles.outputHeader}><FileText aria-hidden="true" /><span>{phase >= 3 ? "Sample result ready" : "Sample output preview"}</span><span className={styles.runId}>Illustrative</span></div>
+    <h3>{sample.resultTitle}</h3>
+    <ul className={styles.outputList}>{sample.resultItems.map((item) => <li key={item.label}><span>{item.label}</span><strong>{item.title}</strong><p>{item.detail}</p></li>)}</ul>
+    <div className={styles.delivery}><Mail aria-hidden="true" /><span>{draft.destination || sample.destination}</span>{phase >= 3 && <Check aria-label="Sample result ready" />}</div>
   </div>;
 
-  return <section className={styles.section} id="routine-showcase" aria-labelledby={`${id}-heading`}>
+  return <section className={styles.section} id="routine-showcase" data-routine-showcase data-selected-sample={sampleId} aria-labelledby={`${id}-heading`}>
     <div className={styles.inner}>
       <div className={styles.introduction}>
         <h2 id={`${id}-heading`}>Give good work<br />a rhythm.</h2>
-        <div><p>One brief before your day begins. One research recap before the week ends. Aevlo keeps recurring work moving on the schedule you choose.</p><p className={styles.mechanism}>The Agent SDK orchestrates the steps, with the task, tools, and result kept together.</p></div>
+        <div><p>One brief before your day begins. One recap before the week ends. Aevlo keeps recurring work moving on the schedule you choose.</p><p className={styles.mechanism}>Illustrative routine only. Review the task, tools and timing before anything would be activated.</p></div>
       </div>
 
       <div className={styles.workbench} ref={panelRef} data-playing={eligible} data-approval={approval}>
         <div className={styles.benchHeader}>
           <div className={styles.templatePicker} role="group" aria-label="Choose a routine template">
-            <button type="button" aria-pressed={template === "morning"} onClick={() => chooseTemplate("morning")}><Sun aria-hidden="true" />Morning brief</button>
-            <button type="button" aria-pressed={template === "research"} onClick={() => chooseTemplate("research")}><Globe2 aria-hidden="true" />Weekly research</button>
+            <button type="button" data-routine-template="morning" aria-pressed={sampleId === "morning"} onClick={() => chooseSample("morning")}><Sun aria-hidden="true" />Morning brief</button>
+            <button type="button" data-routine-template="weekly" aria-pressed={sampleId === "weekly"} onClick={() => chooseSample("weekly")}><Globe2 aria-hidden="true" />Weekly recap</button>
           </div>
+          <span className={styles.sampleBadge}>Sample</span>
         </div>
 
         <div className={styles.workspace}>
           <aside className={styles.configuration} aria-label="Routine schedule">
             <h3>Your schedule.</h3>
-            <p className={styles.instruction}>{sample.instruction}</p>
-            <label className={styles.field} htmlFor={`${id}-cadence`}><span>Repeat</span><select id={`${id}-cadence`} value={schedule.cadence} onChange={(event) => editSchedule({ ...schedule, cadence: event.target.value as Schedule["cadence"] })}><option value="selected">On selected days</option><option value="daily">Every day</option></select></label>
-            {schedule.cadence === "selected" && <fieldset className={styles.days}><legend>Days</legend>{weekdays.map((day, index) => <button type="button" key={day} aria-pressed={schedule.days.includes(index)} onClick={() => toggleDay(index)}>{day}</button>)}</fieldset>}
+            <p className={styles.instruction}>{sample.prompt}</p>
+            <label className={styles.field} htmlFor={`${id}-cadence`}><span>Repeat</span><select id={`${id}-cadence`} value="selected" onChange={() => undefined}><option value="selected">On selected days</option></select></label>
+            <fieldset className={styles.days}><legend>Days</legend>{weekdays.map((day, index) => <button type="button" key={day} aria-pressed={schedule.days.includes(index)} onClick={() => toggleDay(index)}>{day}</button>)}</fieldset>
             <div className={styles.scheduleFields}>
               <label className={styles.field} htmlFor={`${id}-time`}><span>At</span><input id={`${id}-time`} type="time" value={schedule.time} onChange={(event) => editSchedule({ ...schedule, time: event.target.value })} required /></label>
               <label className={styles.field} htmlFor={`${id}-duration`}><span>Duration</span><select id={`${id}-duration`} value={schedule.duration} onChange={(event) => editSchedule({ ...schedule, duration: event.target.value })}><option>Until paused</option><option>4 weeks</option><option>8 weeks</option></select></label>
@@ -257,7 +242,8 @@ export function RoutineShowcase() {
 
           <div className={styles.stage}>
             <div className={styles.stageToolbar}>
-              <div className={styles.tabs} role="tablist" aria-label="Routine view">{tabs.map((tab, index) => <button key={tab} ref={(element) => { tabRefs.current[index] = element; }} type="button" role="tab" id={`${id}-tab-${tab}`} aria-controls={`${id}-panel`} aria-selected={view === tab} tabIndex={view === tab ? 0 : -1} onClick={() => setView(tab)} onKeyDown={(event) => { let target = index; if (event.key === "ArrowRight") target = (index + 1) % tabs.length; else if (event.key === "ArrowLeft") target = (index + tabs.length - 1) % tabs.length; else if (event.key === "Home") target = 0; else if (event.key === "End") target = tabs.length - 1; else return; event.preventDefault(); setView(tabs[target]); tabRefs.current[target]?.focus(); }}>{tab === "schedule" ? "Schedule" : tab === "run" ? "Run" : "Result"}</button>)}</div>
+              <div className={styles.tabs} role="tablist" aria-label="Routine view">{tabs.map((tab, index) => <button key={tab} type="button" role="tab" id={`${id}-tab-${tab}`} aria-controls={`${id}-panel`} aria-selected={view === tab} tabIndex={view === tab ? 0 : -1} onClick={() => setView(tab)} onKeyDown={(event) => { let target = index; if (event.key === "ArrowRight") target = (index + 1) % tabs.length; else if (event.key === "ArrowLeft") target = (index + tabs.length - 1) % tabs.length; else if (event.key === "Home") target = 0; else if (event.key === "End") target = tabs.length - 1; else return; event.preventDefault(); setView(tabs[target]); }}>{tab === "schedule" ? "Schedule" : tab === "run" ? "Run" : "Result"}</button>)}</div>
+              <button type="button" className={styles.quietAction} onClick={showSampleResult}>Show sample result</button>
             </div>
 
             <div className={styles.viewPanel} id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${view}`} tabIndex={0}>
@@ -266,23 +252,23 @@ export function RoutineShowcase() {
                   <div className={styles.track} aria-hidden="true"><div style={{ "--progress": phase / (phases.length - 1) } as CSSProperties} />{eligible && <span className={styles.traveler} />}</div>
                   {phases.map((item, index) => { const Icon = item.icon; return <div key={item.title} role="listitem" aria-current={index === phase ? "step" : undefined} className={styles.workflowItem} data-state={index === phase ? "current" : index < phase ? "complete" : "upcoming"}>
                     <span className={styles.node}>{index < phase ? <Check aria-hidden="true" /> : <Icon aria-hidden="true" />}{index === phase && <span className={styles.orbiter} aria-hidden="true" />}</span>
-                    <div><strong>{index === 2 && template === "research" ? "Browse & compare" : item.title}</strong><p>{index === 2 ? sample.sources : item.detail}</p></div>
+                    <div><strong>{item.title}</strong><p>{item.detail}</p></div>
                   </div>; })}
-                  <p className={styles.playbackStatus}>{approval !== "active" ? "Activate the reviewed example to preview a run." : reducedMotion ? "Reduced motion · explore the Result tab" : "Illustrative run"}</p>
+                  <p className={styles.playbackStatus}>{approval !== "active" ? "Activate the reviewed example to preview a run." : reducedMotion ? "Reduced motion · use Show sample result for the same receipt." : phase >= 3 ? "Completed sample · no delivery made" : "Active sample playback · illustrative only"}</p>
                 </div>
                 {output}
               </div>}
               {view === "schedule" && <div className={styles.scheduleView}>
                 <CalendarDays aria-hidden="true" /><h3>{cadenceLabel(schedule)}.<br />At {schedule.time || "your chosen time"}.</h3>
                 <p>A task, a cadence, and a clear place for the result. New routines save inactive; activation enables their schedule.</p>
-                <dl className={styles.plan}><div><dt>Sources</dt><dd>{sample.sources}</dd></div><div><dt>Duration</dt><dd>{schedule.duration}</dd></div><div><dt>Result</dt><dd>{template === "morning" ? "A brief in the example inbox" : "Research notes in an example document"}</dd></div></dl>
-                <div className={styles.history}><h4>Sample run history</h4>{history.length ? history.map((receipt) => <div key={receipt.run}><span>Run {String(receipt.run).padStart(2, "0")} · {receipt.time}</span><span><Check aria-hidden="true" />Completed</span></div>) : <p>The first sample receipt appears when the workflow reaches its result.</p>}</div>
+                <dl className={styles.plan}><div><dt>Sources</dt><dd>{sample.tools.join(" · ")}</dd></div><div><dt>Duration</dt><dd>{schedule.duration}</dd></div><div><dt>Result</dt><dd>{draft.destination || sample.destination}</dd></div></dl>
+                <div className={styles.history}><h4>Sample run history</h4>{history.length ? history.map((receipt) => <div key={receipt.id}><span>{receipt.title}</span><span><Check aria-hidden="true" />{receipt.detail}</span></div>) : <><p>No sample receipt has been opened yet.</p><button type="button" className={styles.textButton} onClick={showSampleResult}>Show sample result<ArrowRight aria-hidden="true" /></button></>}</div>
               </div>}
-              {view === "result" && <div className={styles.resultView}>{output}<div className={styles.history}><h4>Sample run history</h4>{history.length ? history.map((receipt) => <div key={receipt.run}><span>Run {String(receipt.run).padStart(2, "0")} · {receipt.title}</span><span><Check aria-hidden="true" />Completed</span></div>) : <p>Watch the sample reach its result to add a receipt.</p>}</div></div>}
+              {view === "result" && <div className={styles.resultView}>{output}<div className={styles.history}><h4>Sample run history</h4>{history.length ? history.map((receipt) => <div key={receipt.id}><span>{receipt.title}</span><span><Check aria-hidden="true" />{receipt.detail}</span></div>) : <><p>No sample receipt has been opened yet.</p><button type="button" className={styles.textButton} onClick={showSampleResult}>Show sample result<ArrowRight aria-hidden="true" /></button></>}</div></div>}
             </div>
           </div>
         </div>
-        <div className={styles.benchFooter}><span><Clock3 aria-hidden="true" />{cadenceLabel(schedule)} · {schedule.time || "time needed"}</span><span>Illustrative routine and results</span></div>
+        <div className={styles.benchFooter}><span><Clock3 aria-hidden="true" />{cadenceLabel(schedule)} · {schedule.time || "time needed"}</span><span>Illustrative routine and results · no delivery made</span></div>
       </div>
     </div>
   </section>;
