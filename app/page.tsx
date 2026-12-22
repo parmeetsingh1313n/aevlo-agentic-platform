@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUpRight, Check, Plus } from "lucide-react";
 import { Brand, BrandMark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LandingNavigation } from "@/components/landing/landing-navigation";
+import { AgentShowcase } from "@/components/landing/agent-showcase";
 import { LandingSampleProvider } from "@/components/landing/landing-sample-context";
 import { CloudBackdrop } from "@/components/landing/cloud-backdrop";
 import { RoutineDemo } from "@/components/landing/routine-demo";
@@ -52,6 +53,7 @@ export default function Home() {
               </div>
             </div>
           </section>
+          <AgentShowcase />
           <PlatformStory />
           <div id="routines" className={styles.routineAnchor}><RoutineShowcase /></div>
           <BrowserShowcase />

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { loadModule } from "./helpers/load-ts-module.mjs";
 
+const { landingSamples } = loadModule("components/landing/landing-samples.ts");
 const enabled = process.env.AEVLO_LANDING_BROWSER_TEST === "1";
 const baseURL = process.env.AEVLO_LANDING_URL ?? "http://127.0.0.1:3000";
 
@@ -69,4 +71,44 @@ test("landing route has one readable main story and working account/navigation c
   assert.equal(new URL(page.url()).origin, new URL(baseURL).origin, "sample navigation should remain same-origin");
   assert.deepEqual(sameOriginRequests(requests), [], "sample navigation must not request an external origin");
 
+});
+
+test("agent showcase selection follows the shared sample catalog", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  const profile = page.locator("[data-agent-profile]");
+  assert.equal(await profile.count(), 1, "the landing page should show one selectable agent profile");
+
+  for (const id of ["morning", "weekly"]) {
+    const sample = landingSamples[id];
+    const option = page.locator(`[data-agent-option="${id}"]`);
+    await option.click();
+    assert.equal(await option.getAttribute("aria-pressed"), "true", `${id} option should be selected`);
+    assert.equal(await profile.getAttribute("data-selected-sample"), id);
+    const text = await profile.innerText();
+    for (const value of [sample.name, sample.role, sample.prompt, sample.schedule]) {
+      assert.ok(text.includes(value), `profile for ${id} should show catalog value: ${value}`);
+    }
+    const tools = await profile.locator("[data-sample-tool]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-sample-tool")));
+    assert.deepEqual(JSON.parse(JSON.stringify(tools)), [...sample.tools], `profile for ${id} should show exactly the catalog tools`);
+  }
+
+  const morningOption = page.locator('[data-agent-option="morning"]');
+  const weeklyOption = page.locator('[data-agent-option="weekly"]');
+  await morningOption.focus();
+  assert.equal(await weeklyOption.getAttribute("aria-pressed"), "true", "focus alone should not change selection");
+  await page.keyboard.press("Enter");
+  assert.equal(await morningOption.getAttribute("aria-pressed"), "true", "keyboard activation should select the focused agent");
+  await weeklyOption.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await weeklyOption.getAttribute("aria-pressed"), "true", "Space should select the focused agent");
+  await weeklyOption.click();
+  assert.equal(await weeklyOption.getAttribute("aria-pressed"), "true", "reselecting the selected agent should preserve selection");
+  assert.match(await page.locator("body").innerText(), /Sample|Illustrative/i, "the synthetic sample disclosure should remain visible");
 });
