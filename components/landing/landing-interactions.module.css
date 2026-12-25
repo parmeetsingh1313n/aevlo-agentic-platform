@@ -328,7 +328,7 @@
   gap: clamp(10px, 5cqw, 30px);
   margin-bottom: 14px;
 }
-.workflows button, .playToggle {
+.workflows button {
   font-size: 14px;
   font-weight: 600;
   min-height: 44px;
@@ -336,8 +336,6 @@
   border: 0;
   color: var(--muted-foreground);
   cursor: pointer;
-}
-.workflows button {
   position: relative;
   transition: color 180ms;
   text-wrap: balance;
@@ -518,20 +516,13 @@
   opacity: .38;
 }
 .network[data-expanded="false"] .webSource { opacity: 0; }
-.sceneCaption, .output { display: flex; align-items: center; gap: 16px; }
-.sceneCaption { margin: 12px 0 8px; justify-content: space-between; min-height: 64px; }
-.sceneCaption p { font-size: 14px; line-height: 1.6; max-width: 370px; }
+.sceneCaption { display: grid; place-items: center; text-align: center; margin: 12px 0 8px; min-height: 64px; }
+.sceneCaption p { font-size: 14px; line-height: 1.6; text-wrap: balance; }
 .sceneCaption strong { margin-right: 6px; font-weight: 700; }
-.playToggle {
+.output {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 83px;
-  justify-content: center;
-  font-size: 13px;
-}
-.playToggle:hover { color: var(--foreground); }
-.output {
+  gap: 16px;
   padding: 15px 20px;
   border-radius: 12px;
   background: var(--landing-sage);
@@ -548,18 +539,16 @@
   .workflows button { font-size: 13px; }
   .network { aspect-ratio: 1; }
   .toolNode { min-width: 64px; min-height: 56px; gap: 3px; padding: 5px; }
-  .sceneCaption { gap: 8px; min-height: 84px; }
   .sceneCaption p { font-size: 13px; }
   .output { padding: 13px 15px; }
 }
 @container (max-width: 320px) {
   .toolNode { min-width: 58px; padding: 4px; }
   .workflows { gap: 6px; }
-  .sceneCaption { min-height: 104px; }
+  .sceneCaption { min-height: 78px; }
 }
 @media (prefers-reduced-motion: reduce), (prefers-reduced-data: reduce) {
   .storyNav *, .workspaceFooter button svg, .cube, .toolNode, .nodeSlot, .connections, .orbitTrack, .webSource,
   .workflows button, .workflows button::after { transition: none; }
   .signals, .output > div, .cubeButton { animation: none; }
-  .playToggle { display: none; }
 }

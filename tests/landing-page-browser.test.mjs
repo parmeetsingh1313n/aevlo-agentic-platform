@@ -147,35 +147,39 @@ test("routine demos share edited sample drafts and preserve them when switching"
   assert.equal(await routine.locator('[data-routine-template="weekly"]').getAttribute("aria-pressed"), "true", "the routine showcase should follow the shared sample");
 });
 
-test("integrations follow the selected sample and respect deliberate selection", {
+test("integrations keep cycling after workflow selection, tool clicks, hover and focus", {
   skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
 }, async (t) => {
   assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
   const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "no-preference" });
+  await page.clock.install();
+  await page.goto(baseURL);
   const scene = page.locator("[data-integration-scene]");
-  await scene.scrollIntoViewIfNeeded();
   await page.locator('[data-agent-option="weekly"]').click();
   const weeklyTools = await scene.locator('[data-integration-tool][data-participating="true"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-integration-tool")));
   assert.deepEqual(JSON.parse(JSON.stringify(weeklyTools)), ["slack", "github", "googledocs"], "weekly sample tools should be highlighted");
 
+  await scene.scrollIntoViewIfNeeded();
+  await scene.locator('[data-running="true"]').waitFor();
+  assert.equal(await scene.getByRole("button", { name: /pause|resume/i }).count(), 0);
   const github = scene.locator('[data-integration-tool="github"]');
   await github.click();
   assert.equal(await github.getAttribute("aria-pressed"), "true");
-  await page.waitForTimeout(4400);
-  assert.equal(await github.getAttribute("aria-pressed"), "true", "manual selection should remain pinned");
-
   const gmail = scene.locator('[data-integration-tool="gmail"]');
+  await gmail.hover();
   await gmail.focus();
-  await page.waitForTimeout(4400);
-  assert.equal(await gmail.getAttribute("aria-pressed"), "false", "focus should pause ambient rotation without changing selection");
-  const resume = scene.getByRole("button", { name: "Resume exploration" });
-  assert.equal(await resume.count(), 1, "a paused or pinned selection should expose an explicit resume control");
-  await resume.click();
-  assert.equal(await scene.getByRole("button", { name: "Pause exploration" }).count(), 1, "resuming should restore the explicit pause control");
+  assert.equal(await github.getAttribute("aria-pressed"), "true", "hover and focus do not select another tool");
+  for (const slug of ["googledocs", "slack", "github"]) {
+    await page.clock.fastForward(4200);
+    await scene.locator(`[data-integration-tool="${slug}"][aria-pressed="true"]`).waitFor({ timeout: 3000 });
+  }
+  await scene.getByRole("button", { name: "Morning brief" }).click();
+  await page.clock.fastForward(4200);
+  await scene.locator('[data-integration-tool="googlecalendar"][aria-pressed="true"]').waitFor({ timeout: 3000 });
+  assert.equal(await scene.getByRole("button", { name: /pause|resume/i }).count(), 0);
 });
 
 test("history showcase exposes honest completed and needs-attention receipts", {
