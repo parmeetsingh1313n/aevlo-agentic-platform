@@ -60,11 +60,14 @@ const taskSteps: Record<string, string> = {
   slack: "Collect project updates", github: "Review pull requests", googledocs: "Summarize team notes",
 };
 
-type PlaybackProps = { onComplete: () => void; completed?: boolean; compact?: boolean };
+type PlaybackProps = {
+  completed?: boolean;
+  compact?: boolean;
+} & ({ loop: true; onComplete?: never } | { loop?: false; onComplete: () => void });
 
 // Advance just the visible example. Each step has one timer, suspended when
 // hidden. The adjacent result action always works without waiting for motion.
-export function RunSteps({ completed = false, compact = false, onComplete }: PlaybackProps) {
+export function RunSteps({ completed = false, compact = false, loop, onComplete }: PlaybackProps) {
   const { sample, draft } = useLandingSample();
   const ref = useRef<HTMLOListElement>(null);
   const playing = usePreviewMotion(ref);
@@ -72,16 +75,19 @@ export function RunSteps({ completed = false, compact = false, onComplete }: Pla
   const destination = deliveryTool(draft.destination);
   const steps = [...sample.tools, destination];
   const current = completed ? steps.length : index;
+  const atDelivery = index === steps.length - 1;
+  const delay = loop && atDelivery ? 5000 : compact ? 670 : 900;
 
   useEffect(() => {
     if (completed || !playing) return;
     const timer = window.setTimeout(() => {
       if (document.hidden) return;
-      if (index + 1 === steps.length) onComplete();
-      else setIndex(index + 1);
-    }, compact ? 670 : 900);
+      if (!atDelivery) setIndex(index + 1);
+      else if (loop) setIndex(0);
+      else onComplete();
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [completed, compact, index, playing, steps.length, onComplete]);
+  }, [atDelivery, completed, delay, index, loop, onComplete, playing]);
 
   const customized = draft.prompt.trim() !== sample.prompt;
   return (

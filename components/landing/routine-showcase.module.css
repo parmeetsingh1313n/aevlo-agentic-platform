@@ -148,7 +148,6 @@
 .workspace[data-approval="inactive"] .status { color: color-mix(in srgb, var(--foreground) 77%, var(--tint)); }
 .workspace[data-approval="review"] .status, .status:has(svg) { color: var(--ring); }
 .action { padding: 8px 12px; color: var(--background); background: var(--foreground); }
-.workspace[data-approval="active"] .action { color: var(--foreground); background: var(--background); }
 .warning { font-size: 13px; margin-top: -10px; }
 .stage { display: flex; flex-direction: column; container-name: routine-stage; }
 .toolbar, .benchFooter { justify-content: space-between; gap: 10px; padding: 12px clamp(18px, 4cqi, 34px); flex-wrap: wrap; }
@@ -176,7 +175,14 @@
 .review > div + div { border-top: 1px solid var(--border); }
 .review dt { color: var(--muted-foreground); }
 .review dd { text-align: right; overflow-wrap: anywhere; }
-.output { min-width: 0; container-type: inline-size; }
+/* Both states size the same grid cell so the page stays still on every replay. */
+.output { display: grid; min-width: 0; container-type: inline-size; }
+.output > * { grid-area: 1 / 1; }
+.workspace[data-complete="false"] .flow:not(:has(.trace li:last-child[aria-current="step"])) .output > [data-delivery],
+.flow:has(.trace li:last-child[aria-current="step"]) .placeholder {
+  visibility: hidden;
+  animation: none;
+}
 .placeholder {
   display: flex;
   flex-direction: column;
@@ -248,7 +254,7 @@
 @container routine-stage (max-width: 600px) {
   .flow { grid-template-columns: 1fr; align-items: start; }
   .placeholder { min-height: 0; }
-  .placeholder .envelope { display: none; }
+  .workspace:not([data-approval="active"]) .placeholder .envelope { display: none; }
 }
 @container (max-width: 370px) {
   .toolbar h3 { font-size: 20px; }
