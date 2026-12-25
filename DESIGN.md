@@ -88,3 +88,9 @@ The marketing page at `/` expands the Nimbus Grid composition while preserving A
 The hero uses a local, pre-rendered H.264 cloud video, with a smaller mobile asset and a WebP poster. Duplicate captured frames are removed and an eased crossfade is baked into a 30 fps loop. One shared download feeds two layers; a brief overlap hides browser restart seeks, and the standby decoder stays paused between handoffs. No live shader or per-frame React work is required. Cloud playback stops offscreen or when the document is hidden; reduced motion, reduced data and slow connections use the poster.
 
 Desktop story panels use a continuous sticky scroll stack and cover earlier panels completely. Mobile and reduced-motion layouts use natural document flow. Routine and browser previews loop through illustrative stages only while visible. Tabs, workflow stages, integration marks and the center cube remain interactive; playback toolbars, counters and helper labels are absent. Editable routines retain separate review, save inactive and activate actions, and examples do not imply account execution.
+
+## Account access
+
+Sign-in and sign-up share an alpine lake scene and a single provider panel. The sunrise and moonrise illustrations pair with the Morning brief and Weekly recap examples from the landing page. These examples describe possible routines. Signing in never starts one. On phones the lake becomes a header and the form takes priority over the example.
+
+Use Bricolage Grotesque for the page title and Manrope for controls. Keep Google and GitHub in the same order on both routes. Preserve the chosen theme and safe workspace destination when switching modes. Reduced motion shows a still scene, with the same controls and messages.

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { AlertCircle, KeyRound, Loader2 } from "lucide-react";
+import { AlertCircle, ArrowRight, Loader2, LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { providerNames, type AuthMode, type OAuthProviderId } from "@/lib/auth-ui";
-import { authStyles as styles } from "./auth-styles";
+import { BrandMark } from "@/components/brand";
+import styles from "./auth.module.css";
 
 export interface AuthFormViewProps {
   mode: AuthMode;
@@ -29,49 +30,88 @@ function ProviderIcon({ provider }: { provider: OAuthProviderId }) {
   );
 }
 
+function FormHeader({ mode }: { mode: AuthMode }) {
+  const isSignUp = mode === "sign-up";
+  return (
+    <header className={styles.formHeader}>
+      <svg viewBox="0 0 120 64" className={styles.emblem} aria-hidden="true">
+        <g className={styles.rays} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+          {Array.from({ length: 13 }, (_, i) => (
+            <path key={i} transform={`rotate(${i * 15} 60 53)`} d={i % 2 ? "M15 53h4" : "M9 53h10"} />
+          ))}
+        </g>
+        <BrandMark x="32" y="10" width="56" height="56" />
+        {isSignUp && (
+          <path fill="currentColor" d="M81 19q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8Z" />
+        )}
+      </svg>
+      <h1 className={styles.formHeading}>{isSignUp ? "Create your account." : "Welcome back."}</h1>
+      <p className={styles.formDescription}>
+        {isSignUp ? "Build your first AI agent and connect your apps." : "Sign in to manage your AI agents and routines."}
+      </p>
+    </header>
+  );
+}
+
 export function AuthFormView({ mode, loadingProvider, error, switchHref, onContinue }: AuthFormViewProps) {
   const isSignUp = mode === "sign-up";
-
   return (
-    <div className={styles.formBody}>
-      <header className={styles.formHeader}>
-        <h1 className={styles.formHeading}>{isSignUp ? "Create your account." : "Welcome back."}</h1>
-        <p className={styles.formDescription}>{isSignUp ? "A little more room for the work that matters. Start with an account you already use." : "Sign in to Aevlo. Your next routine starts here."}</p>
-      </header>
-
-      {error && <div role="alert" className={styles.errorAlert}><AlertCircle size={17} aria-hidden="true" /><p>{error}</p></div>}
-
+    <div className={styles.formBody} data-mode={mode}>
+      <FormHeader mode={mode} />
+      {error && (
+        <div role="alert" className={styles.errorAlert}>
+          <AlertCircle size={17} aria-hidden="true" />
+          <p>{error}</p>
+        </div>
+      )}
       <div className={styles.providerGroup} aria-busy={Boolean(loadingProvider)}>
-        {(["google", "github"] as const).map((provider) => (
-          <Button
-            key={provider} type="button" variant="outline" size="lg"
-            className={`${styles.providerButton} ${provider === "github" ? styles.githubButton : ""}`}
-            onClick={() => onContinue(provider)} disabled={Boolean(loadingProvider)}
-          >
-            {loadingProvider === provider ? <Loader2 aria-hidden="true" className={`${styles.providerIcon} animate-spin motion-reduce:animate-none`} /> : <ProviderIcon provider={provider} />}
-            {loadingProvider === provider ? `Connecting to ${providerNames[provider]}…` : `Continue with ${providerNames[provider]}`}
-          </Button>
-        ))}
+        {(["google", "github"] as const).map((provider) => {
+          const connecting = loadingProvider === provider;
+          return (
+            <Button
+              key={provider}
+              type="button"
+              variant="outline"
+              size="lg"
+              className={styles.providerButton}
+              data-provider={provider}
+              onClick={() => onContinue(provider)}
+              disabled={Boolean(loadingProvider)}
+            >
+              {connecting ? (
+                <Loader2 aria-hidden="true" className={`${styles.providerIcon} motion-safe:animate-spin`} />
+              ) : (
+                <ProviderIcon provider={provider} />
+              )}
+              {connecting ? `Connecting to ${providerNames[provider]}…` : `Continue with ${providerNames[provider]}`}
+              <ArrowRight aria-hidden="true" strokeWidth={1.7} className={styles.arrow} />
+            </Button>
+          );
+        })}
       </div>
-      <span className="sr-only" role="status">{loadingProvider ? `Connecting to ${providerNames[loadingProvider]}` : ""}</span>
-
-      <p className={styles.passwordNote}><KeyRound size={14} strokeWidth={1.6} aria-hidden="true" /> No new password. One less thing to remember.</p>
+      <span className="sr-only" role="status">
+        {loadingProvider ? `Connecting to ${providerNames[loadingProvider]}` : ""}
+      </span>
+      <p className={styles.passwordNote}>
+        <LockKeyhole size={14} strokeWidth={1.7} aria-hidden="true" />
+        Aevlo never sees your password.
+      </p>
       <p className={styles.switchPrompt}>
-        {isSignUp ? "Already have an account?" : "New around here?"}{" "}
+        {isSignUp ? "Already have an account?" : "New to Aevlo?"}{" "}
         <Link href={switchHref}>{isSignUp ? "Sign in" : "Create an account"}</Link>
       </p>
-
-      <p className={styles.privacyNote}>Your provider handles sign-in. Aevlo never sees your Google or GitHub password.</p>
     </div>
   );
 }
 
 export function AuthFormSkeleton({ mode }: { mode: AuthMode }) {
   return (
-    <div className={styles.formBody} aria-busy="true">
-      <header className={styles.formHeader}><h1 className={styles.formHeading}>{mode === "sign-up" ? "Create your account." : "Welcome back."}</h1><p className={styles.formDescription}>Getting your sign-in options ready.</p></header>
-      <div className={styles.skeletonButton} aria-hidden="true" />
-      <div className={styles.skeletonButton} aria-hidden="true" />
+    <div className={styles.formBody} data-mode={mode} aria-busy="true">
+      <FormHeader mode={mode} />
+      <div className={styles.providerGroup} aria-hidden="true">
+        <div className={styles.skeletonButton} />
+        <div className={styles.skeletonButton} />
+      </div>
       <p className={styles.passwordNote} role="status">Loading sign-in options…</p>
     </div>
   );
