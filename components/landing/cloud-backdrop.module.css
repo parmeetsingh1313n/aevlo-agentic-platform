@@ -30,6 +30,20 @@
   transition: opacity 500ms linear;
 }
 
+.playback {
+  position: absolute;
+  right: var(--landing-gutter);
+  bottom: 22px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent);
+  transition: transform 180ms, background 180ms;
+}
+.playback:hover { transform: scale(1.06); background: var(--card); }
 @media (prefers-reduced-motion: reduce) {
   .video {
     transition: none;
