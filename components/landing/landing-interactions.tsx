@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronRight, CirclePause, Clock3, Globe2, Pause, Play } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, CirclePause, Clock3, Globe2 } from "lucide-react";
 import { BrandMark } from "@/components/brand";
 import { IntegrationBrandIcon } from "@/components/custom/agent-space/integration-brand-icon";
 import { useLandingSample } from "./landing-sample-context";
@@ -235,9 +235,13 @@ export function IntegrationScene() {
   // Website alerts are an independent example and never replace a routine draft.
   const [alertFor, setAlertFor] = useState<LandingSampleId | null>(null);
   const [expanded, setExpanded] = useState(true);
-  const [selectedSlug, setSelectedSlug] = useState("");
+  const [selection, setSelection] = useState<{
+    workflow: string;
+    slug: string;
+    manual: boolean;
+    cycle: number;
+  } | null>(null);
   const visible = usePreviewMotion(sceneRef);
-  const [paused, setPaused] = useState(false);
   // A routine picker elsewhere can change the shared sample. Treat a stale
   // website selection as inactive when deriving the current workflow.
   const alert = alertFor === sampleId;
@@ -245,35 +249,36 @@ export function IntegrationScene() {
   const destination = alert ? "gmail" : deliveryTool(draft.destination);
   const participating = new Set(alert ? [destination] : [...sample.tools, destination]);
   const route = tools.filter(tool => participating.has(tool.slug));
-  const selectedTool = (paused ? tools : route).find(tool => tool.slug === selectedSlug) ?? route[0];
+  const current = selection?.workflow === workflow ? selection : null;
+  const selectedTool = tools.find(tool => tool.slug === current?.slug) ?? route[0];
   const selected = selectedTool.slug;
   const animated = expanded && visible;
-  const running = animated && !paused && route.length > 1;
   const sources = alert ? "Website" : tools.filter(tool => sample.tools.includes(tool.slug)).map(tool => tool.name).join(", ");
   const outputName = destination === "gmail" ? "Gmail" : "Slack";
 
   const next = route[(route.indexOf(selectedTool) + 1) % route.length].slug;
   useEffect(() => {
-    if (!running) return;
+    if (!animated) return;
+    // A click gets one full turn. A new cycle also replays single-tool website alerts.
     const timer = window.setTimeout(() => {
-      if (!document.hidden) setSelectedSlug(next);
+      if (!document.hidden) {
+        setSelection({ workflow, slug: next, manual: false, cycle: (current?.cycle ?? 0) + 1 });
+      }
     }, 4200);
     return () => window.clearTimeout(timer);
-  }, [running, next]);
+  }, [animated, current, next, workflow]);
 
   function chooseWorkflow(id: typeof workflows[number]["id"]) {
-    setPaused(true);
     if (id === workflow) return;
     setAlertFor(id === "website" ? sampleId : null);
     if (id !== "website") selectSample(id);
     setExpanded(true);
-    setSelectedSlug("");
+    setSelection(null);
   }
 
   function selectTool(slug: string) {
     setExpanded(true);
-    setSelectedSlug(slug);
-    setPaused(true);
+    setSelection({ workflow, slug, manual: true, cycle: 0 });
   }
 
   const custom = draft.prompt.trim() !== sample.prompt;
@@ -288,7 +293,7 @@ export function IntegrationScene() {
             onClick={() => chooseWorkflow(item.id)}>{item.label}</button>
         ))}
       </div>
-      <div className={styles.network} data-expanded={expanded} data-running={running}
+      <div className={styles.network} data-expanded={expanded} data-running={animated}
         role="group" aria-label={`Sample workflow from ${sources} to ${outputName}`}>
         <span className={styles.orbitTrack} aria-hidden="true" />
         <svg className={styles.connections} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -300,7 +305,7 @@ export function IntegrationScene() {
         </svg>
         {alert && <span role="img" aria-label="Website" className={styles.webSource}><Globe2 size={20} aria-hidden="true" /></span>}
         {animated && (
-          <div className={styles.signals} key={`${workflow}-${destination}-${selected}`} aria-hidden="true">
+          <div className={styles.signals} key={`${workflow}-${destination}-${selected}-${current?.cycle ?? 0}`} aria-hidden="true">
             {(alert ? [{ x: 50, y: 28, slug: "website" }, ...route] : route).map(tool => (
               <span key={tool.slug} data-out={tool.slug === destination}
                 style={{ "--dx": `${tool.x - 50}%`, "--dy": `${tool.y - 50}%` } as CSSProperties} />
@@ -319,19 +324,14 @@ export function IntegrationScene() {
           } as CSSProperties}>
             <button type="button" className={styles.toolNode} data-integration-tool={tool.slug}
               data-participating={participating.has(tool.slug)} aria-pressed={selected === tool.slug}
-              onFocus={() => setPaused(true)} onMouseEnter={() => setPaused(true)} onClick={() => selectTool(tool.slug)}>
+              onClick={() => selectTool(tool.slug)}>
               <IntegrationBrandIcon slug={tool.slug} size={24} /><span>{tool.name}</span>
             </button>
           </div>
         ))}
       </div>
       <div className={styles.sceneCaption}>
-        <p aria-live={paused ? "polite" : "off"}><strong>{selectedTool.name}</strong> {selectedTool.detail}</p>
-        {!alert && <button type="button" className={styles.playToggle} onClick={() => { setExpanded(true); setPaused(value => !value); }}
-          aria-label={paused ? "Resume exploration" : "Pause exploration"}>
-          {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
-          {paused ? "Resume" : "Pause"}
-        </button>}
+        <p aria-live={current?.manual ? "polite" : "off"}><strong>{selectedTool.name}</strong> {selectedTool.detail}</p>
       </div>
       <div className={styles.output} aria-live="polite">
         <IntegrationBrandIcon slug={destination} size={22} />
