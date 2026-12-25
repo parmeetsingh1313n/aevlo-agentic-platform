@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { ArrowRight, Check, ChevronDown, CircleAlert, Pause, Play, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, CircleAlert, Play, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { IntegrationBrandIcon } from "@/components/custom/agent-space/integration-brand-icon";
 import { useLandingSample } from "./landing-sample-context";
 import { initialLandingDrafts, type LandingSampleDraft } from "./landing-samples";
@@ -12,11 +12,10 @@ type Approval = "draft" | "review" | "inactive" | "active";
 const statusLabels: Record<Approval, string> = {
   active: "Active sample", draft: "Draft", review: "Ready for review", inactive: "Saved inactive",
 };
-const nextAction: Record<Approval, { next: Approval; label: string }> = {
+const nextAction: Partial<Record<Approval, { next: Approval; label: string }>> = {
   draft: { next: "review", label: "Review routine" },
   review: { next: "inactive", label: "Save inactive" },
   inactive: { next: "active", label: "Activate example" },
-  active: { next: "inactive", label: "Pause example" },
 };
 
 function ClockFace({ time }: { time: string }) {
@@ -49,7 +48,7 @@ function RoutinePanel({ duration, setDuration }: { duration: string; setDuration
   const completed = receipt === draft;
   const missing = !draft.prompt.trim() ? "Enter a task in the routine studio." :
     !draft.days.length || !draft.time ? "Choose a time and at least one day." : "";
-  const { label, next } = nextAction[approval];
+  const action = nextAction[approval];
 
   function editSchedule(partial: Partial<LandingSampleDraft>) {
     updateDraft(partial);
@@ -64,8 +63,8 @@ function RoutinePanel({ duration, setDuration }: { duration: string; setDuration
   }
 
   function advance() {
-    if (missing) return;
-    setPlan({ approval: next, draft });
+    if (missing || !action) return;
+    setPlan({ approval: action.next, draft });
     setOpen(false);
     setReceipt(null);
   }
@@ -115,9 +114,11 @@ function RoutinePanel({ duration, setDuration }: { duration: string; setDuration
           <span role="status" className={styles.status}>
             {missing ? <><CircleAlert size={16} />Needs attention</> : statusLabels[approval]}
           </span>
-          <button type="button" className={styles.action} onClick={advance} disabled={Boolean(missing)}>
-            {label}{active ? <Pause size={15} /> : next === "active" ? <Play size={15} /> : <ArrowRight size={15} />}
-          </button>
+          {!active && action && (
+            <button type="button" className={styles.action} onClick={advance} disabled={Boolean(missing)}>
+              {action.label}{action.next === "active" ? <Play size={15} /> : <ArrowRight size={15} />}
+            </button>
+          )}
         </div>
         {missing && <p className={styles.warning} role="alert">{missing}</p>}
       </aside>
@@ -135,7 +136,7 @@ function RoutinePanel({ duration, setDuration }: { duration: string; setDuration
               {completed ? <><Check size={17} />Sample result ready</> : active ? "Example workflow" : "Routine summary"}
             </p>
             {active ? (
-              <RunSteps key={pass} completed={completed} onComplete={() => setReceipt(draft)} />
+              <RunSteps key={pass} completed={completed} loop />
             ) : (
               <dl className={styles.review}>
                 <div><dt>Repeat</dt><dd>{cadenceLabel(draft.days)}</dd></div>
@@ -146,7 +147,8 @@ function RoutinePanel({ duration, setDuration }: { duration: string; setDuration
             )}
           </div>
           <div className={styles.output}>
-            {completed ? <SampleReceipt /> : (
+            {(active || completed) && <SampleReceipt />}
+            {!completed && (
               <div className={styles.placeholder} key={approval}>
                 <div className={styles.envelope} aria-hidden="true">
                   <div><IntegrationBrandIcon slug={deliveryTool(draft.destination)} size={24} /><i /><i /></div>

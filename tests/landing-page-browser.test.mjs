@@ -29,6 +29,8 @@ test("landing route has one readable main story and working account/navigation c
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto(baseURL, { waitUntil: "domcontentloaded" });
 
+  assert.equal(await page.getByRole("button", { name: /(?:play|pause) cloud animation/i }).count(), 0, "the decorative cloud background should not expose a playback control");
+  assert.equal(await page.getByRole("button", { name: "Pause example" }).count(), 0, "the routine showcase should not expose a pause control");
   assert.equal(await page.locator("main").count(), 1, "the landing page should expose one main landmark");
   assert.equal(await page.locator("h1").count(), 1, "the landing page should expose one primary heading");
   const headingOrder = await page.locator("h1, h2, h3").evaluateAll((nodes) => nodes.map((node) => ({ tag: node.tagName, text: node.textContent?.trim() })));
@@ -264,6 +266,44 @@ test("website monitor switches synthetic conditions without fetching or notifyin
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "the monitor should not cause mobile overflow");
 });
 
+test("routine shows the email for five seconds at the delivery step, then loops without resizing", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "no-preference" });
+  await page.clock.install();
+  await page.goto(baseURL);
+  await page.evaluate(() => document.fonts.ready);
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+
+  const routine = page.locator("[data-routine-showcase]");
+  const steps = routine.getByRole("list", { name: "Sample workflow" });
+  const email = routine.locator('[data-delivery="gmail"]');
+  await steps.evaluate((list) => list.scrollIntoView({ block: "center", behavior: "instant" }));
+  await routine.locator('[data-playing="true"]').waitFor();
+  const initialHeight = await routine.evaluate((section) => section.offsetHeight);
+
+  for (let i = 0; i < landingSamples.morning.tools.length; i++) {
+    assert.equal(await email.isVisible(), false, "keep the email hidden during collection");
+    await page.clock.fastForward(900);
+    await steps.locator(`li:nth-child(${i + 2})[aria-current="step"]`).waitFor();
+  }
+  assert.equal(await steps.locator('[aria-current="step"]').innerText(), "Prepare an email");
+  assert.equal(await email.isVisible(), true);
+  for (const { title } of landingSamples.morning.resultItems) {
+    assert.equal(await email.getByText(title, { exact: true }).isVisible(), true);
+  }
+  assert.equal(await routine.evaluate((section) => section.offsetHeight), initialHeight);
+  await page.clock.fastForward(4999);
+  assert.equal(await email.isVisible(), true);
+  await page.clock.fastForward(1);
+  await steps.locator('li:first-child[aria-current="step"]').waitFor();
+  assert.equal(await email.isVisible(), false);
+  assert.equal(await routine.evaluate((section) => section.offsetHeight), initialHeight);
+});
+
 test("routine results remain directly reachable with reduced motion", {
   skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
 }, async (t) => {
@@ -277,6 +317,7 @@ test("routine results remain directly reachable with reduced motion", {
 
   const routine = page.locator('[data-routine-showcase]');
   await routine.getByRole("button", { name: "Show sample result" }).click();
+  assert.equal(await routine.locator('[data-delivery="gmail"]').isVisible(), true);
   assert.match(await routine.innerText(), /Sample result ready|Synthetic sample/i, "the completed sample should be reachable directly");
   assert.doesNotMatch(await routine.innerText(), /Watch the sample reach its result/i, "reduced motion should not leave a watch-only dead end");
 });
