@@ -24,7 +24,9 @@ test("landing route has one readable main story and working account/navigation c
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const requests = [];
+  const pageErrors = [];
   page.on("request", (request) => requests.push(request.url()));
+  page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto(baseURL, { waitUntil: "domcontentloaded" });
 
   assert.equal(await page.locator("main").count(), 1, "the landing page should expose one main landmark");
@@ -70,6 +72,7 @@ test("landing route has one readable main story and working account/navigation c
   await mobileHowItWorks.click();
   assert.equal(new URL(page.url()).origin, new URL(baseURL).origin, "sample navigation should remain same-origin");
   assert.deepEqual(sameOriginRequests(requests), [], "sample navigation must not request an external origin");
+  assert.deepEqual(pageErrors, [], "the landing page should hydrate without runtime errors");
 });
 
 test("agent showcase selection follows the shared sample catalog", {
@@ -140,6 +143,125 @@ test("routine demos share edited sample drafts and preserve them when switching"
   assert.equal(await routine.count(), 1, "the routine showcase should consume the shared sample");
   await page.locator('[data-agent-option="weekly"]').click();
   assert.equal(await routine.locator('[data-routine-template="weekly"]').getAttribute("aria-pressed"), "true", "the routine showcase should follow the shared sample");
+});
+
+test("integrations follow the selected sample and respect deliberate selection", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  const scene = page.locator("[data-integration-scene]");
+  await scene.scrollIntoViewIfNeeded();
+  await page.locator('[data-agent-option="weekly"]').click();
+  const weeklyTools = await scene.locator('[data-integration-tool][data-participating="true"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-integration-tool")));
+  assert.deepEqual(JSON.parse(JSON.stringify(weeklyTools)), ["slack", "github", "googledocs"], "weekly sample tools should be highlighted");
+
+  const github = scene.locator('[data-integration-tool="github"]');
+  await github.click();
+  assert.equal(await github.getAttribute("aria-pressed"), "true");
+  await page.waitForTimeout(4400);
+  assert.equal(await github.getAttribute("aria-pressed"), "true", "manual selection should remain pinned");
+
+  const gmail = scene.locator('[data-integration-tool="gmail"]');
+  await gmail.focus();
+  await page.waitForTimeout(4400);
+  assert.equal(await gmail.getAttribute("aria-pressed"), "false", "focus should pause ambient rotation without changing selection");
+  const resume = scene.getByRole("button", { name: "Resume exploration" });
+  assert.equal(await resume.count(), 1, "a paused or pinned selection should expose an explicit resume control");
+  await resume.click();
+  assert.equal(await scene.getByRole("button", { name: "Pause exploration" }).count(), 1, "resuming should restore the explicit pause control");
+});
+
+test("history showcase exposes honest completed and needs-attention receipts", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  const history = page.locator("[data-history-showcase]");
+  assert.equal(await history.count(), 1, "the landing page should include a history showcase");
+  const completed = history.getByRole("button", { name: /completed/i });
+  const attention = history.getByRole("button", { name: /needs attention/i });
+  await completed.click();
+  assert.equal(await completed.getAttribute("aria-pressed"), "true");
+  assert.match(await history.innerText(), /Sample|Illustrative/i);
+  assert.match(await history.innerText(), /Morning brief|Weekly recap/i);
+  await attention.press("Enter");
+  assert.equal(await attention.getAttribute("aria-pressed"), "true");
+  assert.match(await history.innerText(), /Needs attention/i);
+  assert.match(await history.innerText(), /No dependent notification was sent/i);
+  assert.match(await history.innerText(), /synthetic|illustrative/i);
+  assert.ok(await history.locator('a[href="/sign-up"]').count() >= 1, "history should link to the existing signup route");
+});
+
+test("browser sample distinguishes providers from orchestration and stays synthetic", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const requests = [];
+  page.on("request", (request) => requests.push(request.url()));
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  const showcase = page.locator("[data-browser-showcase]");
+  assert.equal(await showcase.count(), 1, "the browser sample should have one identified showcase");
+  const providers = showcase.locator('[aria-label="Browser showcase modes"] [role="tab"]');
+  assert.deepEqual(await providers.allTextContents(), ["Local Playwright", "Cloud Steel"], "only the actual browser providers belong in the selector");
+  assert.equal(await showcase.getByRole("button", { name: "Agent SDK" }).count(), 0, "the SDK should not be presented as a browser provider");
+  assert.equal(await showcase.locator("details summary").count(), 1, "technical orchestration should be an optional disclosure");
+  assert.match(await showcase.locator("details summary").innerText(), /technical|orchestration/i);
+  const disclosureBeforeExample = await showcase.evaluate((root) => {
+    const disclosure = root.querySelector("[data-sample-disclosure]");
+    const workbench = root.querySelector("[data-browser-workbench]");
+    return Boolean(disclosure && workbench && (disclosure.compareDocumentPosition(workbench) & 4));
+  });
+  assert.equal(disclosureBeforeExample, true, "the synthetic-data notice should appear before the interactive sample");
+  await providers.nth(1).click();
+  await showcase.getByRole("tab", { name: "Sources" }).click();
+  await showcase.getByRole("tab", { name: "History" }).click();
+  assert.deepEqual(sameOriginRequests(requests), [], "changing browser samples and views must not visit external sites");
+});
+
+test("website monitor switches synthetic conditions without fetching or notifying", {
+  skip: !enabled && "Set AEVLO_LANDING_BROWSER_TEST=1 with a running local app for landing browser checks.",
+}, async (t) => {
+  assert.ok(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH, "Set AEVLO_PLAYWRIGHT_MODULE_PATH to the installed Playwright module.");
+  const { chromium } = createRequire(import.meta.url)(process.env.AEVLO_PLAYWRIGHT_MODULE_PATH);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const requests = [];
+  page.on("request", (request) => requests.push(request.url()));
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  const monitor = page.locator("[data-website-monitor]");
+  assert.equal(await monitor.count(), 1, "the page should include one synthetic monitor example");
+  assert.match(await monitor.innerText(), /Sample|Illustrative/i, "the monitor sample should be disclosed");
+
+  const availability = monitor.locator('[data-monitor-condition="availability"]');
+  await availability.click();
+  assert.equal(await availability.getAttribute("aria-pressed"), "true");
+  assert.equal(await monitor.getAttribute("data-selected-condition"), "availability");
+  assert.match(await monitor.locator("[data-monitor-before]").innerText(), /Out of stock/i);
+  assert.match(await monitor.locator("[data-monitor-after]").innerText(), /In stock/i);
+  assert.match(await monitor.innerText(), /Change detected|Condition matched/i);
+
+  const jobs = monitor.locator('[data-monitor-condition="new-listing"]');
+  await jobs.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await jobs.getAttribute("aria-pressed"), "true", "keyboard selection should change the example condition");
+  assert.equal(await monitor.getAttribute("data-selected-condition"), "new-listing");
+  assert.deepEqual(sameOriginRequests(requests), [], "monitor controls must not fetch websites or dispatch notifications");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "the monitor should not cause mobile overflow");
 });
 
 test("routine results remain directly reachable with reduced motion", {

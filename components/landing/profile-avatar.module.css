@@ -1,0 +1,10 @@
+.portrait { flex: none; }
+.eyes { transform-origin: 50% 48%; }
+@media (prefers-reduced-motion: no-preference) {
+  button:hover .eyes, .portrait:hover .eyes { animation: glance 900ms ease both; }
+}
+@keyframes glance {
+  25% { transform: translateX(2px); }
+  45%, 60% { transform: translateX(2px) scaleY(1); }
+  52% { transform: translateX(2px) scaleY(.08); }
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Pause, Play } from "lucide-react";
 import styles from "./cloud-backdrop.module.css";
 
 type NetworkConnection = EventTarget & { saveData?: boolean; effectiveType?: string };
@@ -13,6 +14,10 @@ export function CloudBackdrop() {
   const firstVideoRef = useRef<HTMLVideoElement>(null);
   const secondVideoRef = useRef<HTMLVideoElement>(null);
   const [hasFrame, setHasFrame] = useState(false);
+
+  const [paused, setPaused] = useState(false);
+  const userPaused = useRef(false);
+  const syncPlayback = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const backdrop = backdropRef.current;
@@ -45,7 +50,7 @@ export function CloudBackdrop() {
 
     const motionAllowed = () => !reducedMotion.matches && !reducedData.matches &&
       !connection?.saveData && connection?.effectiveType !== "slow-2g" && connection?.effectiveType !== "2g";
-    const shouldPlay = () => !disposed && !failed && visible && !document.hidden && motionAllowed();
+    const shouldPlay = () => !disposed && !failed && visible && !userPaused.current && !document.hidden && motionAllowed();
 
     const cancelFrame = () => {
       if (frameId !== undefined) frameVideo?.cancelVideoFrameCallback(frameId);
@@ -235,6 +240,7 @@ export function CloudBackdrop() {
     mobile.addEventListener("change", sync);
     connection?.addEventListener("change", sync);
 
+    syncPlayback.current = sync;
     const observer = new IntersectionObserver(([entry]) => {
       if (disposed || !entry) return;
       visible = entry.isIntersecting && entry.intersectionRatio > 0;
@@ -244,6 +250,7 @@ export function CloudBackdrop() {
 
     return () => {
       disposed = true;
+      syncPlayback.current = null;
       pause();
       observer.disconnect();
       document.removeEventListener("visibilitychange", sync);
@@ -262,6 +269,7 @@ export function CloudBackdrop() {
   }, []);
 
   return (
+    <>
     <div ref={backdropRef} className={styles.backdrop} data-frame={hasFrame} data-cloud-front="0">
       <video ref={firstVideoRef} className={styles.video} data-layer="front"
         width={1280} height={720} poster="/landing/cloud-poster.webp" preload="auto"
@@ -270,5 +278,16 @@ export function CloudBackdrop() {
         width={1280} height={720} poster="/landing/cloud-poster.webp" preload="auto"
         muted playsInline disablePictureInPicture aria-hidden="true" tabIndex={-1} />
     </div>
+    {hasFrame && (
+      <button className={styles.playback} type="button" aria-label={paused ? "Play cloud animation" : "Pause cloud animation"}
+        onClick={() => {
+          userPaused.current = !userPaused.current;
+          setPaused(userPaused.current);
+          syncPlayback.current?.();
+        }}>
+        {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
+      </button>
+    )}
+    </>
   );
 }
