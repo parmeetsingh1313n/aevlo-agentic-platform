@@ -99,11 +99,10 @@
 .formBody { container-type: inline-size; }
 .emblem {
   display: block;
-  width: 108px;
+  width: 56px;
   margin: 0 auto 21px;
   color: var(--primary);
 }
-.rays { opacity: 0.74; transform-origin: 60px 53px; }
 .formHeading {
   font-size: clamp(32px, 11.6cqw, 48px);
   line-height: 1.08;
@@ -272,13 +271,11 @@
   .tools > span:nth-child(3) { animation-delay: 180ms; }
   .panel { animation: arrive 550ms cubic-bezier(0.16, 1, 0.3, 1); }
   .formHeader { animation: arrive 420ms cubic-bezier(0.16, 1, 0.3, 1); }
-  .rays { animation: sunrise 750ms cubic-bezier(0.16, 1, 0.3, 1); }
   .providerButton { animation: enter 400ms ease-out backwards; }
   .providerButton:last-child { animation-delay: 60ms; }
   .skeletonButton { animation: shimmer 1.2s ease-in-out infinite alternate; }
 }
 @keyframes arrive { from { transform: translateY(12px); } }
-@keyframes sunrise { from { transform: scale(0.54); opacity: 0; } }
 @keyframes enter { from { opacity: 0.25; transform: translateY(5px); } }
 @keyframes shimmer { to { opacity: 0.4; } }
 
@@ -292,7 +289,7 @@
   .navigation { top: 18px; }
   .main { padding-block: 78px 44px; }
   .panel { padding-block: 26px; }
-  .emblem { width: 90px; margin-bottom: 14px; }
+  .emblem { width: 48px; margin-bottom: 14px; }
   .providerGroup { margin-top: 24px; }
   .switchPrompt { margin-top: 22px; padding-top: 20px; }
   .caption { bottom: 24px; }
@@ -330,7 +327,7 @@
     backdrop-filter: none;
   }
   .formBody { max-width: 416px; margin-inline: auto; }
-  .emblem { width: 84px; margin-bottom: 12px; }
+  .emblem { width: 44px; margin-bottom: 12px; }
   .formDescription { margin-top: 10px; font-size: 14px; }
   .providerGroup { margin-top: 26px; }
   .providerButton, .skeletonButton { height: 54px; }
@@ -340,7 +337,7 @@
 
 @media (max-width: 820px) and (max-height: 730px) {
   .panel, :global(.dark) .panel { padding-block: 20px calc(22px + env(safe-area-inset-bottom)); }
-  .emblem { width: 70px; margin-bottom: 8px; }
+  .emblem { width: 38px; margin-bottom: 8px; }
   .providerGroup { margin-top: 19px; gap: 11px; }
   .providerButton, .skeletonButton { height: 50px; }
   .passwordNote { margin-top: 14px; }

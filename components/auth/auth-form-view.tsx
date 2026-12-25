@@ -34,17 +34,7 @@ function FormHeader({ mode }: { mode: AuthMode }) {
   const isSignUp = mode === "sign-up";
   return (
     <header className={styles.formHeader}>
-      <svg viewBox="0 0 120 64" className={styles.emblem} aria-hidden="true">
-        <g className={styles.rays} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-          {Array.from({ length: 13 }, (_, i) => (
-            <path key={i} transform={`rotate(${i * 15} 60 53)`} d={i % 2 ? "M15 53h4" : "M9 53h10"} />
-          ))}
-        </g>
-        <BrandMark x="32" y="10" width="56" height="56" />
-        {isSignUp && (
-          <path fill="currentColor" d="M81 19q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8Z" />
-        )}
-      </svg>
+      <BrandMark className={styles.emblem} />
       <h1 className={styles.formHeading}>{isSignUp ? "Create your account." : "Welcome back."}</h1>
       <p className={styles.formDescription}>
         {isSignUp ? "Build your first AI agent and connect your apps." : "Sign in to manage your AI agents and routines."}
