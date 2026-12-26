@@ -1,53 +1,58 @@
-// Split composition adapted from Login 3 by Mohammad Shehadeh (MIT).
-// https://github.com/MohammadShehadeh/hirael — original Aevlo visuals and copy.
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ArrowLeft, ArrowUpRight, CircleCheck } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { Brand } from "@/components/brand";
+import { IntegrationBrandIcon } from "@/components/custom/agent-space/integration-brand-icon";
+import { landingSamples, type LandingSampleId } from "@/components/landing/landing-samples";
 import { ThemeToggle } from "@/components/theme-toggle";
-import type { AuthMode } from "@/lib/auth-ui";
-import { RoutinePreview } from "./routine-preview";
-import { authStyles as styles } from "./auth-styles";
+import { LakeScene } from "./lake-scene";
+import styles from "./auth.module.css";
 
-export function AuthShell({ mode, children }: { mode: AuthMode | "home"; children: ReactNode }) {
+function RoutineExample({ id }: { id: LandingSampleId }) {
+  const sample = landingSamples[id];
   return (
-    <div className={styles.shell} data-mode={mode}>
-      <a href="#auth-content" className={styles.skipLink}>Skip to main content</a>
-      <div className={styles.frame}>
-        <aside className={styles.storyPane} aria-label="About Aevlo">
-          <Brand />
-          <div className={styles.storyContent}>
-            <div className={styles.storyCopy}>
-              <h2 className={styles.storyHeading}>A little less busy.<br />A lot more done.</h2>
-              <p className={styles.storyDescription}>Give your recurring work a routine.<br /> Keep your attention for everything else.</p>
-            </div>
-            <RoutinePreview enhancedMotion={mode !== "home"} />
-          </div>
-          <p className={styles.storyFooter}>
-            <CircleCheck size={17} strokeWidth={1.5} aria-hidden="true" />
-            Set it once. Stay in the loop.
-          </p>
-        </aside>
-
-        <main id="auth-content" className={styles.authPane} tabIndex={-1}>
-          <nav className={styles.paneTop} aria-label="Page navigation">
-            <Brand className={styles.mobileBrand} />
-            <div className={styles.topActions}>
-              <ThemeToggle />
-              {mode === "home" ? (
-                <Link href="/sign-in" className={styles.backLink}>Sign in <ArrowUpRight size={15} aria-hidden="true" /></Link>
-              ) : (
-                <Link href="/" className={styles.backLink}><ArrowLeft size={15} aria-hidden="true" /> Back home</Link>
-              )}
-            </div>
-          </nav>
-          <div className={styles.formPosition}>{children}</div>
-          <footer className={styles.paneFooter}>
-            <span>Less managing. More making.</span>
-            <span>Aevlo © 2026</span>
-          </footer>
-        </main>
+    <aside className={styles.caption} data-example={id} aria-label="Example routine">
+      <div className={styles.exampleHeading}>
+        <div className={styles.tools} aria-hidden="true">
+          {sample.tools.map((tool) => (
+            <span key={tool} data-tool={tool}>
+              <IntegrationBrandIcon slug={tool} size={19} />
+            </span>
+          ))}
+        </div>
+        <h2>{sample.name}</h2>
       </div>
+      <p>
+        {id === "morning"
+          ? "Ask an agent to turn your calendar, inbox and tasks into one email each morning."
+          : "Ask an agent to draft a Friday update from your Slack threads, GitHub activity and Google Docs."}
+      </p>
+    </aside>
+  );
+}
+
+export function AuthShell({ children }: { children: ReactNode }) {
+  return (
+    <div className={styles.shell}>
+      <a href="#auth-content" className={styles.skipLink}>
+        Skip to main content
+      </a>
+      <LakeScene />
+      <nav className={styles.navigation} aria-label="Page navigation">
+        <Brand className={styles.brand} />
+        <div className={styles.actions}>
+          <Link href="/" className={styles.homeLink}>
+            <ArrowLeft size={16} aria-hidden="true" />
+            Back home
+          </Link>
+          <ThemeToggle />
+        </div>
+      </nav>
+      <main id="auth-content" className={styles.main} tabIndex={-1}>
+        <div className={styles.panel}>{children}</div>
+      </main>
+      <RoutineExample id="morning" />
+      <RoutineExample id="weekly" />
     </div>
   );
 }
