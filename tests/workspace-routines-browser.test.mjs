@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 
 test("workspace routines filter, fit their viewport and present loading and recovery states", { timeout: 120_000 }, async t => {
   const root = process.cwd(), origin = "https://workspace-routines.test";
-  const evidence = resolve(root, "output/playwright/workspace-routines");
+  const evidence = resolve(root, "output/playwright/workspace-routines-redesign");
   await mkdir(evidence, { recursive: true });
   const entries = Array.from({ length: 4 }, (_, index) => ({
     routineId: `routine-${index}`, agentId: index % 2 ? "research-agent" : "attendance-agent",
@@ -73,6 +73,9 @@ test("workspace routines filter, fit their viewport and present loading and reco
     const { page, errors } = await open("/workspace", 1280, false, sub);
     const list = page.getByRole("list", { name: "Workspace routines", exact: true });
     await list.waitFor();
+    const nextRun = page.getByRole("link", { name: /Open Morning attendance check in GLA attendance/ });
+    assert.equal(await nextRun.getAttribute("href"), "/workspace/attendance-agent#routines");
+    assert.match(await nextRun.innerText(), /11 Dec 2026, 09:00/);
     assert.equal(await list.getByRole("listitem").count(), 4);
     assert.equal(await list.getByText("GLA attendance", { exact: true }).count(), 2);
     assert.equal(await list.getByText("Research assistant", { exact: true }).count(), 2);
@@ -83,6 +86,25 @@ test("workspace routines filter, fit their viewport and present loading and reco
     await page.getByRole("button", { name: /^Inactive 2$/ }).click();
     assert.equal(await list.getByRole("listitem").count(), 2);
     assert.match(await list.innerText(), /Not scheduled/);
+    await page.getByRole("button", { name: /^All 4$/ }).click();
+    assert.equal(await list.getByRole("listitem").count(), 4);
+    assert.deepEqual(errors, []);
+  });
+  await t.test("search matches routine, agent and goal text and composes with status filters", async sub => {
+    const { page, errors } = await open("/workspace", 1280, false, sub);
+    const list = page.getByRole("list", { name: "Workspace routines", exact: true });
+    const search = page.getByRole("searchbox", { name: "Search routines" });
+    await search.fill("GLA attendance");
+    assert.equal(await list.getByRole("listitem").count(), 2, "Agent names are searchable.");
+    await search.fill("current attendance");
+    assert.equal(await list.getByRole("listitem").count(), 2, "Routine goals are searchable.");
+    await page.getByRole("button", { name: /^Inactive 2$/ }).click();
+    assert.equal(await list.getByRole("listitem").count(), 1, "Search and status filters apply together.");
+    assert.match(await list.innerText(), /Attendance and mentor email/);
+    await search.fill("not in this workspace");
+    await page.getByRole("heading", { name: "No matching routines" }).waitFor();
+    assert.equal(await list.count(), 0);
+    await search.fill("");
     await page.getByRole("button", { name: /^All 4$/ }).click();
     assert.equal(await list.getByRole("listitem").count(), 4);
     assert.deepEqual(errors, []);
@@ -121,8 +143,9 @@ test("workspace routines filter, fit their viewport and present loading and reco
     assert.deepEqual(empty.errors, []); assert.deepEqual(error.errors, []);
   });
   await writeFile(resolve(evidence, "observations.json"), JSON.stringify({ captures, fixture: "Isolated routine display fixtures; no real user data.", observations: [
-    "Desktop light: four routines across two agents; active status and schedule details precede the provider footer.",
-    "Mobile light: a single card column with wrapping metadata and keyboard focus; no horizontal overflow.",
-    "Tablet dark: two columns preserve the app's existing dark tokens.",
+    "Desktop light: next scheduled work is promoted above the routine list, with a direct link to its agent schedule.",
+    "Routine search matches saved routine names, agent names and goals, and composes with active status filters.",
+    "Mobile light: next scheduled work stacks into one column and the routine list remains usable without horizontal overflow.",
+    "Tablet dark: two routine columns preserve the app's existing dark tokens.",
   ] }, null, 2));
 });
