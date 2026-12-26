@@ -56,6 +56,10 @@ test("routine cards show real routine details, agent ownership and a schedule-ta
   assert.match(html, /#routines/);
   assert.match(html, /aria-pressed="true"/);
   assert.match(html, /Inactive/);
+  assert.match(html, /Up next/);
+  assert.match(html, /aria-label="Open Attendance check in GLA attendance\. Next run 11 Dec 2026, 09:00\."/);
+  assert.match(html, /Search routines or agents/);
+  assert.match(html, /aria-label="Search routines"/);
 });
 
 test("loading cards expose one accessible status and errors are distinct from an empty workspace", () => {
