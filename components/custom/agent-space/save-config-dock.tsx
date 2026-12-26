@@ -1,5 +1,6 @@
 "use client";
-import { AlertCircle, Check, Loader2, RotateCcw, Save } from "lucide-react";
+import { AlertCircle, Check, RotateCcw, Save } from "lucide-react";
+import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import { useAgentConfig } from "@/context/agent-config-context";
 import styles from "./agent-space.module.css";
@@ -108,11 +109,7 @@ export function SaveConfigDock() {
           }
         >
           {saving ? (
-            <Loader2
-              size={13}
-              className="animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
-            />
+            <LoadingMark />
           ) : state.error ? (
             <AlertCircle size={13} aria-hidden="true" />
           ) : dirty ? (
@@ -134,17 +131,11 @@ export function SaveConfigDock() {
           disabled={!dirty || saving || conflict}
           className="h-11 min-w-0 flex-1 gap-2 text-[13px] motion-reduce:transition-none"
         >
-          {saving ? (
-            <Loader2
-              size={15}
-              className="animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
-            />
-          ) : confirmed ? (
+          {!saving && (confirmed ? (
             <Check size={15} aria-hidden="true" />
           ) : (
             <Save size={15} aria-hidden="true" />
-          )}
+          ))}
           {saving
             ? "Saving…"
             : state.phase === "error"

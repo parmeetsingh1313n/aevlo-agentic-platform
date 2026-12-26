@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { CalendarClock, Check, LoaderCircle } from "lucide-react";
+import { CalendarClock, Check } from "lucide-react";
+import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import { useAgentRoutines } from "@/hooks/use-agent-routines";
 import { useAgentTools } from "@/hooks/use-agent-tools";
@@ -142,7 +143,7 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
       <p className={styles.notice}>{saved ? current?.isActive ? "Active. Runs in the background at the saved schedule." : "Saved and inactive. Activate it in Schedule when you’re ready." : "This draft is not saved or scheduled. Create it, then activate it in Schedule."}{saved && scheduleChanged ? " Schedule changes are not saved yet." : ""}</p>
       {browser && <p className={editorStyles.hint}>Activate and Run now authorize the saved browser instructions, including website actions.</p>}
       {agentId && <div className={styles.actions}>
-        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || browserInvalid || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoaderCircle size={15} className={styles.spinner} aria-hidden="true" />}{saving ? "Saving…" : action}</Button>}
+        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || browserInvalid || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoadingMark />}{saving ? "Saving…" : action}</Button>}
         {saved && scheduleChanged && <Button type="button" variant="ghost" className={styles.save} disabled={disabled || Boolean(records.busy)} onClick={() => updateLocal({ id: routine.id, schedule: current!.schedule, browser: current!.browser, edited: false })}>Cancel changes</Button>}
         {!saved && checking && <p className={styles.notice} role="status">Checking saved routines and tool access…</p>}
         {!routine.edit && !saved && !checking && !toolsReady && <p className={styles.notice}>Enable and connect the required tools below before saving this routine.</p>}

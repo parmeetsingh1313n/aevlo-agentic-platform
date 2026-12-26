@@ -18,8 +18,6 @@
 .authorizationLink:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 4px; }
 .authorizationLink[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .error { margin: 13px 0 0; color: var(--destructive); font-size: 12px; line-height: 1.7; }
-.spinner { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 480px) {
   .card { padding: 16px; }
@@ -29,6 +27,5 @@
   .action { width: 100%; font-size: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .spinner { animation: none; }
   .action, .refresh { transition: none; }
 }

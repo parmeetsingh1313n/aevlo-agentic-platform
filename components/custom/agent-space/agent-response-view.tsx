@@ -11,6 +11,7 @@ import type { HistoricalExecutionChoice, HistoricalExecutionMode, ExecutionMode 
 import type { HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
 import type { BrowserLoginSubmission, SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { BrowserLoginCard } from "./browser-login-card";
+import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import type { BrowserRoutineCapture } from "@/lib/routine-capture";
 
@@ -49,6 +50,7 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
       {tools.map((tool) => <ToolSuggestionCard key={tool.slug} agentId={agentId} tool={tool} disabled={disabled} />)}
       {response.routineCapture && onCaptureRoutine && !response.routine && !response.interaction && !response.executionChoice && !response.browserLogin && !tools.length && <div className="mt-3" data-agent-routine-capture={response.routineCapture.id}>
         <Button type="button" variant="outline" size="sm" disabled={disabled || capturePending} onClick={onCaptureRoutine}>
+          {capturePending && <LoadingMark />}
           {capturePending ? "Loading verified task…" : "Make this a routine"}
         </Button>
         {captureError && <p className="mt-2 text-sm text-destructive" role="alert">{captureError}</p>}

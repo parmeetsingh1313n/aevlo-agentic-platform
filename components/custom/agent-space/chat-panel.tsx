@@ -6,8 +6,9 @@ import {
   ListTodo,
   Lightbulb,
   RotateCcw,
-  LoaderCircle,
 } from "lucide-react";
+import { LoadingMark } from "@/components/brand-loader";
+import { ScreenLoading } from "@/components/loading-layer";
 import { Button } from "@/components/ui/button";
 import { isRetiredExecutionRetry, type AgentDraft, type PreviewMessage } from "@/lib/agent-preview";
 import type { AgentContinuation } from "@/lib/agent-continuation-client";
@@ -121,7 +122,7 @@ export function ChatPanel({
     region.addEventListener("scroll", track, { passive: true });
     observer.observe(content);
     return () => { observer.disconnect(); region.removeEventListener("scroll", track); };
-  }, [empty, example]);
+  }, [empty, example, historyLoading]);
   useEffect(() => {
     const region = scrollRegion.current;
     if (!region || example) return;
@@ -139,18 +140,14 @@ export function ChatPanel({
   }, [messages, example, pending, error]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {historyLoading && !pending && !stopping && <ScreenLoading label="Loading your saved conversation…" />}
       <div
         ref={scrollRegion}
         className={styles.conversation}
         aria-label="Conversation messages"
         tabIndex={0}
       >
-        {historyLoading && messages.length === 0 ? (
-          <div role="status" className="m-auto flex items-center gap-2 px-5 py-8 text-sm text-muted-foreground">
-            <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            Loading your saved conversation…
-          </div>
-        ) : messages.length === 0 ? (
+        {empty && historyLoading ? null : empty ? (
           <div className="m-auto w-full max-w-lg px-5 py-8 sm:px-8">
             <AgentAvatar
               src={agent.agentImage}
@@ -309,7 +306,7 @@ export function ChatPanel({
                   className="rounded-lg"
                 />
                 <p role="status" className="flex items-center gap-2 pt-1 leading-6">
-                  <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  <LoadingMark />
                   {stopping ? "Stopping…" : "Thinking…"}
                 </p>
               </div>

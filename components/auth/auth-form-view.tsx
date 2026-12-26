@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { AlertCircle, ArrowRight, Loader2, LockKeyhole } from "lucide-react";
+import { AlertCircle, ArrowRight, LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { providerNames, type AuthMode, type OAuthProviderId } from "@/lib/auth-ui";
 import { BrandMark } from "@/components/brand";
+import { ScreenLoading } from "@/components/loading-layer";
 import styles from "./auth.module.css";
 
 export interface AuthFormViewProps {
@@ -68,20 +69,14 @@ export function AuthFormView({ mode, loadingProvider, error, switchHref, onConti
               onClick={() => onContinue(provider)}
               disabled={Boolean(loadingProvider)}
             >
-              {connecting ? (
-                <Loader2 aria-hidden="true" className={`${styles.providerIcon} motion-safe:animate-spin`} />
-              ) : (
-                <ProviderIcon provider={provider} />
-              )}
+              <ProviderIcon provider={provider} />
               {connecting ? `Connecting to ${providerNames[provider]}…` : `Continue with ${providerNames[provider]}`}
               <ArrowRight aria-hidden="true" strokeWidth={1.7} className={styles.arrow} />
             </Button>
           );
         })}
       </div>
-      <span className="sr-only" role="status">
-        {loadingProvider ? `Connecting to ${providerNames[loadingProvider]}` : ""}
-      </span>
+      {loadingProvider && <ScreenLoading label={`Connecting to ${providerNames[loadingProvider]}…`} />}
       <p className={styles.passwordNote}>
         <LockKeyhole size={14} strokeWidth={1.7} aria-hidden="true" />
         Aevlo never sees your password.
@@ -102,7 +97,8 @@ export function AuthFormSkeleton({ mode }: { mode: AuthMode }) {
         <div className={styles.skeletonButton} />
         <div className={styles.skeletonButton} />
       </div>
-      <p className={styles.passwordNote} role="status">Loading sign-in options…</p>
+      <p className={styles.passwordNote}>Loading sign-in options…</p>
+      <ScreenLoading label="Loading sign-in options…" />
     </div>
   );
 }

@@ -1,0 +1,186 @@
+.screen,
+.cover {
+  display: grid;
+  place-items: center;
+  --mark-size: min(4.5rem, 18vmin);
+  --reveal-delay: 150ms;
+  inset: 0;
+  background: color-mix(in srgb, var(--background) 94%, transparent);
+  /* Even a motion-free loader should skip responses that arrive immediately. */
+  animation: reveal 0s var(--reveal-delay) backwards;
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .screen,
+  .cover {
+    background: color-mix(in srgb, var(--background) 60%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(85%);
+    backdrop-filter: blur(12px) saturate(85%);
+  }
+}
+
+.screen {
+  --mark-size: min(7rem, 28vmin);
+  position: fixed;
+  z-index: 60;
+}
+
+.cover {
+  position: absolute;
+  border-radius: inherit;
+  z-index: 1;
+}
+
+.dismiss {
+  position: fixed;
+  z-index: 61;
+  inset-inline: 0;
+  bottom: max(1.5rem, env(safe-area-inset-bottom));
+  margin-inline: auto;
+  min-height: 44px;
+  width: fit-content;
+  padding-inline: 1rem;
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  animation: reveal 0s 5s backwards;
+}
+
+.dismiss:hover,
+.dismiss:focus-visible {
+  border-color: var(--ring);
+}
+
+.mark {
+  --cycle: 2s;
+  display: block;
+  width: var(--mark-size, 1.375rem);
+  height: var(--mark-size, 1.375rem);
+  flex: none;
+  color: color-mix(in srgb, var(--primary) 98%, var(--foreground));
+}
+
+button .mark {
+  width: 1.125rem;
+  height: 1.125rem;
+  color: inherit;
+}
+
+.label {
+  position: absolute;
+  box-sizing: border-box;
+  top: calc(50% + var(--mark-size) / 2);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  text-align: center;
+  width: 100%;
+  padding-inline: 0.5rem;
+}
+
+.guide,
+.sheen {
+  display: none;
+}
+
+/* Leave a complete, still A and visible status when motion is reduced. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* The SVG timeline and the backdrop start together after the delay. */
+  .screen,
+  .cover {
+    animation-duration: 160ms;
+    animation-timing-function: ease-out;
+  }
+
+  .label {
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .guide {
+    display: inline;
+    opacity: 0.32;
+  }
+
+  .folds path {
+    animation: var(--cycle) cubic-bezier(0.4, 0, 0.2, 1) var(--reveal-delay, 0s) infinite backwards;
+  }
+
+  .folds path:first-child {
+    animation-name: climb;
+  }
+
+  .folds path:nth-child(2) {
+    animation-name: descend;
+  }
+
+  .folds path:last-child {
+    animation-name: closeFold;
+  }
+
+  @supports (mask-image: linear-gradient(black, transparent)) {
+    .sheen {
+      display: inline;
+      color: white;
+      mask-image: linear-gradient(120deg, transparent 42%, #0002 48%, #0008 50%, transparent 56%);
+      mask-size: 300% 100%;
+      animation: glint var(--cycle) ease-in-out var(--reveal-delay, 0s) infinite backwards;
+    }
+  }
+}
+
+@media (scripting: none) {
+  .screen, .dismiss { display: none; }
+}
+
+@keyframes reveal {
+  from { opacity: 0; visibility: hidden; }
+  to { opacity: 1; visibility: visible; }
+}
+
+/* Follow the ribbon up, down and back across, then clear in the same order. */
+@keyframes climb {
+  0% { clip-path: inset(100% 0 0) fill-box; }
+  23%, 66% { clip-path: inset(0) fill-box; }
+  86%, 100% { clip-path: inset(0 0 100%) fill-box; }
+}
+
+/* The moving edge runs parallel to the diagonal seam at the top of the leg. */
+@keyframes descend {
+  0%, 12% {
+    clip-path: polygon(31% 0, 31% 0, -38% 100%, -38% 100%) fill-box;
+    fill: color-mix(in srgb, currentColor 68%, black);
+  }
+  33%, 77% {
+    clip-path: polygon(31% 0, 170% 0, 101% 100%, -38% 100%) fill-box;
+    fill: currentColor;
+  }
+  94%, 100% {
+    clip-path: polygon(170% 0, 170% 0, 101% 100%, 101% 100%) fill-box;
+    fill: color-mix(in srgb, currentColor 68%, black);
+  }
+}
+
+@keyframes closeFold {
+  0%, 23% {
+    clip-path: polygon(101% 0, 101% 0, 71% 100%, 71% 100%) fill-box;
+    fill: color-mix(in srgb, currentColor 52%, black);
+  }
+  39%, 86% {
+    clip-path: polygon(29% 0, 101% 0, 71% 100%, -1% 100%) fill-box;
+    fill: currentColor;
+  }
+  100% {
+    clip-path: polygon(29% 0, 29% 0, -1% 100%, -1% 100%) fill-box;
+    fill: color-mix(in srgb, currentColor 52%, black);
+  }
+}
+
+@keyframes glint {
+  0%, 35% { mask-position: 100% 0; }
+  66%, 100% { mask-position: 0 0; }
+}

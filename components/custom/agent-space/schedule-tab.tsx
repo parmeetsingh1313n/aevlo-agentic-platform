@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { CalendarClock, LoaderCircle, Pencil, Play, Power, RefreshCw, Trash2 } from "lucide-react";
+import { CalendarClock, Pencil, Play, Power, RefreshCw, Trash2 } from "lucide-react";
+import { BrandLoader, LoadingMark } from "@/components/brand-loader";
+import { useLoadingCycle } from "@/hooks/use-loading-cycle";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useAgentRoutines } from "@/hooks/use-agent-routines";
@@ -22,7 +24,7 @@ const runLabels: Record<RoutineRunStatus, string> = { queued: "Queued", running:
 
 export function RoutineRunFeedback({ run }: { run: Pick<RoutineRunSummary, "status"> & Partial<RoutineRunSummary> }) {
   return <div role="status" aria-live="polite" className="mt-3 text-xs leading-5">
-    <p className="flex items-center gap-2 font-medium">{isPendingRoutineRun(run.status) && <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{runLabels[run.status]}{run.trigger && <span className="font-normal text-muted-foreground">· {run.trigger === "manual" ? "Run now" : "Scheduled"}</span>}</p>
+    <p className="flex items-center gap-2 font-medium">{isPendingRoutineRun(run.status) && <LoadingMark />}{runLabels[run.status]}{run.trigger && <span className="font-normal text-muted-foreground">· {run.trigger === "manual" ? "Run now" : "Scheduled"}</span>}</p>
     {run.status === "queued" && <p className="mt-1 text-muted-foreground">Waiting for the background worker. You can leave this page.</p>}
     {run.error && <p className="mt-1 wrap-anywhere text-muted-foreground">{run.error}</p>}
     {run.response && <details className="mt-1"><summary className="min-h-11 cursor-pointer py-3">View latest result</summary><p className="whitespace-pre-wrap wrap-anywhere">{run.response}</p></details>}
@@ -87,7 +89,11 @@ export function ScheduleTab({ agentId, editDisabled = false, editDisabledReason 
   const { routines, loading, busy, error, refresh, activate, remove, updateSchedule } = useAgentRoutines(agentId);
   const execution = useRoutineRuns(agentId);
   const [confirmation, setConfirmation] = useState<ConfirmAction | null>(null);
-  const blocked = loading || Boolean(busy) || Boolean(execution.busy);
+  // Refresh on window focus also sets loading, even for a confirmed empty list.
+  const [loadedAgent, setLoadedAgent] = useState<string>();
+  if (!loading && loadedAgent !== agentId) setLoadedAgent(agentId);
+  const { visible, ref } = useLoadingCycle(loading && !routines.length && loadedAgent !== agentId);
+  const blocked = visible || loading || Boolean(busy) || Boolean(execution.busy);
   const runningNow = confirmation?.kind === "run";
   const deleting = confirmation?.kind === "delete";
   const verb = runningNow ? "Run" : deleting ? "Delete" : confirmation?.routine.isActive ? "Deactivate" : "Activate";
@@ -97,16 +103,20 @@ export function ScheduleTab({ agentId, editDisabled = false, editDisabledReason 
     if (okay) setConfirmation(null);
   };
   return <div>
-    <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Recurring work</h3><Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh routines" disabled={blocked || !agentId} onClick={() => { void refresh(); void execution.refresh(); }}><RefreshCw size={15} aria-hidden="true" /></Button></div>
-    <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Create a routine in chat. Pick its days, time, repeat interval, and time zone here.</p>
-    <p className="mt-3 text-xs leading-5 text-muted-foreground">Active routines run in the background at their saved schedule. Run now executes a saved routine once, including when it is inactive.</p>
-    {loading && <p role="status" className="flex items-center gap-2 py-5 text-xs text-muted-foreground"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />Loading routines…</p>}
-    {error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{error}</p>}
-    {execution.error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{execution.error}</p>}
-    {routines.length > 0 && editDisabled && editDisabledReason && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{editDisabledReason}</p>}
-    <RoutineList routines={routines} disabled={blocked} editDisabled={editDisabled} runs={execution.runs} accepted={execution.accepted} onConfirm={setConfirmation} onScheduleSave={async (routine, schedule) => { const okay = await updateSchedule(routine, schedule); if (okay) void execution.refresh(); return okay; }} onEdit={(routine) => window.dispatchEvent(new CustomEvent("aevlo:edit-routine", { detail: { agentId, routineId: routine.routineId } }))} />
-    {!loading && !error && !routines.length && <div className="py-8 text-center"><CalendarClock size={30} className="mx-auto text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><h4 className="mt-4 text-sm font-medium">No routines yet</h4><p className="mx-auto mt-2 max-w-60 text-xs leading-5 text-muted-foreground">Ask your agent to prepare a recurring task, review the draft, then choose Create routine.</p></div>}
-    <WebsiteMonitors agentId={agentId} routines={routines} editDisabled={editDisabled} onConverted={() => { void refresh(); void execution.refresh(); }} />
+    <div className={visible ? "relative min-h-44" : undefined}>
+      <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Recurring work</h3><Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh routines" disabled={blocked || !agentId} onClick={() => { void refresh(); void execution.refresh(); }}><RefreshCw size={15} aria-hidden="true" /></Button></div>
+      <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Create a routine in chat. Pick its days, time, repeat interval, and time zone here.</p>
+      <p className="mt-3 text-xs leading-5 text-muted-foreground">Active routines run in the background at their saved schedule. Run now executes a saved routine once, including when it is inactive.</p>
+      {visible && <BrandLoader ref={ref} variant="cover" label="Loading routines…" />}
+    </div>
+    {!visible && <>
+      {error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{error}</p>}
+      {execution.error && <p role="alert" className="mt-3 text-xs leading-5 text-destructive">{execution.error}</p>}
+      {routines.length > 0 && editDisabled && editDisabledReason && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{editDisabledReason}</p>}
+      <RoutineList routines={routines} disabled={blocked} editDisabled={editDisabled} runs={execution.runs} accepted={execution.accepted} onConfirm={setConfirmation} onScheduleSave={async (routine, schedule) => { const okay = await updateSchedule(routine, schedule); if (okay) void execution.refresh(); return okay; }} onEdit={(routine) => window.dispatchEvent(new CustomEvent("aevlo:edit-routine", { detail: { agentId, routineId: routine.routineId } }))} />
+      {!error && !routines.length && <div className="py-8 text-center"><CalendarClock size={30} className="mx-auto text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><h4 className="mt-4 text-sm font-medium">No routines yet</h4><p className="mx-auto mt-2 max-w-60 text-xs leading-5 text-muted-foreground">Ask your agent to prepare a recurring task, review the draft, then choose Create routine.</p></div>}
+    </>}
+    <WebsiteMonitors agentId={agentId} routines={routines} loadingRoutines={visible} editDisabled={editDisabled} onConverted={() => { void refresh(); void execution.refresh(); }} />
     <AlertDialog open={Boolean(confirmation)} onOpenChange={(open) => { if (!open && !busy && !execution.busy) setConfirmation(null); }}>
       <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{verb} {confirmation?.routine.name}{runningNow ? " now" : ""}?</AlertDialogTitle><AlertDialogDescription>{runningNow ? `This executes the saved instructions once in the background and may take actions in ${confirmation?.routine.browser ? "websites and connected services" : "connected services"}. Your regular schedule stays as saved.` : deleting ? "This removes the saved routine and cancels pending work. This cannot be undone." : confirmation?.routine.isActive ? "This stops future scheduled actions. Actions already sent to a connected service cannot be undone here." : `This enables background execution at the saved schedule.${confirmation?.routine.browser ? " It authorizes the reviewed website instructions and browser method." : ""} Required tools must be enabled and connected.`}</AlertDialogDescription></AlertDialogHeader>
         {(runningNow ? execution.error : error) && <p role="alert" className="text-xs leading-5 text-destructive">{runningNow ? execution.error : error}</p>}

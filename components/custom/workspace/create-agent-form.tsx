@@ -4,7 +4,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Bot, Loader2, Shuffle } from "lucide-react";
+import { Bot, Shuffle } from "lucide-react";
+import { ScreenLoading } from "@/components/loading-layer";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -93,6 +94,7 @@ export function CreateAgentForm() {
 
   return (
     <section className="w-full px-5 py-6 sm:px-9 lg:px-14">
+      {saving && <ScreenLoading label="Creating your agent…" />}
       <header>
         <h1 className="font-heading text-3xl font-semibold tracking-[-0.025em] sm:text-[34px]">Create new agent</h1>
         <p className="mt-2 text-sm text-muted-foreground sm:text-base">Customize your agent and give it a clear purpose.</p>
@@ -145,7 +147,6 @@ export function CreateAgentForm() {
             onClick={(event) => { if (saving) event.preventDefault(); }}
             className={cn(buttonVariants({ variant: "outline", size: "lg" }), saving && "pointer-events-none opacity-50")}>Cancel</Link>
           <Button type="submit" size="lg" disabled={saving || !name.trim()}>
-            {saving && <Loader2 aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />}
             {saving ? "Creating agent…" : "Create agent"}
           </Button>
         </div>

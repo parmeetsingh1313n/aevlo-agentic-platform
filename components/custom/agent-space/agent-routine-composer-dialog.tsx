@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef } from "react";
+import { LoadingMark } from "@/components/brand-loader";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAgentRoutines } from "@/hooks/use-agent-routines";
 import { useAgentTools } from "@/hooks/use-agent-tools";
@@ -45,7 +46,7 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
     <fieldset className={styles.tools} disabled={locked}>
       <legend>Required connected tools <span>(optional)</span></legend>
       <p className={styles.hint}>Select up to seven integrations. Enable and connect each selected tool before creating the routine.</p>
-      {tools.loading ? <p className={styles.hint} role="status">Loading integrations…</p> : availableTools.length ? availableTools.map((tool) => {
+      {tools.loading ? <p className={`${styles.hint} flex items-center gap-2`} role="status"><LoadingMark />Loading integrations…</p> : availableTools.length ? availableTools.map((tool) => {
         const selected = draft.tools.some((item) => item.slug === tool.slug);
         return <label key={tool.slug} className={styles.tool}><input type="checkbox" checked={selected} disabled={!selected && draft.tools.length >= 7}
           onChange={(event) => update({ ...draft, tools: event.target.checked ? [...draft.tools, { slug: tool.slug, name: tool.name,

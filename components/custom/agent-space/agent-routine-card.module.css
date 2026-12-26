@@ -31,9 +31,6 @@
 .save { min-height: 44px; font-size: 12px; }
 .saved { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; font-weight: 600; }
 .error { margin: 12px 0 0; color: var(--destructive); font-size: 12px; line-height: 1.7; }
-.spinner { animation: routine-spin 1s linear infinite; }
-@keyframes routine-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
 @media (max-width: 480px) {
   .card { padding: 16px; }

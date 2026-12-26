@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, CalendarClock, Circle, Clock3, RefreshCw, Search } from "lucide-react";
+import { ScreenLoading } from "@/components/loading-layer";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -115,8 +116,9 @@ export function WorkspaceRoutines({ routines }: { routines: WorkspaceRoutineEntr
 }
 
 export function WorkspaceRoutinesSkeleton() {
-  return <div aria-label="Loading routines" role="status" aria-busy="true">
-    <span className="sr-only">Loading routines…</span>
+  return <>
+    <ScreenLoading label="Loading routines…" />
+    <div aria-label="Loading routines" role="status" aria-live="off" aria-busy="true">
     <section className="mt-8" aria-hidden="true">
       <Skeleton className="h-6 w-24 motion-reduce:animate-none" />
       <div className="mt-3 grid gap-4 rounded-xl border border-border bg-card p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:p-5">
@@ -138,19 +140,21 @@ export function WorkspaceRoutinesSkeleton() {
       </div>)}
     </div>
     </section>
-  </div>;
+    </div>
+  </>;
 }
 
 export function WorkspaceRoutineLoadError() {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   return <section className="mt-10" aria-labelledby="workspace-routines-heading">
+    {pending && <ScreenLoading label="Loading routines…" />}
     <h2 id="workspace-routines-heading" className="font-heading text-xl font-semibold tracking-[-0.02em]">Routines</h2>
     <div role="alert" className="mt-6 rounded-xl border border-border bg-card p-6">
       <p className="text-sm leading-6">We couldn’t load your routines.</p>
       <p className="mt-1 text-sm leading-6 text-muted-foreground">Try again to see the latest schedules.</p>
       <Button type="button" variant="outline" className="mt-4 gap-2" disabled={pending} onClick={() => startTransition(() => router.refresh())}>
-        <RefreshCw className={cn("size-3.5", pending && "motion-safe:animate-spin")} aria-hidden="true" />{pending ? "Loading…" : "Try again"}
+        <RefreshCw className="size-3.5" aria-hidden="true" />{pending ? "Loading…" : "Try again"}
       </Button>
     </div>
   </section>;

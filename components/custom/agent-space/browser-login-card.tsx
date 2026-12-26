@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
-import { ArrowLeft, ArrowRight, ArrowUp, Check, LoaderCircle, LockKeyhole, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, LockKeyhole, X } from "lucide-react";
+import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import type { BrowserLoginChallenge, HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
 import { executionLabels, isRetiredExecutionMode } from "@/lib/agent-execution-choice";
@@ -180,7 +181,7 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
             <label htmlFor={`browser-login-captcha-${challenge.id}`}>CAPTCHA text</label>
             <div className={styles.captchaImage} aria-busy={imageState === "loading"}>
               {imageUrl && imageState !== "error" && <Image key={imageAttempt} src={imageUrl} alt="Website CAPTCHA. Enter the characters shown below." width={240} height={80} unoptimized loading="eager" className={styles.captchaRaster} onLoad={() => setImageState("ready")} onError={() => setImageState("error")} />}
-              {imageState === "loading" && imageUrl && <p role="status" className={styles.imageHint}>Loading website CAPTCHA…</p>}
+              {imageState === "loading" && imageUrl && <p role="status" className={styles.imageHint}><LoadingMark /> Loading website CAPTCHA…</p>}
               {(imageState === "error" || !imageUrl) && <p role="alert" className={styles.imageHint}>The CAPTCHA image could not be loaded. Retry it or open the browser.</p>}
             </div>
             <p id={captchaDescriptionId} className={questionStyles.hint}>Enter the characters in the image. The app will fill them into the portal.</p>
@@ -191,7 +192,7 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
           <div className={styles.actions}>
             {fieldStep > 0 && <Button type="button" variant="ghost" size="sm" className={styles.button} disabled={blocked} onClick={() => navigateStep(fieldStep - 1)}><ArrowLeft size={14} aria-hidden="true" /> Back</Button>}
             <Button type="submit" size={docked ? "sm" : "lg"} className={`${questionStyles.submit} ${styles.button}`} disabled={blocked || !validSteps[fieldStep] || fieldStep === lastField && captchaUnavailable} aria-label={fieldStep === lastField ? "Sign in and continue" : undefined}>
-              {submitting && <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+              {submitting && <LoadingMark />}
               {submitting ? "Signing in…" : fieldStep === lastField ? "Submit" : "Next"}
               {!submitting && (fieldStep === lastField ? <ArrowUp size={14} aria-hidden="true" /> : <ArrowRight size={14} aria-hidden="true" />)}
             </Button>
