@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
-import { getAuthErrorMessage, getAuthSwitchHref, getSafeCallbackUrl, providerNames, type AuthMode, type OAuthAvailability, type OAuthProviderId } from "@/lib/auth-ui";
+import { getAuthErrorMessage, getAuthSwitchHref, getSafeCallbackUrl, providerNames, waitForAuthRedirect, type AuthMode, type OAuthAvailability, type OAuthProviderId } from "@/lib/auth-ui";
 import { AuthFormView } from "./auth-form-view";
 
 export function AuthForm({ mode, availability }: { mode: AuthMode; availability: OAuthAvailability }) {
@@ -26,7 +26,8 @@ export function AuthForm({ mode, availability }: { mode: AuthMode; availability:
     setLoadingProvider(provider);
     try {
       const response = await signIn(provider, { callbackUrl });
-      if (response?.error) setLocalError(getAuthErrorMessage(response.error));
+      if (response === undefined) await waitForAuthRedirect();
+      else if (response.error) setLocalError(getAuthErrorMessage(response.error));
     } catch {
       setLocalError("Couldn’t reach the sign-in service. Check your connection and try again.");
     } finally {

@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LoaderCircle, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { LoadingMark } from "@/components/brand-loader";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -127,12 +128,12 @@ export function AgentList({ agents, activeAgentId, onNavigate }: { agents: Agent
           <Label htmlFor="sidebar-agent-name">Agent name</Label>
           <Input id="sidebar-agent-name" value={name} onChange={(event) => { setName(event.target.value); setError(""); }} maxLength={MAX_AGENT_NAME_LENGTH}
             disabled={phase !== "idle"} aria-invalid={Boolean(error)} aria-describedby={error ? "sidebar-agent-action-error" : undefined} className="mt-2 h-11" autoFocus />
-          {phase === "loading" && <p role="status" className="mt-2 text-sm text-muted-foreground">Loading saved details…</p>}
+          {phase === "loading" && <p role="status" className="mt-2 flex items-center gap-2 text-sm text-muted-foreground"><LoadingMark />Loading saved details…</p>}
           {error && <p id="sidebar-agent-action-error" role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
           {error && action && phase === "idle" && <Button type="button" variant="link" className="mt-1 px-0" onClick={() => void loadRename(action.agent, true)}>Reload saved details</Button>}
           <DialogFooter className="mt-5">
             <Button type="button" variant="outline" disabled={phase === "saving"} onClick={close}>Cancel</Button>
-            <Button type="submit" disabled={phase !== "idle" || !baseline || !name.trim()}>{phase === "saving" && <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{phase === "saving" ? "Saving…" : "Save name"}</Button>
+            <Button type="submit" disabled={phase !== "idle" || !baseline || !name.trim()}>{phase === "saving" && <LoadingMark />}{phase === "saving" ? "Saving…" : "Save name"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -144,7 +145,7 @@ export function AgentList({ agents, activeAgentId, onNavigate }: { agents: Agent
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={phase === "saving"}>Cancel</AlertDialogCancel>
-          <Button variant="destructive" disabled={phase === "saving"} onClick={() => void save()}>{phase === "saving" && <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{phase === "saving" ? "Deleting…" : "Delete agent"}</Button>
+          <Button variant="destructive" disabled={phase === "saving"} onClick={() => void save()}>{phase === "saving" && <LoadingMark />}{phase === "saving" ? "Deleting…" : "Delete agent"}</Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

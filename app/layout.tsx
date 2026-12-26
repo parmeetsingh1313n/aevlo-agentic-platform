@@ -1,4 +1,5 @@
 import { AuthProvider } from "@/components/session-provider";
+import { LoadingLayer } from "@/components/loading-layer";
 import { ThemeProvider } from "@/components/theme-provider";
 import { brand } from "@/lib/brand";
 import "./globals.css";
@@ -19,7 +20,11 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning className={`${manrope.variable} ${bricolage.variable} ${ibmPlexMono.variable}`}>
       {/* Browser extensions can add body attributes before React hydrates. */}
       <body suppressHydrationWarning>
-        <ThemeProvider><AuthProvider>{children}</AuthProvider></ThemeProvider>
+        <ThemeProvider>
+          <AuthProvider>
+            <LoadingLayer>{children}</LoadingLayer>
+          </AuthProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

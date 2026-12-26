@@ -1,7 +1,8 @@
 "use client";
 
 import { useId } from "react";
-import { Check, ExternalLink, LoaderCircle, RefreshCw } from "lucide-react";
+import { Check, ExternalLink, RefreshCw } from "lucide-react";
+import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import type { ToolSuggestion } from "@/lib/agent-routine";
 import { INITIAL_TOOL_CATALOG } from "@/lib/tool-catalog";
@@ -40,7 +41,7 @@ export function ToolSuggestionCard({ agentId, tool, disabled = false }: Props) {
       </div>
       <p className={styles.reason}>{reason}</p>
       <div className={styles.footer}>
-        <p className={styles.status} role="status">{loading || action ? <LoaderCircle size={14} className={styles.spinner} aria-hidden="true" /> : connected && current?.enabled ? <Check size={14} aria-hidden="true" /> : null}{status}</p>
+        <p className={styles.status} role="status">{loading || action ? <LoadingMark /> : connected && current?.enabled ? <Check size={14} aria-hidden="true" /> : null}{status}</p>
         {current?.isActive && !current.enabled && <Button type="button" variant="outline" className={styles.action} disabled={blocked} onClick={() => void change(tool.slug, "enable")}>{action === "enable" ? "Enabling…" : `Enable ${name}`}</Button>}
         {current?.isActive && current.enabled && !connected && !pending && <Button type="button" variant="outline" className={styles.action} disabled={blocked || !state.configured} onClick={() => void change(tool.slug, "connect")}>{action === "connect" ? "Connecting…" : `Connect ${name}`}</Button>}
         {connected && !noAccountNeeded && <DisconnectToolDialog name={name} className={styles.action} disabled={blocked || !state.configured} onDisconnect={() => change(tool.slug, "disconnect")} />}

@@ -1,9 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { ChevronUp, LogOut, Plus, Store } from "lucide-react";
 import { signOut, useSession } from "next-auth/react";
 import { BrandMark } from "@/components/brand";
+import { LoadingMark } from "@/components/brand-loader";
+import { ScreenLoading } from "@/components/loading-layer";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { buttonVariants } from "@/components/ui/button";
 import {
@@ -15,6 +18,7 @@ import {
   SidebarGroupLabel, SidebarHeader, SidebarSeparator, useSidebar,
 } from "@/components/ui/sidebar";
 import { AgentList } from "./agent-list";
+import { waitForAuthRedirect } from "@/lib/auth-ui";
 import { brand } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 import { getProfileInitials } from "@/lib/workspace-ui";
@@ -23,9 +27,25 @@ import type { AgentListEntry } from "@/lib/workspace-ui";
 export function AppSidebar({ agents = [], activeAgentId }: { agents?: AgentListEntry[]; activeAgentId?: string }) {
   const { data, status } = useSession();
   const { setOpenMobile } = useSidebar();
+  const [signOutState, setSignOutState] = useState<"idle" | "pending" | "failed">("idle");
+  const signingOut = signOutState === "pending";
   const user = data?.user;
 
+  async function handleSignOut() {
+    if (signingOut) return;
+    setSignOutState("pending");
+    try {
+      const response = await signOut({ callbackUrl: "/sign-in" });
+      if (response === undefined) await waitForAuthRedirect();
+      setSignOutState("idle");
+    } catch {
+      setSignOutState("failed");
+    }
+  }
+
   return (
+    <>
+    {signingOut && <ScreenLoading label="Signing out…" />}
     <Sidebar collapsible="offcanvas" aria-label="Workspace navigation">
       <SidebarHeader className="gap-5 px-4 pt-6 pb-3">
         <Link href="/workspace" onClick={() => setOpenMobile(false)}
@@ -53,8 +73,9 @@ export function AppSidebar({ agents = [], activeAgentId }: { agents?: AgentListE
           <span>Marketplace</span><span className="ml-auto text-xs">Soon</span>
         </div>
         <SidebarSeparator className="mx-0 w-full" />
+        {signOutState === "failed" && <p role="alert" className="text-sm text-destructive">Couldn’t sign out. Try again.</p>}
         {status === "loading" ? (
-          <div role="status" className="flex min-h-12 items-center text-sm text-muted-foreground">Loading your profile…</div>
+          <div role="status" className="flex min-h-12 items-center gap-2 text-sm text-muted-foreground"><LoadingMark />Loading your profile…</div>
         ) : (
           <DropdownMenu>
             <DropdownMenuTrigger aria-label="Open account menu"
@@ -72,8 +93,8 @@ export function AppSidebar({ agents = [], activeAgentId }: { agents?: AgentListE
             <DropdownMenuContent side="top" align="start" className="min-w-56">
               <DropdownMenuGroup>
                 <DropdownMenuLabel>Account</DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => void signOut({ callbackUrl: "/sign-in" })}>
-                  <LogOut aria-hidden="true" /> Sign out
+                <DropdownMenuItem disabled={signingOut} onClick={handleSignOut}>
+                  <LogOut aria-hidden="true" /> {signingOut ? "Signing out…" : "Sign out"}
                 </DropdownMenuItem>
               </DropdownMenuGroup>
             </DropdownMenuContent>
@@ -81,5 +102,6 @@ export function AppSidebar({ agents = [], activeAgentId }: { agents?: AgentListE
         )}
       </SidebarFooter>
     </Sidebar>
+    </>
   );
 }

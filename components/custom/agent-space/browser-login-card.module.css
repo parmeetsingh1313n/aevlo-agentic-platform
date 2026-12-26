@@ -16,7 +16,7 @@
 .result .actions { margin-top: 12px; }
 .captchaImage { display: grid; justify-items: start; gap: 8px; min-height: 80px; }
 .captchaRaster { display: block; max-width: 100%; width: 240px; height: auto; object-fit: contain; }
-.imageHint { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted-foreground); }
+.imageHint { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted-foreground); }
 @media (max-width: 480px) {
   .form button[aria-label^="Dismiss"] { min-width: 44px; min-height: 44px; }
   .field label { font-size: 14px; }

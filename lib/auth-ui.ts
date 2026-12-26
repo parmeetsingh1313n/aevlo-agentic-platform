@@ -7,6 +7,20 @@ export const providerNames: Record<OAuthProviderId, string> = {
   github: "GitHub",
 };
 
+// NextAuth resolves immediately after assigning location.href. Keep the pending
+// state until the document leaves, with a fallback if navigation is canceled.
+export function waitForAuthRedirect() {
+  return new Promise<void>((resolve) => {
+    const timeout = window.setTimeout(finish, 8_000);
+    function finish() {
+      window.clearTimeout(timeout);
+      window.removeEventListener("pagehide", finish);
+      resolve();
+    }
+    window.addEventListener("pagehide", finish);
+  });
+}
+
 function hasUnsafeCharacters(value: string) {
   return value.includes("\\") || Array.from(value).some((character) => {
     const code = character.charCodeAt(0);

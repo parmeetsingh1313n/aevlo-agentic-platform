@@ -24,7 +24,7 @@
 .address { display:flex; flex-shrink:0; align-items:center; gap:10px; padding:10px 20px; }
 .address label { font-size:12px; }
 .address input { flex:1; min-width:0; }
-.content { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; overflow:auto; background:var(--muted); }
+.content { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; overflow:auto; background:var(--muted); }
 .content iframe { display:block; width:100%; height:100%; border:0; }
 .localView { display:flex; flex-direction:column; align-items:center; gap:16px; width:100%; height:100%; padding:20px; }
 .localView p { color:var(--muted-foreground); font-size:12px; line-height:1.6; }

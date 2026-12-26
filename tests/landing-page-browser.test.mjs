@@ -7,6 +7,15 @@ const { landingSamples } = loadModule("components/landing/landing-samples.ts");
 const enabled = process.env.AEVLO_LANDING_BROWSER_TEST === "1";
 const baseURL = process.env.AEVLO_LANDING_URL ?? "http://127.0.0.1:3000";
 
+// DOMContentLoaded can fire while the server-rendered loading screen is still
+// covering the controls and the sample editor has yet to hydrate.
+async function openLanding(page, reload = false) {
+  const options = { waitUntil: "domcontentloaded" };
+  if (reload) await page.reload(options);
+  else await page.goto(baseURL, options);
+  await page.locator('[data-brand-loader="screen"]').waitFor({ state: "detached" });
+}
+
 function sameOriginRequests(requests) {
   return requests.filter((url) => {
     if (!url.startsWith("http")) return false;
@@ -27,7 +36,7 @@ test("landing route has one readable main story and working account/navigation c
   const pageErrors = [];
   page.on("request", (request) => requests.push(request.url()));
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
 
   assert.equal(await page.getByRole("button", { name: /(?:play|pause) cloud animation/i }).count(), 0, "the decorative cloud background should not expose a playback control");
   assert.equal(await page.getByRole("button", { name: "Pause example" }).count(), 0, "the routine showcase should not expose a pause control");
@@ -54,7 +63,7 @@ test("landing route has one readable main story and working account/navigation c
   assert.ok(await page.locator('header a[href="/sign-in"]').count() >= 1, "the header should retain the sign-in route in desktop and mobile navigation");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await openLanding(page, true);
   const menuButton = page.getByRole("button", { name: /menu/i });
   assert.equal(await menuButton.count(), 1, "mobile navigation should have one disclosure button");
   assert.equal(await menuButton.getAttribute("aria-expanded"), "false");
@@ -85,7 +94,7 @@ test("agent showcase selection follows the shared sample catalog", {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
   const profile = page.locator("[data-agent-profile]");
   assert.equal(await profile.count(), 1, "the landing page should show one selectable agent profile");
 
@@ -125,7 +134,7 @@ test("routine demos share edited sample drafts and preserve them when switching"
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
 
   const hero = page.locator('[data-routine-demo="hero"]');
   const prompt = hero.locator("textarea");
@@ -191,7 +200,7 @@ test("history showcase exposes honest completed and needs-attention receipts", {
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
   const page = await context.newPage();
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
   const history = page.locator("[data-history-showcase]");
   assert.equal(await history.count(), 1, "the landing page should include a history showcase");
   const completed = history.getByRole("button", { name: /completed/i });
@@ -218,7 +227,7 @@ test("browser sample distinguishes providers from orchestration and stays synthe
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const requests = [];
   page.on("request", (request) => requests.push(request.url()));
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
   const showcase = page.locator("[data-browser-showcase]");
   assert.equal(await showcase.count(), 1, "the browser sample should have one identified showcase");
   const providers = showcase.locator('[aria-label="Browser showcase modes"] [role="tab"]');
@@ -248,7 +257,7 @@ test("website monitor switches synthetic conditions without fetching or notifyin
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const requests = [];
   page.on("request", (request) => requests.push(request.url()));
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
   const monitor = page.locator("[data-website-monitor]");
   assert.equal(await monitor.count(), 1, "the page should include one synthetic monitor example");
   assert.match(await monitor.innerText(), /Sample|Illustrative/i, "the monitor sample should be disclosed");
@@ -317,7 +326,7 @@ test("routine results remain directly reachable with reduced motion", {
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
   const page = await context.newPage();
-  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  await openLanding(page);
 
   const routine = page.locator('[data-routine-showcase]');
   await routine.getByRole("button", { name: "Show sample result" }).click();

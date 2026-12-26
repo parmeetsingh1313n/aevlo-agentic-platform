@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronLeft, Clock3, RotateCcw, Undo2 } from "lucide-react";
 import { BrandMark } from "@/components/brand";
 import { IntegrationBrandIcon } from "@/components/custom/agent-space/integration-brand-icon";
@@ -168,7 +169,7 @@ function StudioSteps({ disclosure }: { disclosure: string }) {
           <h2 tabIndex={-1}><Check className={styles.check} aria-hidden="true" />{sample.name}<span className={styles.suffix}> · sample result</span></h2>
           <SampleReceipt compact />
           <div className={styles.actions}>
-            <a href="/sign-up" className={styles.primary}>Create your first agent<ArrowUpRight aria-hidden="true" /></a>
+            <Link href="/sign-up" className={styles.primary}>Create your first agent<ArrowUpRight aria-hidden="true" /></Link>
             <button type="button" className={styles.textButton} onClick={() => goTo("task", "Back to your draft.")}>Change the task</button>
           </div>
         </>}

@@ -92,11 +92,17 @@ test("agent composer recalls submitted prompts with keyboard history", { timeout
     await page.evaluate(() => { window.promptFixture.setDraft(""); window.promptFixture.setMessages([]); });
     await input.press("ArrowDown"); await input.press("ArrowUp"); assert.equal(await input.inputValue(), "");
     await page.evaluate(() => { window.promptFixture.setMessages([{id:20,role:"user",text:"Another agent's task"}]); window.promptFixture.setAgentId("second-agent"); });
+    await page.locator("ol").getByText("Another agent's task", { exact: true }).waitFor();
     await input.press("ArrowDown"); assert.equal(await input.inputValue(), "");
+    const loading = page.locator('[data-brand-loader="screen"]');
     await page.evaluate(() => window.promptFixture.setHistoryLoading(true));
+    await loading.waitFor({ state: "attached" });
     await input.press("ArrowUp"); assert.equal(await input.inputValue(), "");
     await page.evaluate(() => window.promptFixture.setHistoryLoading(false));
+    await loading.waitFor({ state: "detached" });
     await input.press("ArrowUp"); assert.equal(await input.inputValue(), "Another agent's task");
+    // Let the recalled prompt place its caret before replacing the selection.
+    await input.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     await input.fill("Edited current draft"); await input.press("ArrowDown"); assert.equal(await input.inputValue(), "Edited current draft");
     assert.deepEqual(await page.evaluate(() => window.promptFixture.sends), []); assert.deepEqual(errors, []);
   });
@@ -129,6 +135,8 @@ test("agent composer recalls submitted prompts with keyboard history", { timeout
       { id: 1, role: "user", text: "Check my attendance." }, { id: 3, role: "user", text: "Summarize my inbox." },
       { id: 40, role: "user", text: "A task from another tab" },
     ]));
+    await page.locator("ol").getByText("A task from another tab", { exact: true }).waitFor();
+    assert.equal(await page.locator("[data-brand-loader]").count(), 0, "a quiet refresh must not cover the editor");
     await input.press("ArrowDown"); assert.equal(await input.inputValue(), "A task from another tab");
     await input.press("ArrowDown"); assert.equal(await input.inputValue(), "My unsent draft");
     await input.press("ArrowUp");
