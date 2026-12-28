@@ -40,6 +40,7 @@ test("workspace routines filter, fit their viewport and present loading and reco
       createRoot(document.getElementById("fixture")).render(<AppRouterContext.Provider value={router}><Fixture /></AppRouterContext.Provider>);
     ` } });
   const javascript = bundle.outputFiles.find(file => file.path.endsWith(".js")).text;
+  const componentCss = bundle.outputFiles.find(file => file.path.endsWith(".css")).text;
   const globals = (await postcss([tailwind({ base: root })]).process(await readFile(resolve(root, "app/globals.css"), "utf8"), { from: resolve(root, "app/globals.css") })).css;
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -54,7 +55,7 @@ test("workspace routines filter, fit their viewport and present loading and reco
       const url = new URL(route.request().url());
       assert.equal(url.origin, origin, "The fixture must never call the real app, model, portal or database.");
       if (url.pathname === "/fixture.js") return route.fulfill({ contentType: "text/javascript", body: javascript });
-      if (url.pathname === "/fixture.css") return route.fulfill({ contentType: "text/css", body: globals });
+      if (url.pathname === "/fixture.css") return route.fulfill({ contentType: "text/css", body: globals + componentCss });
       if (url.pathname === "/font.ttf") return route.fulfill({ contentType: "font/ttf", body: await readFile(resolve(root, "fonts/Manrope.ttf")) });
       if (url.pathname === "/avatar.svg") return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="#b45737"/></svg>' });
       return route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="en" class="${dark ? "dark" : ""}"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>@font-face{font-family:Manrope;src:url('/font.ttf')}body{margin:0;font-family:Manrope,sans-serif;background:var(--background);color:var(--foreground)}</style></head><body><div id="fixture"></div><script src="/fixture.js"></script></body></html>` });

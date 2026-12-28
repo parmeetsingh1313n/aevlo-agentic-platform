@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { omni, envelope, textResponse as completion, functionCall, functionResponse as functionCompletion } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const require = createRequire(import.meta.url);
@@ -23,16 +24,6 @@ setTraceProcessors([{
   shutdown: async () => {}, forceFlush: async () => {},
 }]);
 
-function completion(content = "The usable provider reply.", overrides = {}) {
-  return { id: "chatcmpl-fixture", object: "chat.completion", created: 1, model: AGENT_MODEL, choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 }, ...overrides };
-}
-
-function functionCompletion(name, input, callId = "call-fixture") {
-  return completion(null, { choices: [{ index: 0, message: { role: "assistant", content: null,
-    tool_calls: [{ id: callId, type: "function", function: { name, arguments: JSON.stringify(input) } }],
-  }, finish_reason: "tool_calls" }] });
-}
-
 test("HTTP retry preserves completed agent tool results without replaying the tool", async t => {
   t.mock.method(console, "warn", () => {});
   for (const status of [401, 429, 523, 524]) {
@@ -54,19 +45,21 @@ test("HTTP retry preserves completed agent tool results without replaying the to
 test("separate reasoning cannot replace a useful reply or leak through native tool history", async () => {
   const privateReasoning = "fixture-private-reasoning-is-never-a-user-reply";
   let invocations = 0;
-  const lookup = tool({ name: "lookup_minimax_fixture", description: "Read a harmless fixture status.", parameters: z.object({}), errorFunction: null,
-    execute: async () => { invocations++; return "AEVLO_MINIMAX_STATUS_READY"; },
+  const lookup = tool({ name: "lookup_status_fixture", description: "Read a harmless fixture status.", parameters: z.object({}), errorFunction: null,
+    execute: async () => { invocations++; return "AEVLO_STATUS_READY"; },
   });
   const replies = [functionCompletion(lookup.name, {}), completion("The fixture status is ready.")];
-  for (const reply of replies) reply.choices[0].message.reasoning_content = privateReasoning;
+  const reasoning = { type: "reasoning", id: "rs_fixture", summary: [], encrypted_content: "opaque-fixture",
+    content: [{ type: "reasoning_text", text: privateReasoning }], reasoning_content: privateReasoning };
+  for (const reply of replies) reply.output.unshift(reasoning);
   const f = fixture(async () => Response.json(replies.shift()));
   expectTextReply(await f.execute(saved, messages, signal(), [lookup]), "The fixture status is ready.");
   assert.equal(invocations, 1); assert.equal(f.requests.length, 2);
-  assert.ok(f.requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("AEVLO_MINIMAX_STATUS_READY")));
+  assert.ok(f.requests[1].body.input.some(message => message.type === "function_call_output" && message.output.includes("AEVLO_STATUS_READY")));
+  assert.equal(f.requests[1].body.input.find(item => item.type === "reasoning")?.encrypted_content, reasoning.encrypted_content);
   assert.doesNotMatch(JSON.stringify(f.requests.map(request => request.body)), /fixture-private-reasoning/);
   assert.ok(f.requests.every(request => request.body.model === AGENT_MODEL));
-  const reasoningOnly = completion(null);
-  reasoningOnly.choices[0].message.reasoning_content = privateReasoning;
+  const reasoningOnly = envelope([reasoning]);
   const invalid = fixture(async () => Response.json(reasoningOnly));
   await expectSafeError(() => invalid.execute(saved, messages, signal()), 502, [privateReasoning]);
   assert.equal(invalid.requests.length, 1, "A reasoning-only response must not trigger another model turn.");
@@ -81,7 +74,7 @@ function fixture(respond = async () => Response.json(completion()), options = {}
   const requests = [];
   const execute = createAgentExecutor({
     getApiKey: () => " fixture-server-key ",
-    getModelConfig: () => ({ model: AGENT_MODEL, baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+    getModelConfig: () => omni,
     fetch: async (input, init) => {
       const incoming = new Request(input, init);
       requests.push({ url: incoming.url, method: incoming.method, headers: incoming.headers, body: JSON.parse(await incoming.text()), signal: init.signal });
@@ -102,7 +95,7 @@ test("greeting instructions retain configured browser methods despite earlier ca
     const f = fixture(async () => Response.json(completion("Hello!")));
     expectTextReply(await f.execute(saved, history, signal(), [], { toolCatalog: [], timezone: "UTC", browserAvailability }), "Hello!");
     assert.equal(f.requests.length, 1);
-    const instructions = f.requests[0].body.messages[0].content;
+    const instructions = f.requests[0].body.instructions;
     assert.ok(instructions.includes(`Current server-verified browser configuration: ${JSON.stringify({ localPlaywright: browserAvailability.playwright, cloudSteel: browserAvailability.steel })}`));
     assert.match(instructions, /independently of the integration catalog/);
     assert.match(instructions, /A conversational turn with no exposed browser tool does not mean this agent or app lacks browser automation/);
@@ -110,7 +103,7 @@ test("greeting instructions retain configured browser methods despite earlier ca
     assert.match(instructions, /Answer a greeting briefly/);
     assert.match(instructions, /without the user's continuation request/);
     assert.match(instructions, /configured browser methods remain available through the application's task method picker/);
-    const exposed = f.requests[0].body.tools.map(item => item.function?.name);
+    const exposed = f.requests[0].body.tools.map(item => item.name);
     assert.ok(!exposed.some(name => /browser_task|desktop_task/.test(name)));
   }
 });
@@ -161,8 +154,8 @@ test("legacy desktop tools are excluded from immediate and scheduled agent dispa
     const f = fixture(async () => Response.json(functionCompletion("desktop_task", { task: "Read public prices" })));
     await assert.rejects(() => f.execute(saved, messages, signal(), [legacy], undefined, context), AgentChatError);
     assert.equal(invocations, 0); assert.equal(assignments, 0); assert.equal(f.requests.length, 1);
-    assert.ok(!f.requests[0].body.tools.some(item => item.function?.name === "desktop_task"));
-    assert.doesNotMatch(f.requests[0].body.messages[0].content, /cloud desktop|agent's Desktop/);
+    assert.ok(!f.requests[0].body.tools.some(item => item.name === "desktop_task"));
+    assert.doesNotMatch(f.requests[0].body.instructions, /cloud desktop|agent's Desktop/);
   }
 });
 
@@ -207,7 +200,7 @@ test("all browser tool names receive the saved current/history scope rather than
       { role: "user", content: current }, { role: "user", content: "Use the selected method for my previous task." },
     ], signal(), [browser], { toolCatalog: [], timezone: "UTC", executionTask: { mode: "automatic", summary, scope } });
     assert.equal(invocations, 1, name); assert.equal(f.requests.length, 1, name);
-    const instructions = f.requests[0].body.messages[0].content;
+    const instructions = f.requests[0].body.instructions;
     assert.ok(instructions.includes(`Server-owned authorizedScope: ${JSON.stringify(scope)}`), name);
     assert.match(instructions, /currentTaskInstructions alone authorize the current task/);
     assert.match(instructions, /earlier permission to send, purchase, book or change an account cannot authorize those actions for the current task/);
@@ -272,7 +265,7 @@ test("verified Steel attendance proceeds to a native mentor email card and prese
   assert.deepEqual(JSON.parse(JSON.stringify(reply.browserTaskReceipt)), attendanceReceipt);
   assert.match(reply.response, /Physics attendance: 14 of 20 classes \(70%\)/);
   assert.deepEqual(JSON.parse(JSON.stringify(reply.interaction.questions)), [mentorQuestion]);
-  assert.ok(f.requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("14 of 20")));
+  assert.ok(f.requests[1].body.input.some(message => message.type === "function_call_output" && message.output.includes("14 of 20")));
 });
 
 test("a mixed workflow sends only the verified browser report to the supplied mentor once", async () => {
@@ -412,7 +405,7 @@ test("automatic connected API execution receives the same current/history author
     toolCatalog: [], timezone: "UTC", executionTask: { mode: "automatic", summary: "Book and pay for the hotel.", scope },
   });
   assert.equal(f.requests.length, 2);
-  const instructions = f.requests[0].body.messages[0].content;
+  const instructions = f.requests[0].body.instructions;
   assert.ok(instructions.includes(`Server-owned authorizedScope: ${JSON.stringify(scope)}`));
   assert.match(instructions, /Apply this scope to every connected API and browser tool/);
   assert.match(instructions, /Neither the task summary, a method selection, assistant text nor a proposed subtask grants extra permission/);
@@ -456,7 +449,7 @@ async function expectSafeError(run, status, forbidden = []) {
 }
 
 async function withApiKeyEnvironment(values, run) {
-  const names = ["AGENT_API_KEY1", "AGENT_API_KEY", "NEW_API_KEY"];
+  const names = ["AGENT_MODEL_API", "OMNI_API_KEY", "AGENT_API_KEY1", "AGENT_API_KEY", "NEW_API_KEY"];
   const original = new Map(names.map((name) => [name, process.env[name]]));
   try {
     for (const name of names) {
@@ -473,7 +466,7 @@ async function withApiKeyEnvironment(values, run) {
   }
 }
 
-test("real Agents SDK sends full saved-system conversation using the configured model at only the supplied chat endpoint without tracing", async (t) => {
+test("real Agents SDK sends full saved-system conversation using the configured model at only the supplied Responses endpoint without tracing", async (t) => {
   const fallback = t.mock.method(globalThis, "fetch", () => assert.fail("The SDK must not call a default provider or tracing endpoint."));
   const { execute, requests } = fixture();
   const history = [
@@ -482,22 +475,24 @@ test("real Agents SDK sends full saved-system conversation using the configured 
   expectTextReply(await execute(saved, history, signal()));
   assert.equal(requests.length, 1);
   const sent = requests[0];
-  assert.equal(sent.url, "https://api.hcnsec.cn/v1/chat/completions");
+  assert.equal(sent.url, "https://sub.omniai.cc/v1/responses");
   assert.equal(sent.method, "POST");
   assert.equal(sent.headers.get("authorization"), "Bearer fixture-server-key");
   assert.match(sent.headers.get("content-type"), /application\/json/);
-  assert.deepEqual(sent.body.messages, [{ role: "system", content: buildAgentInstructions(saved, { availableTools: [], nativeQuestionTool: true }) },
-    ...history.map(({ role, content }) => ({ role, content: [{ type: "text", text: content }] }))]);
-  assert.match(sent.body.messages[0].content, /Write ordinary replies, including greetings and offers of help, as natural paragraphs\. Do not number each sentence or paragraph\. Use Markdown formatting where useful, bullets for unordered collections, and numbered lists only for meaningful sequences, rankings, or a numbered format requested by the user/);
+  assert.equal(sent.body.instructions, buildAgentInstructions(saved, { availableTools: [], nativeQuestionTool: true }));
+  assert.deepEqual(sent.body.input.map(({ role, content }) => ({ role, content: content[0].text })), history);
+  assert.deepEqual(sent.body.input.map(item => item.content[0].type), ["input_text", "output_text", "input_text"]);
+  assert.match(sent.body.instructions, /Write ordinary replies, including greetings and offers of help, as natural paragraphs\. Do not number each sentence or paragraph\. Use Markdown formatting where useful, bullets for unordered collections, and numbered lists only for meaningful sequences, rankings, or a numbered format requested by the user/);
   assert.equal(sent.body.model, AGENT_MODEL);
-  assert.equal(sent.body.temperature, 0.7);
+  assert.equal(sent.body.store, false);
+  assert.equal(sent.body.parallel_tool_calls, false);
   assert.equal(sent.body.stream, false);
   assert.equal(sent.body.tools.length, 1);
   assert.equal(sent.body.tools[0].type, "function");
-  assert.equal(sent.body.tools[0].function.name, "request_user_input");
-  assert.equal(sent.body.tools[0].function.parameters.type, "object");
-  assert.ok(sent.body.tools[0].function.parameters.properties.questions);
-  for (const unsupported of ["response_format", "reasoning_effort", "verbosity", "conversation", "previous_response_id"]) assert.ok(!(unsupported in sent.body));
+  assert.equal(sent.body.tools[0].name, "request_user_input");
+  assert.equal(sent.body.tools[0].parameters.type, "object");
+  assert.ok(sent.body.tools[0].parameters.properties.questions);
+  for (const unsupported of ["messages", "temperature", "response_format", "reasoning_effort", "verbosity", "conversation", "previous_response_id"]) assert.ok(!(unsupported in sent.body));
   await getGlobalTraceProvider().forceFlush();
   assert.deepEqual(traces, []);
   assert.equal(fallback.mock.callCount(), 0);
@@ -508,9 +503,9 @@ test("agents without saved instructions retain behavior rules and valid model ou
   const { execute, requests } = fixture(async () => Response.json(completion(output)));
   const unspecialized = { ...saved, description: null };
   expectTextReply(await execute(unspecialized, messages, signal()), output);
-  assert.deepEqual(requests[0].body.messages, [{ role: "system", content: buildAgentInstructions(unspecialized, { availableTools: [], nativeQuestionTool: true }) },
-    ...messages.map(({ role, content }) => ({ role, content: [{ type: "text", text: content }] }))]);
-  assert.match(requests[0].body.messages[0].content, /No specific assignment has been saved/);
+  assert.equal(requests[0].body.instructions, buildAgentInstructions(unspecialized, { availableTools: [], nativeQuestionTool: true }));
+  assert.deepEqual(requests[0].body.input.map(({ role, content }) => ({ role, content: content[0].text })), messages);
+  assert.match(requests[0].body.instructions, /No specific assignment has been saved/);
 });
 
 test("executor construction is key-independent and missing or blank keys fail safely before fetching", async () => {
@@ -530,56 +525,57 @@ test("executor construction is key-independent and missing or blank keys fail sa
   assert.equal(requests[0].headers.get("authorization"), "Bearer configured-fixture-key");
 });
 
-test("default executor prefers the trimmed AGENT_API_KEY over the legacy server key and ignores the Grok key", async () => {
-  await withApiKeyEnvironment({ AGENT_API_KEY1: "fixture-grok-key", AGENT_API_KEY: " fixture-primary-key ", NEW_API_KEY: "fixture-legacy-key" }, async () => {
-    const { execute, requests } = fixture(undefined, { getApiKey: undefined });
+const serverConfig = { getApiKey: undefined, getModelConfig: undefined };
+const omniKey = { OMNI_API_KEY: " fixture-omni-key " };
+
+test("the default executor uses the Omni Responses endpoint with its trimmed server key", async () => {
+  await withApiKeyEnvironment(omniKey, async () => {
+    const { execute, requests } = fixture(undefined, serverConfig);
     expectTextReply(await execute(saved, messages, signal()));
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, "https://api.hcnsec.cn/v1/chat/completions");
-    assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-primary-key");
-    assert.doesNotMatch(JSON.stringify(requests[0].body), /fixture-grok-key|fixture-legacy-key/);
+    assert.equal(requests[0].url, omni.baseURL + "/responses");
+    assert.equal(requests[0].body.model, "gpt-6.3-astra");
+    assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-omni-key");
+    assert.doesNotMatch(JSON.stringify(requests[0].body), /fixture-omni-key/);
   });
 });
 
-test("default executor supports NEW_API_KEY when AGENT_API_KEY is unset or blank", async () => {
-  for (const primary of [undefined, "", " \n\t "]) {
-    await withApiKeyEnvironment({ AGENT_API_KEY: primary, NEW_API_KEY: " fixture-legacy-key ", AGENT_API_KEY1: "fixture-grok-key" }, async () => {
-      const { execute, requests } = fixture(undefined, { getApiKey: undefined });
-      expectTextReply(await execute(saved, messages, signal()));
-      assert.equal(requests.length, 1);
-      assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-legacy-key");
-    });
-  }
-});
-
-test("a Grok-only key never authorizes requests to the configured chat endpoint", async () => {
-  for (const primary of [undefined, "", " \n\t "]) {
-    await withApiKeyEnvironment({ AGENT_API_KEY: primary, NEW_API_KEY: " ", AGENT_API_KEY1: "fixture-grok-key" }, async () => {
-      const { execute, requests } = fixture(undefined, { getApiKey: undefined });
-      await assert.rejects(() => execute(saved, messages, signal()), (error) => {
-        assert.ok(error instanceof AgentChatError);
-        assert.equal(error.status, 503);
-        assert.match(error.message, /AGENT_API_KEY/);
-        assert.doesNotMatch(error.message, /fixture-grok-key/);
-        return true;
-      });
-      assert.equal(requests.length, 0);
-    });
-  }
-});
-
-test("default executor rejects absent or blank environment keys before any network request", async () => {
-  for (const keys of [{}, { AGENT_API_KEY1: " \n\t ", AGENT_API_KEY: " ", NEW_API_KEY: " " }]) {
+test("the default executor rejects missing, blank and legacy keys before fetching", async () => {
+  for (const keys of [
+    {},
+    { OMNI_API_KEY: " \n\t " },
+    { AGENT_API_KEY1: "fixture-grok-key", AGENT_API_KEY: "fixture-primary-key", NEW_API_KEY: "fixture-legacy-key" },
+  ]) {
     await withApiKeyEnvironment(keys, async () => {
-      const { execute, requests } = fixture(undefined, { getApiKey: undefined });
-      await expectSafeError(() => execute(saved, messages, signal()), 503);
+      const { execute, requests } = fixture(undefined, serverConfig);
+      await expectSafeError(() => execute(saved, messages, signal()), 503, ["fixture-"]);
       assert.equal(requests.length, 0);
     });
   }
+});
+
+test("Omni access denial stays on the same endpoint and suppresses upstream details", async t => {
+  const logs = [];
+  t.mock.method(console, "error", (...args) => logs.push(args));
+  await withApiKeyEnvironment(omniKey, async () => {
+    const { execute, requests } = fixture(async () => Response.json({
+      error: { code: "client_not_allowed", message: "private provider detail" },
+    }, { status: 403 }), serverConfig);
+    await assert.rejects(() => execute(saved, messages, signal()), error => {
+      assert.ok(error instanceof AgentChatError);
+      assert.equal(error.status, 503);
+      assert.match(error.message, /denied access/i);
+      assert.doesNotMatch(error.message, /private provider detail|fixture-|client_not_allowed/);
+      return true;
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, omni.baseURL + "/responses");
+    assert.doesNotMatch(JSON.stringify(logs), /private provider detail|fixture-|client_not_allowed/);
+  });
 });
 
 test("an explicit key getter remains authoritative and never falls back to environment keys", async () => {
-  await withApiKeyEnvironment({ AGENT_API_KEY1: "fixture-grok-key", AGENT_API_KEY: "fixture-primary-key", NEW_API_KEY: "fixture-legacy-key" }, async () => {
+  await withApiKeyEnvironment(omniKey, async () => {
     for (const key of [undefined, "", " \n\t "]) {
       const { execute, requests } = fixture(undefined, { getApiKey: () => key });
       await expectSafeError(() => execute(saved, messages, signal()), 503);
@@ -601,7 +597,7 @@ test("upstream no-retry errors are sanitized and never redirected", async (t) =>
     const { execute, requests } = fixture(async () => Response.json({ error: { message: privateDetail, type: "fixture_error", code: "private-code" } }, { status, headers: { "x-should-retry": "false" } }));
     await expectSafeError(() => execute(saved, messages, signal()), expected, [privateDetail, "fixture-private-key", "fixture-private-prompt", "private-code"]);
     assert.equal(requests.length, 1, "The provider's no-retry directive must be respected.");
-    assert.equal(requests[0].url, "https://api.hcnsec.cn/v1/chat/completions");
+    assert.equal(requests[0].url, "https://sub.omniai.cc/v1/responses");
   }
   assert.equal(fallback.mock.callCount(), 0);
   assert.ok(logged.every((line) => !line.includes("fixture-private")));
@@ -650,18 +646,18 @@ test("provider diagnostics preserve action retry protection and omit local valid
   const external = tool({ name: "fixture_action_before_provider_failure", description: "Run an authorized fixture action.", parameters: z.object({}),
     execute: async () => { actions++; return "Fixture action completed."; } });
   const { execute, requests } = fixture(async () => turn++ === 0 ? Response.json(functionCompletion(external.name, {}))
-    : Response.json({ error: { message: "fixture-private-provider-error" } }, { status: 503 }));
+    : Response.json({ error: { message: "fixture-private-provider-error" } }, { status: 503, headers: { "retry-after": "0" } }));
   await assert.rejects(() => execute(saved, messages, signal(), [external]), (error) => error instanceof AgentChatError && error.status === 502 && error.retryable === false);
   assert.equal(actions, 1);
   assert.equal(requests.length, 9, "Eight attempts retry only the model request after the completed action.");
   for (const request of requests.slice(2)) assert.deepEqual(request.body, requests[1].body);
-  assert.ok(requests[1].body.messages.some(message => message.role === "tool" && message.content.includes("Fixture action completed.")));
+  assert.ok(requests[1].body.input.some(message => message.type === "function_call_output" && message.output.includes("Fixture action completed.")));
   assert.deepEqual(logged, [["[agent-model] Request failed.", { category: "provider_http", status: 503, model: AGENT_MODEL, externalInvoked: true }]]);
   assert.doesNotMatch(JSON.stringify(logged), /fixture-private/);
 });
 
 test("malformed, blank, nontext, and excessive model output fails safely; the output length boundary is accepted", async () => {
-  for (const response of [completion(""), completion(" \n\t "), completion(null), completion({ private: "fixture-secret" }), completion(17), completion(["fixture-secret"]), completion("A".repeat(MAX_ASSISTANT_MESSAGE_LENGTH + 1)), completion("unused", { choices: [] }), { private: "fixture-secret" }]) {
+  for (const response of [completion(""), completion(" \n\t "), completion(null), completion({ private: "fixture-secret" }), completion(17), completion(["fixture-secret"]), completion("A".repeat(MAX_ASSISTANT_MESSAGE_LENGTH + 1)), envelope([]), { private: "fixture-secret" }]) {
     const { execute, requests } = fixture(async () => Response.json(response));
     await expectSafeError(() => execute(saved, messages, signal()), 502, ["fixture-secret"]);
     assert.equal(requests.length, 1);
@@ -701,7 +697,7 @@ test("typed direct inputs and required choice details survive native and text-en
     const reply = await execute(saved, messages, signal());
     assert.equal(requests.length, 1, "Guided inputs stop and wait instead of continuing the task prematurely.");
     assert.deepEqual(JSON.parse(JSON.stringify(reply.interaction.questions)), typed);
-    const questionSchema = requests[0].body.tools[0].function.parameters.properties.questions.items;
+    const questionSchema = requests[0].body.tools[0].parameters.properties.questions.items;
     assert.ok(questionSchema.properties.inputType, "The model receives the typed-input contract.");
     assert.ok(questionSchema.properties.options.items.properties.requiresText, "The model can require elaboration inside the selected choice.");
   }
@@ -722,7 +718,7 @@ test("validated text-envelope questions work without a native function call and 
   }
 });
 
-test("external function results enter the SDK conversation before the model produces its final answer", async () => {
+test("Omni returns function results to the same endpoint before the final reply", async () => withApiKeyEnvironment(omniKey, async () => {
   const calls = [];
   const lookup = tool({
     name: "lookup_fixture", description: "Read a harmless fixture status.", parameters: z.object({ item: z.string() }),
@@ -731,17 +727,22 @@ test("external function results enter the SDK conversation before the model prod
   let turn = 0;
   const { execute, requests } = fixture(async () => Response.json(turn++ === 0
     ? functionCompletion(lookup.name, { item: "brief" }, "call-lookup")
-    : completion("The brief is ready, according to the lookup.")));
+    : completion("The brief is ready, according to the lookup.")), serverConfig);
   expectTextReply(await execute(saved, messages, signal(), [lookup]), "The brief is ready, according to the lookup.");
   assert.deepEqual(calls, ["brief"]);
   assert.equal(requests.length, 2);
-  assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), [lookup.name, "request_user_input"]);
-  assert.match(requests[0].body.messages[0].content, /Server-verified executable tools available/);
-  assert.match(requests[0].body.messages[0].content, /lookup_fixture/);
-  const toolResult = requests[1].body.messages.find((message) => message.role === "tool");
-  assert.equal(toolResult.tool_call_id, "call-lookup");
-  assert.match(JSON.stringify(toolResult.content), /AEVLO_FIXTURE_STATUS_READY/);
-});
+  for (const request of requests) {
+    assert.equal(request.url, omni.baseURL + "/responses");
+    assert.equal(request.headers.get("authorization"), "Bearer fixture-omni-key");
+    assert.equal(request.body.store, false);
+  }
+  assert.deepEqual(requests[0].body.tools.map(item => item.name), [lookup.name, "request_user_input"]);
+  assert.match(requests[0].body.instructions, /Server-verified executable tools available/);
+  assert.match(requests[0].body.instructions, /lookup_fixture/);
+  const toolResult = requests[1].body.input.find((message) => message.type === "function_call_output");
+  assert.equal(toolResult.call_id, "call-lookup");
+  assert.match(JSON.stringify(toolResult.output), /AEVLO_FIXTURE_STATUS_READY/);
+}));
 
 test("a model that repeatedly calls an external tool stops after the bounded eight-turn run", async () => {
   let calls = 0;
@@ -789,6 +790,69 @@ const routineInput = { response: "Review this weekday routine draft.", routine: 
   tools: [{ slug: "slack", reason: "Deliver the greeting to #team." }],
 } };
 
+test("native and text proposals resolve the next browser-local time and the sole available browser", async () => {
+  const draft = { ...routineInput.routine, schedule: { ...routineInput.routine.schedule, timezone: null, startDate: null },
+    browser: { provider: null, timeoutSeconds: 300, maxActions: 28 } };
+  for (const response of [functionCompletion("propose_routine", draft), completion(JSON.stringify({ response: "Review this draft.", routine: draft }))]) {
+    const f = fixture(async () => Response.json(response), { now: () => new Date("2026-11-27T03:00:00Z") });
+    const reply = await f.execute(saved, [{ role: "user", content: "Check this page on weekdays at 8 AM." }], signal(), [],
+      { ...planningContext, browserAvailability: { steel: false, playwright: true }, routinePlanningOnly: true });
+    assert.equal(reply.routine.schedule.timezone, "Asia/Kolkata");
+    assert.equal(reply.routine.schedule.startDate, "2026-11-30");
+    assert.equal(reply.routine.browser.provider, "playwright");
+    assert.match(f.requests[0].body.instructions, /Asia\/Kolkata: 2026-11-27 08:30:00 \(Friday\)/);
+    assert.match(f.requests[0].body.instructions, /Aevlo workspace guide/);
+    assert.match(f.requests[0].body.instructions, /Browser chat.*Minimize browser.*Stop browser.*View browser chat/);
+    assert.match(f.requests[0].body.instructions, /Markdown callout/);
+  }
+});
+
+test("a missing proposal timezone uses the zone from this request across a timing follow-up", async () => {
+  const draft = { ...routineInput.routine, schedule: { ...routineInput.routine.schedule, timezone: null, startDate: null } };
+  const f = fixture(async () => Response.json(functionCompletion("propose_routine", draft)), { now: () => new Date("2026-11-27T09:00:00Z") });
+  const reply = await f.execute(saved, [
+    { role: "user", content: "Create a routine to greet the team every weekday in America/New_York." },
+    { role: "assistant", content: "What time?" }, { role: "user", content: "At 8am." },
+  ], signal(), [], { ...planningContext, routinePlanningOnly: true });
+  assert.equal(reply.routine.schedule.timezone, "America/New_York");
+  assert.equal(reply.routine.schedule.startDate, "2026-11-27");
+  assert.equal(reply.routine.schedule.time, "08:00");
+});
+
+test("a redundant timezone question is corrected once, only while drafting without execution tools", async () => {
+  const timezone = { id: "zone", prompt: "Which timezone should I use?", mode: "single", options: [] };
+  const time = { id: "time", prompt: "When should I send it?", mode: "single", inputType: "time", options: [] };
+  const question = questions => functionCompletion("request_user_input", { questions });
+  const turns = [question([timezone]), functionCompletion("propose_routine", routineInput.routine)];
+  const f = fixture(async () => Response.json(turns.shift()));
+  const request = [{ role: "user", content: "Send this report daily at 08:00." }];
+  const planning = { ...planningContext, routinePlanningOnly: true };
+  const reply = await f.execute(saved, request, signal(), [], planning);
+  assert.equal(reply.routine.schedule.timezone, "Asia/Kolkata");
+  assert.equal(f.requests.length, 2);
+  assert.match(f.requests[1].body.instructions, /already known: Asia\/Kolkata/);
+  const mixed = fixture(async () => Response.json(question([timezone, time])));
+  const next = await mixed.execute(saved, request, signal(), [], planning);
+  assert.deepEqual(Array.from(next.interaction.questions, item => item.id), ["time"]);
+  assert.match(next.response, /Asia\/Kolkata/);
+  const ambiguous = fixture(async () => Response.json(question([timezone])));
+  const result = await ambiguous.execute(saved, [{ role: "user", content: "Send this report daily at 08:00 IST." }], signal(), [], planning);
+  assert.equal(result.interaction.questions[0].id, "zone");
+  assert.equal(ambiguous.requests.length, 1);
+});
+
+test("a plain timezone question uses the current browser even after unrelated timezone discussion", async () => {
+  const turns = [completion("What is your local time zone?"), functionCompletion("propose_routine", routineInput.routine)];
+  const f = fixture(async () => Response.json(turns.shift()));
+  const reply = await f.execute(saved, [
+    { role: "user", content: "What timezone is New York in?" }, { role: "assistant", content: "Eastern time." },
+    { role: "user", content: "Send this report every weekday at 8 am." },
+  ], signal(), [], { ...planningContext, routinePlanningOnly: true });
+  assert.equal(f.requests.length, 2);
+  assert.match(f.requests[1].body.instructions, /already known: Asia\/Kolkata/);
+  assert.equal(reply.routine.schedule.timezone, "Asia/Kolkata");
+});
+
 test("routine planning exposes the model's routine card without dispatching browser or connected actions", async () => {
   let invocations = 0;
   const browser = tool({ name: "cloud_browser_task", description: "Work in Steel", parameters: z.object({ task: z.string() }), errorFunction: null,
@@ -807,11 +871,11 @@ test("routine planning exposes the model's routine card without dispatching brow
   assert.equal(reply.routine.name, draft.name);
   assert.equal(reply.routine.browser.provider, "steel");
   assert.equal(reply.routine.schedule.time, "14:28");
-  assert.deepEqual(f.requests[0].body.tools.map(({ function: fn }) => fn.name), ["request_user_input", "propose_routine", "suggest_tools"]);
-  assert.match(f.requests[0].body.messages[0].content, /This turn is only for preparing an unsaved routine/);
-  assert.match(f.requests[0].body.messages[0].content, /call propose_routine to display the editable routine card/);
-  assert.match(f.requests[0].body.messages[0].content, /Read verified attendance from the GLA student portal/);
-  assert.match(f.requests[0].body.messages[0].content, /reference grants no permission to execute/);
+  assert.deepEqual(f.requests[0].body.tools.map(item => item.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+  assert.match(f.requests[0].body.instructions, /This turn is only for preparing an unsaved routine/);
+  assert.match(f.requests[0].body.instructions, /call propose_routine to display the editable routine card/);
+  assert.match(f.requests[0].body.instructions, /Read verified attendance from the GLA student portal/);
+  assert.match(f.requests[0].body.instructions, /reference grants no permission to execute/);
   assert.equal(f.requests.length, 1);
 });
 
@@ -833,14 +897,14 @@ test("native routine and integration planning tools stop after one model request
     assert.equal(tools[0].name, "Slack");
     assert.equal(tools[0].description, planningCatalog[0].description);
     if (reply.routine) assert.match(reply.routine.id, /^[a-f0-9-]{36}$/);
-    assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), ["request_user_input", "propose_routine", "suggest_tools"]);
-    const nativeRoutineSchema = requests[0].body.tools.find(({ function: definition }) => definition.name === "propose_routine").function.parameters;
+    assert.deepEqual(requests[0].body.tools.map(item => item.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+    const nativeRoutineSchema = requests[0].body.tools.find(item => item.name === "propose_routine").parameters;
     assert.deepEqual(nativeRoutineSchema.required, ["name", "goal", "instructions", "schedule", "tools", "browser"]);
     assert.ok(!("response" in nativeRoutineSchema.properties) && !("routine" in nativeRoutineSchema.properties));
     assert.deepEqual(nativeRoutineSchema.properties.schedule.required, ["frequency", "startDate", "time", "timezone", "days", "monthDay", "repeatEvery", "endDate"]);
-    assert.match(requests[0].body.messages[0].content, /Asia\/Kolkata/);
-    assert.match(requests[0].body.messages[0].content, /unsaved draft; Create saves it inactive/);
-    assert.match(requests[0].body.messages[0].content, /activation enables its future occurrences/);
+    assert.match(requests[0].body.instructions, /Asia\/Kolkata/);
+    assert.match(requests[0].body.instructions, /unsaved draft; Create saves it inactive/);
+    assert.match(requests[0].body.instructions, /activation enables its future occurrences/);
   }
 });
 
@@ -873,7 +937,7 @@ test("strict native optional schedule fields accept null without persisting it a
     const reply = await execute(saved, messages, signal(), [], planningContext);
     assert.equal(reply.routine.schedule.repeatEvery, fields.repeatEvery ?? undefined);
     assert.equal(reply.routine.schedule.endDate, fields.endDate ?? undefined);
-    const schema = requests[0].body.tools.find(({ function: fn }) => fn.name === "propose_routine").function.parameters.properties.schedule;
+    const schema = requests[0].body.tools.find(item => item.name === "propose_routine").parameters.properties.schedule;
     for (const field of ["repeatEvery", "endDate"]) assert.match(JSON.stringify(schema.properties[field]), /null/);
     assert.equal(requests.length, 1);
   }
@@ -892,10 +956,10 @@ test("native and text routine proposals preserve reviewed browser choices while 
     const reply = await f.execute(saved, messages, signal(), [], planningContext);
     assert.deepEqual(reply.routine.browser && JSON.parse(JSON.stringify(reply.routine.browser)), expected);
     assert.equal(f.requests.length, 1);
-    const schema = f.requests[0].body.tools.find(({ function: fn }) => fn.name === "propose_routine").function.parameters;
+    const schema = f.requests[0].body.tools.find(item => item.name === "propose_routine").parameters;
     assert.match(JSON.stringify(schema.properties.browser), /null/);
-    assert.match(f.requests[0].body.messages[0].content, /authorized interactive website tasks/);
-    assert.match(f.requests[0].body.messages[0].content, /never silently switch browser methods/);
+    assert.match(f.requests[0].body.instructions, /authorized interactive website tasks/);
+    assert.match(f.requests[0].body.instructions, /never silently switch browser methods/);
   }
   const f = fixture(async () => Response.json(completion(JSON.stringify({ ...routineInput, routine: { ...routineInput.routine, browser: local } }))));
   assert.deepEqual(JSON.parse(JSON.stringify((await f.execute(saved, messages, signal(), [], planningContext)).routine.browser)), local);
@@ -915,7 +979,7 @@ test("native website bindings strip only nullable optional fields and expose rep
   assert.deepEqual(JSON.parse(JSON.stringify(reply.routine.browser)), { provider: "steel", maxActions: 28, timeoutSeconds: 300,
     binding: { websiteUrl: binding.websiteUrl, scope: binding.scope, inputs: [{ name: "status", source: "fixed", value: "Available" }, { name: "date", source: "scheduled_date" }], confirmation: { text: "Status saved" } } });
   assert.equal(f.requests.length, 1);
-  const schema = f.requests[0].body.tools.find(({ function: fn }) => fn.name === "propose_routine").function.parameters;
+  const schema = f.requests[0].body.tools.find(item => item.name === "propose_routine").parameters;
   assert.match(JSON.stringify(schema.properties.browser), /allowedOrigins/);
   assert.match(JSON.stringify(schema.properties.browser), /scheduled_date/);
   assert.match(JSON.stringify(schema.properties.browser), /confirmation/);
@@ -951,7 +1015,7 @@ test("a stopping planning or question call cannot execute a companion external a
     let actions = 0;
     const external = tool({ name: "external_fixture_action", description: "Run a fixture action.", parameters: z.object({}), execute: async () => { actions++; return "done"; } });
     const batch = functionCompletion(name, input);
-    batch.choices[0].message.tool_calls.unshift({ id: "call-external", type: "function", function: { name: external.name, arguments: "{}" } });
+    batch.output.unshift(functionCall(external.name, {}, "call-external"));
     const { execute, requests } = fixture(async () => Response.json(batch));
     await assert.rejects(() => execute(saved, messages, signal(), [external], planningContext), (error) => {
       assert.ok(error instanceof AgentChatError);
@@ -986,20 +1050,20 @@ test("SDK uses a provider-ready integration for an immediate request and passes 
   expectTextReply(reply, "The fixture channel is general.");
   assert.equal(lookups, 1);
   assert.equal(requests.length, 2);
-  const instructions = requests[0].body.messages[0].content;
+  const instructions = requests[0].body.instructions;
   assert.ok(instructions.includes(JSON.stringify(toolReadiness)));
   assert.match(instructions, /without asking to connect it again/);
   assert.match(instructions, /unavailable means current access could not be verified/);
-  assert.match(JSON.stringify(requests[1].body.messages.find((message) => message.role === "tool")), /AEVLO_CHANNEL_FIXTURE_GENERAL/);
+  assert.match(JSON.stringify(requests[1].body.input.find((message) => message.type === "function_call_output")), /AEVLO_CHANNEL_FIXTURE_GENERAL/);
 });
 
 test("SDK preserves unavailable readiness during plain chat without exposing external execution", async () => {
   const toolReadiness = [{ slug: "slack", enabled: true, connection: "unavailable" }];
   const { execute, requests } = fixture(async () => Response.json(completion("Refresh the connection status before requesting channels.")));
   expectTextReply(await execute(saved, messages, signal(), [], { ...planningContext, toolReadiness }), "Refresh the connection status before requesting channels.");
-  assert.ok(requests[0].body.messages[0].content.includes(JSON.stringify(toolReadiness)));
-  assert.match(requests[0].body.messages[0].content, /show the relevant suggest_tools card so the user can refresh status or choose Connect/);
-  assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+  assert.ok(requests[0].body.instructions.includes(JSON.stringify(toolReadiness)));
+  assert.match(requests[0].body.instructions, /show the relevant suggest_tools card so the user can refresh status or choose Connect/);
+  assert.deepEqual(requests[0].body.tools.map(item => item.name), ["request_user_input", "propose_routine", "suggest_tools"]);
   assert.equal(requests.length, 1);
 });
 
@@ -1012,7 +1076,7 @@ test("unavailable access can present a connection card without executing an exte
   assert.equal(reply.suggestedTools[0].slug, "slack");
   assert.equal(reply.suggestedTools[0].name, "Slack");
   assert.match(reply.suggestedTools[0].reason, /Refresh.*choose Connect/);
-  assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+  assert.deepEqual(requests[0].body.tools.map(item => item.name), ["request_user_input", "propose_routine", "suggest_tools"]);
   assert.equal(requests.length, 1);
 });
 
@@ -1024,8 +1088,8 @@ test("editing instructions use saved routine context while a revised native prop
   const reply = await execute(saved, [{ role: "user", content: "Change it to 9 am." }], signal(), [], { ...planningContext, editingRoutine });
   assert.equal(reply.routine.schedule.time, "09:00");
   assert.equal(reply.routine.edit, undefined, "The authenticated API supplies update authority after SDK validation.");
-  assert.match(requests[0].body.messages[0].content, /owner-verified saved routine/);
-  assert.match(requests[0].body.messages[0].content, /changes are saved only when the user clicks that button/);
+  assert.match(requests[0].body.instructions, /owner-verified saved routine/);
+  assert.match(requests[0].body.instructions, /changes are saved only when the user clicks that button/);
   assert.equal(requests.length, 1);
 });
 
@@ -1039,9 +1103,9 @@ test("routine edit follow-ups never expose or dispatch connected actions even wh
     (error) => error instanceof AgentChatError && error.status === 502 && error.retryable === true);
   assert.equal(actions, 0, "An edit turn cannot run a connected task.");
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), ["request_user_input", "propose_routine", "suggest_tools"]);
-  assert.match(requests[0].body.messages[0].content, /external task execution is unavailable in edit mode/);
-  assert.ok(!requests[0].body.messages[0].content.includes(external.name));
+  assert.deepEqual(requests[0].body.tools.map(item => item.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+  assert.match(requests[0].body.instructions, /external task execution is unavailable in edit mode/);
+  assert.ok(!requests[0].body.instructions.includes(external.name));
 });
 
 test("name-only editing routes saved email destinations and preserves past once-only schedule fields", async () => {
@@ -1059,7 +1123,7 @@ test("name-only editing routes saved email destinations and preserves past once-
   assert.equal(reply.routine.instructions, instruction);
   assert.deepEqual(JSON.parse(JSON.stringify(reply.routine.schedule)), schedule);
   assert.equal(reply.routine.tools[0].slug, "slack");
-  const sent = requests[0].body.messages[0].content;
+  const sent = requests[0].body.instructions;
   assert.ok(!sent.includes("Saved.Recipient@example.test"), "Stored routing values need the same private aliases as user messages.");
   assert.match(sent, /Send exactly one email to AEVLO_EMAIL_1/);
   assert.match(sent, /A name-only edit changes only name/);
@@ -1090,7 +1154,7 @@ test("routine edit feedback reaches native and text draft correction with preser
     assert.equal(reply.routine.name, "Garvit");
     assert.equal(reply.routine.instructions, instruction);
     assert.deepEqual(JSON.parse(JSON.stringify(reply.routine.schedule)), schedule);
-    const instructions = requests[0].body.messages[0].content;
+    const instructions = requests[0].body.instructions;
     assert.ok(!instructions.includes("Saved.Recipient@example.test"));
     assert.match(instructions, /The draft replaced AEVLO_EMAIL_1 with \[REDACTED\]/);
     assert.match(instructions, /ROUTINE_RECIPIENT_PLACEHOLDER/);
@@ -1100,7 +1164,7 @@ test("routine edit feedback reaches native and text draft correction with preser
     assert.match(instructions, /2026-11-29T18:31:45\.123Z \(UTC\)/);
     assert.match(instructions, /Asia\/Kolkata: 2026-11-30 00:01:45/);
     assert.equal(requests.length, 1, "Feedback correction is one model turn, with no external action or automatic retry.");
-    assert.deepEqual(requests[0].body.messages.slice(1).map(({ role, content }) => ({ role, content: content[0].text })), history);
+    assert.deepEqual(requests[0].body.input.map(({ role, content }) => ({ role, content: content[0].text })), history);
   }
 });
 
@@ -1120,11 +1184,11 @@ test("a current edit draft contributes routing aliases without granting save or 
   assert.equal(reply.routine.instructions, draft.instructions);
   assert.equal(reply.routine.edit, undefined);
   assert.equal(actions, 0);
-  const instructions = requests[0].body.messages[0].content;
+  const instructions = requests[0].body.instructions;
   assert.ok(!instructions.includes("Draft.Recipient@example.test"));
   assert.match(instructions, /Send the requested quotation to AEVLO_EMAIL_1/);
   assert.match(instructions, /America\/New_York: 2026-11-29 13:31:45/);
-  assert.deepEqual(requests[0].body.tools.map(({ function: definition }) => definition.name), ["request_user_input", "propose_routine", "suggest_tools"]);
+  assert.deepEqual(requests[0].body.tools.map(item => item.name), ["request_user_input", "propose_routine", "suggest_tools"]);
 });
 
 test("native and text access suggestions mark fully specified immediate tasks for server continuation", async () => {
@@ -1228,7 +1292,7 @@ test("verified continuation uses confirmed email details and reports a single fi
     { ...planningContext, resumingTask: { requiredTools: ["gmail"] } });
   assert.equal(sent, 1);
   assert.equal(reply.response, "The fixture email was sent.");
-  assert.match(requests[0].body.messages[0].content, /server-authorized single-use continuation/);
+  assert.match(requests[0].body.instructions, /server-authorized single-use continuation/);
   assert.equal(requests.length, 2);
 });
 
@@ -1260,13 +1324,13 @@ test("server email aliases preserve original routing and body values while hidin
   const reply = await execute(saved, [{ role: "user", content: "Recipient: Marketing.Review@example.test. Subject: Offer. Body: Please contact owner@example.test. Send it." }], signal(), [send], planningContext);
   assert.equal(sent, 1);
   assert.equal(reply.response, "Sent to Marketing.Review@example.test.");
-  assert.match(requests[0].body.messages[0].content, /A known alias satisfies the recipient requirement/);
+  assert.match(requests[0].body.instructions, /A known alias satisfies the recipient requirement/);
   for (const request of requests) {
-    assert.ok(!JSON.stringify(request.body.messages).includes(actual.recipient_email));
-    assert.ok(!JSON.stringify(request.body.messages).includes("owner@example.test"));
+    assert.ok(!JSON.stringify(request.body.input).includes(actual.recipient_email));
+    assert.ok(!JSON.stringify(request.body.input).includes("owner@example.test"));
   }
-  assert.match(JSON.stringify(requests[0].body.messages.find(({ role }) => role === "user").content), /Recipient: AEVLO_EMAIL_1/);
-  assert.match(JSON.stringify(requests[1].body.messages.find(({ role }) => role === "tool")), /Sent to AEVLO_EMAIL_1/);
+  assert.match(JSON.stringify(requests[0].body.input.find(({ role }) => role === "user").content), /Recipient: AEVLO_EMAIL_1/);
+  assert.match(JSON.stringify(requests[1].body.input.find(item => item.type === "function_call_output")), /Sent to AEVLO_EMAIL_1/);
 });
 
 test("unknown email aliases and redacted destinations never reach the provider", async () => {
@@ -1338,9 +1402,7 @@ test("concurrent identical direct send calls reserve one attempt before dispatch
   const send = tool({ name: "GMAIL_SEND_EMAIL", description: "Fixture send.", parameters: z.object({ recipient_email: z.string(), subject: z.string(), body: z.string() }), errorFunction: null,
     execute: async () => { sent++; return "FIXTURE_SEND_OK"; } });
   const args = { recipient_email: "AEVLO_EMAIL_1", subject: "Offer", body: "20% off." };
-  const output = completion(null, { choices: [{ index: 0, message: { role: "assistant", content: null,
-    tool_calls: ["call-concurrent-1", "call-concurrent-2"].map((id) => ({ id, type: "function", function: { name: send.name, arguments: JSON.stringify(args) } })),
-  }, finish_reason: "tool_calls" }] });
+  const output = envelope(["call-concurrent-1", "call-concurrent-2"].map(id => functionCall(send.name, args, id)));
   const { execute } = fixture(async () => Response.json(output));
   await assert.rejects(() => execute(saved, [{ role: "user", content: "Send to recipient@example.test. Subject: Offer. Body: 20% off." }], signal(), [send], planningContext), (error) => {
     assert.equal(error.status, 409);

@@ -1,7 +1,11 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  ArrowDown,
+  Cloud,
+  Monitor,
+  Globe,
   FileText,
   ListTodo,
   Lightbulb,
@@ -23,9 +27,38 @@ import { AgentMarkdown } from "./agent-markdown";
 import { ChatComposer } from "./chat-composer";
 import { getExecutionChoiceHistoryState, getExecutionSelectionMode } from "./execution-choice-history";
 import styles from "./agent-space.module.css";
+import type { BrowserSessionSummary } from "@/lib/browser-session-summary";
+import { browserTimeline } from "@/lib/browser-conversation";
+
+function BrowserSummary({ summary, turns }: { summary: BrowserSessionSummary; turns: PreviewMessage[] }) {
+  const Icon = summary.provider === "steel" ? Cloud : Monitor;
+  return <li className={styles.summary} data-browser-summary={summary.id}>
+    <header>
+      <Icon size={18} aria-hidden="true" />
+      <strong>{summary.browserName}</strong>
+      <time dateTime={summary.closedAt}>
+        {new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(summary.closedAt))}
+      </time>
+    </header>
+    <div>
+      <h3>Session summary</h3>
+      <AgentMarkdown text={summary.summary} copyable />
+      {turns.length > 0 && <details>
+        <summary>View browser chat</summary>
+        {turns.map(turn => <section key={turn.id}>
+          <h4>{turn.role === "user" ? "You" : "Agent"}</h4>
+          {turn.role === "user" ? <p>{turn.text}</p> : <AgentMarkdown text={turn.text} />}
+        </section>)}
+      </details>}
+    </div>
+  </li>;
+}
+
 const starterIcons = [ListTodo, FileText, Lightbulb];
 export function ChatPanel({
   agentId,
+  summaries,
+  browserSession = false,
   agent,
   active,
   messages,
@@ -61,6 +94,8 @@ export function ChatPanel({
   syncNotice = "",
 }: {
   agentId: string;
+  summaries?: BrowserSessionSummary[];
+  browserSession?: boolean;
   agent: AgentDraft;
   active: boolean;
   messages: PreviewMessage[];
@@ -98,8 +133,18 @@ export function ChatPanel({
 }) {
   const scrollRegion = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
-  const empty = messages.length === 0;
-  const starters = useAgentStarters(agentId, agent, empty && !dirty && !historyLoading && !historyError);
+  const [showJump, setShowJump] = useState(false);
+  const [transition, setTransition] = useState<{ pending: boolean; fresh?: number }>({ pending });
+  if (pending !== transition.pending) {
+    const last = messages.findLast(message => !message.source);
+    const fresh = !pending && !error && !historyLoading && last?.role === "assistant" && !last.example ? last.id : undefined;
+    setTransition({ pending, fresh });
+  }
+  const timeline = useMemo(() => browserTimeline(messages, summaries ?? []), [messages, summaries]);
+  const cardsAt = (position: number) => timeline.cards.get(position)?.map(card =>
+    <BrowserSummary key={card.summary.id} {...card} />);
+  const empty = messages.length === 0 && !summaries?.length;
+  const starters = useAgentStarters(agentId, agent, empty && !browserSession && !dirty && !historyLoading && !historyError);
   // A later real user turn answers or supersedes the question. Automatic run
   // results may arrive in between and must not remove the outstanding question.
   const latestUserIndex = messages.findLastIndex((message) => message.role === "user" && !message.example);
@@ -115,7 +160,7 @@ export function ChatPanel({
     const region = scrollRegion.current;
     const content = region?.firstElementChild;
     if (!region || !content || example) return;
-    const track = () => { followLatest.current = region.scrollHeight - region.scrollTop - region.clientHeight < 80; };
+    const track = () => { followLatest.current = region.scrollHeight - region.scrollTop - region.clientHeight < 80; setShowJump(!followLatest.current); };
     const observer = new ResizeObserver(() => {
       if (followLatest.current) region.scrollTo({ top: region.scrollHeight, behavior: "instant" });
     });
@@ -137,32 +182,33 @@ export function ChatPanel({
       : region.scrollHeight;
     region.scrollTo({ top, behavior: "instant" });
     followLatest.current = !card;
-  }, [messages, example, pending, error]);
+  }, [messages, summaries, example, pending, error]);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className={styles.chatPanel} data-compact={browserSession}>
       {historyLoading && !pending && !stopping && <ScreenLoading label="Loading your saved conversation…" />}
       <div
         ref={scrollRegion}
         className={styles.conversation}
-        aria-label="Conversation messages"
+        aria-label={browserSession ? "Browser messages" : "Conversation messages"}
         tabIndex={0}
       >
-        {empty && historyLoading ? null : empty ? (
-          <div className="m-auto w-full max-w-lg px-5 py-8 sm:px-8">
-            <AgentAvatar
-              src={agent.agentImage}
-              size={64}
-              className="mb-6 rounded-2xl"
-            />
-            <h2 className="font-heading text-[28px] font-medium leading-tight tracking-[-0.025em]">
-              What would you like
-              <br />
-              to work on?
-            </h2>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-muted-foreground">
-              Start with a thought, a task, or a few rough notes.
-            </p>
-            <div className="mt-7 flex flex-col gap-1.5">
+        {empty && historyLoading ? null : empty && browserSession ? (
+          <div className={styles.liveEmpty}>
+            <Globe size={28} aria-hidden="true" />
+            <h3>{pending ? "Working in your browser…" : "What’s next on this page?"}</h3>
+            <p>Ask about the page, give an instruction or change the task as it runs.</p>
+          </div>
+        ) : empty ? (
+          <div className={styles.welcome}>
+            <div className={styles.signal} aria-hidden="true">
+              <svg viewBox="0 0 440 112" fill="none" stroke="currentColor">
+                {Array.from({ length: 15 }, (_, i) => <path key={i} d={`M0 56 C90 56 105 ${126 - i * 10} 166 56 S250 ${12 + i * 6} 284 56 S365 ${-5 + i * 9} 440 56`} />)}
+              </svg>
+              <AgentAvatar src={agent.agentImage} size={76} />
+            </div>
+            <h2>What would you like to work on?</h2>
+            <p>Start with a task, a question, or a few rough notes.</p>
+            <div className={styles.starters}>
               {starters.map(({ title, prompt }, index) => {
                 const Icon = starterIcons[index];
                 return (
@@ -170,7 +216,7 @@ export function ChatPanel({
                   key={title}
                   type="button"
                   disabled={!active || historyLoading || Boolean(historyError)}
-                  onClick={() => onDraft(prompt)}
+                  onClick={() => { onDraft(prompt); document.getElementById("agent-message")?.focus(); }}
                   className="group flex items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                 >
                   <Icon
@@ -190,27 +236,25 @@ export function ChatPanel({
             </div>
           </div>
         ) : (
-          <div className="mx-auto w-full max-w-3xl px-5 py-5 sm:px-7 sm:py-7">
-            <div className="mb-7 flex items-center justify-center gap-3 text-[11px] text-muted-foreground">
-              <span className="h-px w-9 bg-border" aria-hidden="true" />
-              <span>
-                {example ? "Example conversation" : "Conversation · Last 3 days"}
-              </span>
-              <span className="h-px w-9 bg-border" aria-hidden="true" />
-            </div>
+          <div className={styles.transcript}>
+            {example && <p className="mb-6 text-center text-xs text-muted-foreground">Example conversation</p>}
             <ol
               className={`${styles.messageList} space-y-6`}
               aria-label={
                 example ? "Illustrative messages" : "Your conversation messages"
               }
             >
+              {cardsAt(0)}
               {messages.map((message, messageIndex) => {
+                const cards = cardsAt(messageIndex + 1);
+                if (timeline.folded.has(message.id)) return <Fragment key={message.id}>{cards}</Fragment>;
                 const executionState = getExecutionChoiceHistoryState(messages, messageIndex);
                 const selectedMode = getExecutionSelectionMode(messages, messageIndex);
                 const toolContinuation = message.automatic && !message.routineEditFeedback && message.text === "Required tools are connected. Continue my previous request using the details already provided.";
                 return (
+                <Fragment key={message.id}>
                 <li
-                  key={message.id}
+                  data-author={message.role}
                   className={
                     message.automatic ? "flex justify-center" : message.role === "user"
                       ? "flex justify-end"
@@ -262,7 +306,7 @@ export function ChatPanel({
                       </> : message.role === "assistant" && !message.example ? (
                         <AgentResponseView
                           agentId={agentId}
-                          animate={!message.createdAt && messageIndex === messages.length - 1}
+                          animate={transition.fresh === message.id && !historyLoading}
                           response={{ response: message.text, interaction: message.interaction, routine: message.routine, routineCapture: message.routineCapture, suggestedTools: message.suggestedTools, executionChoice: message.executionChoice, browserLogin: message.browserLogin }}
                           answered={messages.slice(messageIndex + 1).some((next) => next.role === "user" && !next.example)}
                           executionSelectedMode={executionState.selectedMode}
@@ -284,12 +328,14 @@ export function ChatPanel({
                         />
                       ) : message.role === "assistant" ? <AgentMarkdown text={message.text} /> : message.text}
                     </div>
-                    {message.createdAt && <time dateTime={message.createdAt} className="mt-2 block text-[11px] leading-5 text-muted-foreground">
+                    {message.createdAt && <time dateTime={message.createdAt} className={styles.timestamp}>
                       {new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(message.createdAt))}
                     </time>}
                   </div>
                   </>}
                 </li>
+                {cards}
+                </Fragment>
                 );
               })}
             </ol>
@@ -363,7 +409,13 @@ export function ChatPanel({
         <p role="status" className="text-xs leading-5 text-muted-foreground">Editing a saved routine</p>
         {onExitRoutineEdit && <Button type="button" variant="outline" className="min-h-11 text-xs" disabled={pending} onClick={onExitRoutineEdit}>Exit edit</Button>}
       </div>}
+      <div className={styles.dock}>
+      {showJump && !empty && <button type="button" aria-label="Jump to latest message" className={styles.jump}
+        onClick={() => { followLatest.current = true; scrollRegion.current?.scrollTo({ top: scrollRegion.current.scrollHeight, behavior: "instant" }); }}>
+        <ArrowDown size={17} aria-hidden="true" />
+      </button>}
       <ChatComposer
+        browserSession={browserSession}
         key={agentId}
         active={active}
         pending={pending}
@@ -375,7 +427,8 @@ export function ChatPanel({
         capacityReached={capacityReached}
         historyLoading={historyLoading}
         historyUnavailable={Boolean(historyError)}
-        promptHistory={example ? [] : messages.filter(message => message.role === "user" && !message.example && !message.automatic && !message.source && message.text.trim()).map(message => ({ id: message.id, text: message.text }))}
+        promptHistory={example ? [] : messages.filter(message => message.role === "user" && !message.example && !message.automatic && !message.source &&
+          (browserSession || !message.browserTarget) && message.text.trim()).map(message => ({ id: message.id, text: message.text }))}
         draft={draft}
         onDraft={onDraft}
         onSend={onSend}
@@ -387,6 +440,7 @@ export function ChatPanel({
         browserLoginResult={inputLogin ? getBrowserLoginResult?.(inputLogin.id) : undefined}
         onContinueBrowserLogin={onContinueBrowserLogin}
       />
+      </div>
     </div>
   );
 }

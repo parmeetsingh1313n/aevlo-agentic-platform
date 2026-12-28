@@ -10,6 +10,7 @@ import { useRoutineRuns } from "@/hooks/use-routine-runs";
 import { isPendingRoutineRun } from "@/lib/routine-runs-client";
 import { ROUTINE_RUN_LABELS, type RoutineRunSummary } from "@/lib/routine-run-validation";
 import type { RoutineRunDetails } from "@/lib/routine-run-details";
+import type { ChatArchivePage } from "@/lib/agent-chat-history";
 import { AgentMarkdown } from "./agent-markdown";
 
 type Filter = "all" | "completed" | "attention" | "pending" | "cancelled";
@@ -91,6 +92,44 @@ export function RoutineHistoryList({ runs }: { runs: RoutineRunSummary[] }) {
   </ol>;
 }
 
+function ChatArchive({ agentId }: { agentId: string }) {
+  const [archive, setArchive] = useState<ChatArchivePage>();
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function load(cursor?: number) {
+    if (loading) return;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const params = new URLSearchParams({ agentId, archive: "1" });
+      if (cursor) params.set("before", String(cursor));
+      const response = await fetch(`/api/agent/chat/history?${params}`, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) throw new Error();
+      const { archive: page }: { archive: ChatArchivePage } = await response.json();
+      if (!Array.isArray(page?.messages)) throw new Error();
+      setArchive({ messages: cursor && archive ? [...archive.messages, ...page.messages] : page.messages, nextCursor: page.nextCursor });
+    } catch { setFailed(true); }
+    finally { setLoading(false); }
+  }
+  return <details className="mb-3 border-b border-border pb-3" onToggle={event => { if (event.currentTarget.open) void load(); }}>
+    <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring">Earlier messages</summary>
+    <p className="mb-3 text-xs leading-5 text-muted-foreground">Chats stay with this agent until you delete it. The agent can use earlier conversations as context.</p>
+    {archive && <ol className="divide-y divide-border" aria-label="Earlier messages, newest first">
+      {archive.messages.map(message => <li key={message.id} className="py-3">
+        <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 text-xs">
+          <span className="font-semibold wrap-anywhere">{message.routineName || (message.role === "user" ? "You" : "Agent")}</span>
+          <time className="text-muted-foreground" dateTime={message.createdAt}>{time(message.createdAt)}</time>
+        </div>
+        <p className="whitespace-pre-wrap text-xs leading-5 wrap-anywhere">{message.content}</p>
+      </li>)}
+    </ol>}
+    {loading && <p role="status" className="flex items-center gap-2 py-3 text-xs"><LoadingMark />Loading messages…</p>}
+    {failed && <p role="alert" className="text-xs text-destructive">Could not load earlier messages.</p>}
+    {!loading && (failed || archive?.nextCursor) && <Button variant="outline" size="sm" type="button" className="mt-2 min-h-11 w-full" onClick={() => void load(archive?.nextCursor ?? undefined)}>{failed ? "Try again" : "Load older messages"}</Button>}
+    {!loading && !failed && archive?.messages.length === 0 && <p className="text-xs leading-5 text-muted-foreground">All saved messages are in the current conversation.</p>}
+  </details>;
+}
+
 export function HistoryTab({ agentId, prefix }: { agentId?: string; prefix: string }) {
   const history = useRoutineRuns(agentId);
   const [filter, setFilter] = useState<Filter>("all");
@@ -98,8 +137,9 @@ export function HistoryTab({ agentId, prefix }: { agentId?: string; prefix: stri
   const filtered = history.runs.filter((run) => matches(run, filter) && (!query.trim() || `${run.name || "Routine"} ${run.response || ""} ${run.error || ""}`.toLowerCase().includes(query.trim().toLowerCase())));
   const { visible, ref } = useLoadingCycle(Boolean(agentId) && history.loading && !history.runs.length);
   return <div className={visible ? "relative min-h-44" : undefined}>
+    {agentId && <ChatArchive key={agentId} agentId={agentId} />}
     <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Routine history</h3><Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Refresh routine history" disabled={visible || history.loading || history.loadingMore || Boolean(history.busy) || !agentId} onClick={() => void history.refresh()}><RefreshCw size={15} aria-hidden="true" /></Button></div>
-    <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Completed history is kept for three days. Queued and running executions stay visible. Results also appear in your agent conversation.</p>
+    <p className="mt-1.5 text-xs leading-5 text-muted-foreground">Completed run details are kept for three days. Queued and running executions stay visible. Results in chat stay until you delete the agent.</p>
     {visible && <BrandLoader ref={ref} variant="cover" label="Loading routine history…" />}
     {!visible && <>
       {!!history.runs.length && <div className="mt-4 flex flex-col gap-2">

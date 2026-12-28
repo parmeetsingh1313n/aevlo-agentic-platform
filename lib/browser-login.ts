@@ -8,6 +8,7 @@ import type { BrowserLoginChallenge, BrowserLoginPage } from "./browser-login-ty
 import { publicBrowserNavigationUrl } from "./browser-navigation";
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
+const LOGIN_MODAL_ACTION_TIMEOUT_MS = 20_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const LOGIN_CONTROLS = 'button, input[type="submit"], input[type="button"], [role="button"], a:not([href]), a[href="#"], a[href="#!"], [onclick]';
 const VERIFICATION_CONTROLS = 'iframe[src*="captcha" i], [class*="captcha" i], [id*="captcha" i], img[alt*="captcha" i], input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="captcha" i]';
@@ -151,9 +152,9 @@ export async function revealBrowserLoginModal(page: Page, signal?: AbortSignal):
     const current = await opener.evaluate(browserLoginModalCandidates);
     if (current.length !== 1 || current[0].target !== candidate.target) return false;
     signal?.throwIfAborted();
-    await opener.click({ timeout: 5000 });
+    await opener.click({ timeout: LOGIN_MODAL_ACTION_TIMEOUT_MS, signal });
     signal?.throwIfAborted();
-    await page.locator(candidate.target).waitFor({ state: "visible", timeout: 5000 });
+    await page.locator(candidate.target).waitFor({ state: "visible", timeout: 5000, signal });
     return true;
   } finally { await opener.dispose(); }
 }
@@ -305,7 +306,7 @@ export async function fillBrowserLoginForm(page: Page, expected: BrowserLoginFor
 // Route bundles must agree on both exported behavior and its private policies.
 // This contains code and constants only, never a challenge or entered values.
 export const browserLoginImplementationFingerprint = createHash("sha256").update(JSON.stringify([
-  CHALLENGE_TTL_MS, UUID.source, LOGIN_CONTROLS, VERIFICATION_CONTROLS,
+  CHALLENGE_TTL_MS, LOGIN_MODAL_ACTION_TIMEOUT_MS, UUID.source, LOGIN_CONTROLS, VERIFICATION_CONTROLS,
   ...[stale, sameForm, credentials, sanitizeBrowserPageObservation, createBrowserLoginManager,
     browserLoginModalCandidates, revealBrowserLoginModal, inspectBrowserLoginForm, captchaPixels,
     captureBrowserCaptchaImage, fillBrowserLoginForm].map(implementation => Function.prototype.toString.call(implementation)),

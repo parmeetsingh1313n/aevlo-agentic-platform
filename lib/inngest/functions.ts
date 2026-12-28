@@ -1,7 +1,7 @@
 import { inngest } from "./client";
 import { NonRetriableError } from "inngest";
 import { claimRoutineRun, enqueueDueRoutineRuns, finishRoutineRun, listQueuedRoutineRuns, recoverRoutineRunFailure, recoverInterruptedRoutineRun, pruneRoutineRunHistory } from "@/db/routine-runs";
-import { pruneAgentChatHistories } from "@/db/agent-chat-history";
+import { recoverStaleAgentChatRequests } from "@/db/agent-chat-history";
 import { executeScheduledRoutine } from "@/lib/routine-execution";
 import { createRoutineWorkflows } from "./routine-workflows";
 import { createMonitorWorkflows } from "./monitor-workflows";
@@ -24,7 +24,7 @@ export const cleanupAgentHistory = inngest.createFunction(
   { cron: "0 3 * * *" },
   async ({ step }) => {
     const now = await step.run("history-retention-cutoff", async () => new Date().toISOString());
-    const chats = await step.run("prune-expired-chat-messages", () => pruneAgentChatHistories(new Date(now)));
+    const chats = await step.run("recover-abandoned-chat-requests", () => recoverStaleAgentChatRequests(new Date(now)));
     const runs = await step.run("prune-expired-routine-details", () => pruneRoutineRunHistory(new Date(now)));
     const monitors = await step.run("prune-expired-monitor-details", () => pruneMonitorHistory(new Date(now)));
     return { chats, runs, monitors };

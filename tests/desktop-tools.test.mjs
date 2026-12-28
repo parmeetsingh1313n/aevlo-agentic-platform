@@ -11,18 +11,26 @@ const filename = resolve("lib/desktop-tools.ts");
 const nativeRequire = createRequire(filename);
 const { RunContext } = nativeRequire("@openai/agents");
 const target = { exports: {} };
+const desktopEnv = {};
 const compiled = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
 }, fileName: filename });
 runInNewContext(compiled.outputText, {
-  module: target, exports: target.exports, process, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout,
+  module: target, exports: target.exports, process: { env: desktopEnv }, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout,
   require(name) {
     if (name === "server-only") return {};
-    if (name === "./agent-sdk") return { AGENT_BASE_URL: "https://model.example.test/v1", AGENT_MODEL: "fixture-vision" };
+    if (name === "./agent-model-config") return {
+      normalizeResponsesBaseURL: loadModule("lib/agent-model-config.ts").normalizeResponsesBaseURL,
+      getAgentModelConfig: () => ({ baseURL: "https://model.example.test/v1", model: "gpt-6.3-astra", api: "responses" }),
+      getAgentApiKey: () => "fixture-agent-key",
+    };
     if (name === "./desktop-runtime") return {
-      getDesktopSession() { throw new Error("Tests must inject desktop dependencies."); },
-      startDesktopSession() { throw new Error("Tests must inject desktop dependencies."); },
-      performDesktopAction() { throw new Error("Tests must inject desktop dependencies."); },
+      getDesktopSession: async () => session,
+      startDesktopSession: async () => session,
+      performDesktopAction: async (_owner, _id, action) => {
+        assert.equal(action.type, "screenshot");
+        return { type: action.type, image, session, message: "Observed" };
+      },
     };
     if (name.startsWith("./")) return loadModule(`lib/${name.slice(2)}.ts`);
     return nativeRequire(name);
@@ -57,6 +65,50 @@ function fixture(plans = [{ type: "complete", response: "The public page was ver
   return { calls, dependencies, execute: createDesktopTaskExecutor(dependencies) };
 }
 const controls = calls => calls.filter(call => call[0] === "act" && call[1].type !== "screenshot");
+
+test("desktop vision uses Responses and a custom desktop endpoint never inherits the agent key", async t => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const request = new Request(input, init);
+    requests.push({ url: request.url, auth: request.headers.get("authorization"), body: await request.json() });
+    return Response.json({ object: "response", status: "completed",
+      output: [{ type: "message", status: "completed", role: "assistant", content: [
+        { type: "output_text", text: JSON.stringify({ type: "complete", response: "Fixture verified." }) },
+      ] }],
+    });
+  });
+  const run = async () => {
+    const [tool] = await loadDesktopTools(email, agentId, { signal: context().signal }, { getSession: async () => session });
+    tool.setAuthorizedScope(context().authorizedScope);
+    return JSON.parse(await invoke(tool, "Read the public page."));
+  };
+  assert.equal((await run()).resultType, "completed");
+  assert.equal(requests[0].url, "https://model.example.test/v1/responses");
+  assert.equal(requests[0].auth, "Bearer fixture-agent-key");
+  assert.equal(requests[0].body.store, false);
+  assert.equal(requests[0].body.model, "gpt-6.3-astra");
+  assert.equal(requests[0].body.text.format.type, "json_object");
+  assert.deepEqual(requests[0].body.input[1].content.map(part => part.type), ["input_text", "input_image"]);
+  try {
+    desktopEnv.DESKTOP_BASE_URL = "https://vision.example.test/v1/responses/";
+    assert.equal((await run()).resultType, "failed");
+    assert.equal(requests.length, 1);
+    desktopEnv.DESKTOP_API_KEY = "fixture-desktop-key";
+    assert.equal((await run()).resultType, "completed");
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].url, "https://vision.example.test/v1/responses");
+    assert.equal(requests[1].auth, "Bearer fixture-desktop-key");
+    desktopEnv.DESKTOP_BASE_URL = "https://vision.example.test/v1/chat/completions";
+    assert.equal((await run()).resultType, "failed");
+    assert.equal(requests.length, 2);
+    delete desktopEnv.DESKTOP_BASE_URL;
+    assert.equal((await run()).resultType, "completed");
+    assert.equal(requests[2].auth, "Bearer fixture-agent-key");
+  } finally {
+    delete desktopEnv.DESKTOP_BASE_URL;
+    delete desktopEnv.DESKTOP_API_KEY;
+  }
+});
 
 test("desktop tools require a deliberately activated running or paused session", async () => {
   for (const status of ["not_configured", "stopped", "starting", "expired", "error"]) {

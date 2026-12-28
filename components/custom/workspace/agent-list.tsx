@@ -16,8 +16,9 @@ import { loadAgentForRename, removeAgent, renameAgent, type RenameAgentProfile }
 import { MAX_AGENT_NAME_LENGTH } from "@/lib/agent-validation";
 import { getProfileInitials } from "@/lib/workspace-ui";
 import type { AgentListEntry } from "@/lib/workspace-ui";
+import styles from "./workspace-shell.module.css";
 
-export function AgentList({ agents, activeAgentId, onNavigate }: { agents: AgentListEntry[]; activeAgentId?: string; onNavigate?: () => void }) {
+export function AgentList({ agents, activeAgentId, query = "", onNavigate }: { agents: AgentListEntry[]; activeAgentId?: string; query?: string; onNavigate?: () => void }) {
   const router = useRouter();
   const [action, setAction] = useState<{ kind: "rename" | "delete"; agent: AgentListEntry } | null>(null);
   const [baseline, setBaseline] = useState<RenameAgentProfile | null>(null);
@@ -30,8 +31,10 @@ export function AgentList({ agents, activeAgentId, onNavigate }: { agents: Agent
   const request = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
   useEffect(() => () => request.current?.abort(), []);
+  const term = query.trim().toLocaleLowerCase();
   const shown = agents.filter((agent) => !removed.includes(agent.agentId)).map((agent) => ({ ...agent,
-    name: renamed[agent.agentId]?.from === agent.name ? renamed[agent.agentId].to : agent.name }));
+    name: renamed[agent.agentId]?.from === agent.name ? renamed[agent.agentId].to : agent.name }))
+    .filter((agent) => agent.name.toLocaleLowerCase().includes(term));
 
   function close() {
     if (inFlight.current) return;
@@ -87,21 +90,21 @@ export function AgentList({ agents, activeAgentId, onNavigate }: { agents: Agent
   }
 
   if (shown.length === 0 && !action) {
-    return <><p className="px-0 py-2 text-sm text-muted-foreground">No agents yet.</p><p className="sr-only" role="status">{notice}</p></>;
+    return <><p className="px-2.5 py-2 text-sm text-muted-foreground" role="status">{term ? "No matching agents." : "No agents yet."}</p><p className="sr-only" role="status">{notice}</p></>;
   }
 
   return (
     <>
     <ul aria-label="Your agents" className="flex flex-col gap-0.5">
       {shown.map((agent) => (
-        <li key={agent.agentId} className={`flex min-w-0 items-center rounded-md hover:bg-sidebar-accent ${activeAgentId === agent.agentId ? "bg-sidebar-accent" : ""}`}>
+        <li key={agent.agentId} className={styles.agent}>
           <Link
             href={`/workspace/${agent.agentId}`}
             onClick={onNavigate}
             aria-current={activeAgentId === agent.agentId ? "page" : undefined}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-2.5 text-sm transition-colors aria-[current=page]:font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none"
+            title={agent.name} className={styles.agentLink}
           >
-            <Avatar size="sm">
+            <Avatar size="sm" className="data-[size=sm]:size-7 rounded-[9px] bg-card after:rounded-[9px] [&>span]:rounded-[9px] [&>img]:rounded-[9px]">
               <AvatarImage src={agent.agentImage} alt="" />
               <AvatarFallback>{getProfileInitials(agent.name)}</AvatarFallback>
             </Avatar>
@@ -109,7 +112,7 @@ export function AgentList({ agents, activeAgentId, onNavigate }: { agents: Agent
           </Link>
           <DropdownMenu>
             <DropdownMenuTrigger aria-label={`Actions for ${agent.name}`} disabled={phase === "saving"}
-              className="mr-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
+              className={styles.agentMenu}>
               <MoreHorizontal size={17} aria-hidden="true" />
             </DropdownMenuTrigger>
             <DropdownMenuContent side="right" align="start" className="min-w-40">

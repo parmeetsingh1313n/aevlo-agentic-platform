@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
+import { omni, functionResponse, textResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatHandler } = loadModule("lib/agent-chat-api.ts");
@@ -161,21 +162,22 @@ test("real planner asks mentor email, suggests Gmail, and resumes verified conne
   const report = "Verified current-semester attendance: Physics 74%, Mathematics 90%.";
   const conversation = [{ role: "user", content: "Fetch my GLA attendance using Steel." }, { role: "assistant", content: report },
     { role: "user", content: "Send this attendance report to my mentor email." }];
-  const completion = (name, args, id) => ({ id: "chatcmpl-fixture", object: "chat.completion", created: 1, model: "fixture", choices: [{ index: 0,
-    message: name ? { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] }
-      : { role: "assistant", content: "The fixture report was sent once." }, finish_reason: name ? "tool_calls" : "stop" }] });
   const responses = [
-    completion("request_user_input", { questions: [{ id: "mentor", prompt: "What is your mentor's email address?", mode: "single", options: [], inputType: "email", inputPlaceholder: "mentor@example.com" }] }, "call-email-question"),
-    completion("suggest_tools", { suggestedTools: [{ slug: "gmail", reason: "Send the requested attendance report" }], resumeAfterConnection: true }, "call-connection"),
-    completion("GMAIL_SEND_EMAIL", { recipient_email: "AEVLO_EMAIL_1", subject: "Current semester attendance", body: report }, "call-send"),
-    completion(null),
+    functionResponse("request_user_input", { questions: [{ id: "mentor", prompt: "What is your mentor's email address?", mode: "single", options: [], inputType: "email", inputPlaceholder: "mentor@example.com" }] }, "call-email-question"),
+    functionResponse("suggest_tools", { suggestedTools: [{ slug: "gmail", reason: "Send the requested attendance report" }], resumeAfterConnection: true }, "call-connection"),
+    functionResponse("GMAIL_SEND_EMAIL", { recipient_email: "AEVLO_EMAIL_1", subject: "Current semester attendance", body: report }, "call-send"),
+    textResponse("The fixture report was sent once."),
   ];
   const send = tool({ name: "GMAIL_SEND_EMAIL", description: "Fixture email only; no external delivery", parameters: z.object({ recipient_email: z.string(), subject: z.string(), body: z.string() }), errorFunction: null,
     execute: async args => { sends++; assert.equal(args.recipient_email, "mentor@example.test"); assert.equal(args.body, report); return "Fixture send confirmed"; } });
   const requests = [];
-  const execute = createAgentExecutor({ getApiKey: () => "fixture-key", getModelConfig: () => ({ model: "fixture", baseURL: "https://provider.example.test/v1", api: "chat_completions" }),
-    fetch: async (_url, init) => { providerCalls++; requests.push(JSON.parse(await new Request(_url, init).text()));
-      return Response.json(responses.shift()); } });
+  const execute = createAgentExecutor({ getApiKey: () => "fixture-key", getModelConfig: () => omni,
+    fetch: async (url, init) => {
+      const request = new Request(url, init);
+      assert.equal(request.url, omni.baseURL + "/responses");
+      providerCalls++; requests.push(await request.json());
+      return Response.json(responses.shift());
+    } });
   const f = fixture({ finishHistory: undefined, execute,
     getActiveExecution: async () => activeTask,
     getTools: async () => ({ tools: connected ? [send] : [], readiness: [{ slug: "gmail", enabled: connected, connection: connected ? "ready" : "missing" }] }),
@@ -196,7 +198,7 @@ test("real planner asks mentor email, suggests Gmail, and resumes verified conne
   assert.equal(response.status, 200); reply = await response.json();
   assert.match(reply.response, /sent once/); assert.equal(reply.executionPreference, "steel");
   assert.equal(f.calls.browser.length, 0); assert.equal(sends, 1); assert.equal(providerCalls, 4);
-  assert.ok(requests.every(payload => payload.messages.some(message => JSON.stringify(message.content).includes(report))));
+  assert.ok(requests.every(payload => payload.input.some(item => item.role === "assistant" && JSON.stringify(item.content).includes(report))));
   assert.equal((await f.handler(request({ ...body, requestId: randomUUID() }))).status, 409);
   assert.equal(sends, 1);
 });

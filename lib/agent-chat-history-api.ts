@@ -1,12 +1,12 @@
 import type { Session } from "next-auth";
 import type { getAgentForUser } from "@/db/agents";
-import type { getAgentChatHistory, clearAgentChatHistory, updateAgentChatContext } from "@/db/agent-chat-history";
+import type { getAgentChatArchive, getAgentChatHistory, clearAgentChatHistory, updateAgentChatContext } from "@/db/agent-chat-history";
 import { AgentChatError, readAgentChatBody } from "./agent-chat-validation";
 import { isAgentId } from "./agent-validation";
 import { parseChatHistorySnapshot } from "./agent-chat-history";
 
 type Dependencies = { getSession: () => Promise<Session | null>; get: typeof getAgentForUser;
-  load: typeof getAgentChatHistory; clear: typeof clearAgentChatHistory; update: typeof updateAgentChatContext;
+  load: typeof getAgentChatHistory; archive: typeof getAgentChatArchive; clear: typeof clearAgentChatHistory; update: typeof updateAgentChatContext;
   revokeContinuations?: (email: string, agentId: string) => Promise<unknown> };
 const headers = { "Cache-Control": "no-store" };
 
@@ -16,13 +16,21 @@ export function createAgentChatHistoryHandlers(dependencies: Dependencies) {
       const session = await dependencies.getSession();
       const email = session?.user?.email?.trim().toLowerCase();
       if (!email) return Response.json({ error: "Sign in to view saved conversations." }, { status: 401, headers });
-      const body = method === "GET" ? { agentId: new URL(request.url).searchParams.get("agentId") } : await readAgentChatBody(request);
+      const query = new URL(request.url).searchParams;
+      const body = method === "GET" ? { agentId: query.get("agentId") } : await readAgentChatBody(request);
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new AgentChatError("Send a valid history request.", 400);
       const input = body as Record<string, unknown>;
       const agentId = typeof input.agentId === "string" ? input.agentId.trim().toLowerCase() : "";
       if (!isAgentId(agentId) || method !== "GET" && !isAgentId(input.expectedRevision) ||
         method === "PATCH" && input.exitRoutineEdit !== true) throw new AgentChatError("Send a valid history request.", 400);
       if (!await dependencies.get(email, agentId)) throw new AgentChatError("This agent is unavailable.", 404, false);
+      if (method === "GET" && query.get("archive") === "1") {
+        const before = query.get("before");
+        if (before !== null && (!/^[1-9]\d{0,9}$/.test(before) || Number(before) > 2147483647))
+          throw new AgentChatError("Invalid archive cursor.", 400);
+        const archive = await dependencies.archive(email, agentId, before === null ? undefined : Number(before));
+        return Response.json({ archive }, { headers });
+      }
       const history = method === "GET" ? await dependencies.load(email, agentId) : method === "DELETE"
         ? await dependencies.clear(email, agentId, input.expectedRevision as string)
         : await dependencies.update(email, agentId, input.expectedRevision as string, { exitRoutineEdit: true });

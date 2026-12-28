@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { omni, textResponse as completion, functionResponse as call } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const require = createRequire(import.meta.url);
@@ -12,65 +13,50 @@ const messages = [{ role: "user", content: "Send the saved note to general." }];
 const scheduled = (requiredToolkits = ["slack"]) => ({ routineName: "Daily note", goal: "Deliver the note", scheduledFor: "2026-11-29T03:30:00.000Z",
   timezone: "Asia/Kolkata", requiredToolkits, beforeExternalAction: async () => {} });
 const signal = () => new AbortController().signal;
-function completion(content) {
-  return { id: "chatcmpl-scheduled", object: "chat.completion", created: 1, model: "MiniMax-M4",
-    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } };
-}
-function call(name, args, id = "call-scheduled") {
-  const result = completion(null); result.choices[0].message.tool_calls = [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }];
-  result.choices[0].finish_reason = "tool_calls"; return result;
-}
-function fixture(replies, api = "chat_completions") {
+
+function fixture(replies) {
   const requests = [];
   const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-    getModelConfig: () => ({ model: "MiniMax-M4", baseURL: "https://api.hcnsec.cn/v1", api }),
+    getModelConfig: () => omni,
     now: () => new Date("2026-11-29T03:30:00.000Z"), fetch: async (input, init) => {
-    const request = new Request(input, init); requests.push(JSON.parse(await request.text()));
-    assert.equal(request.url, `https://api.hcnsec.cn/v1/${api === "responses" ? "responses" : "chat/completions"}`);
-    assert.equal(request.headers.get("authorization"), "Bearer fixture-server-key");
-    assert.equal(requests.at(-1).model, "MiniMax-M4");
-    assert.ok(replies.length, "An unfinished routine must not make extra model calls."); return Response.json(replies.shift());
-  } }); return { execute, requests };
+      const request = new Request(input, init);
+      requests.push(await request.json());
+      assert.equal(request.url, omni.baseURL + "/responses");
+      assert.equal(request.headers.get("authorization"), "Bearer fixture-server-key");
+      assert.equal(requests.at(-1).model, omni.model);
+      assert.ok(replies.length, "An unfinished routine must not make extra model calls.");
+      return Response.json(replies.shift());
+    } });
+  return { execute, requests };
 }
 const completionCall = (status = "succeeded", response = "The saved task completed.") => call("complete_routine", { status, response }, "call-complete");
 
-function completionWithUsage(api, usage) {
-  if (api === "chat_completions") return { ...completionCall(), usage };
-  return { id: "resp-scheduled", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null,
-    model: "MiniMax-M4", output: [{ id: "fc-complete", type: "function_call", call_id: "call-complete", name: "complete_routine",
-      arguments: JSON.stringify({ status: "succeeded", response: "The saved task completed." }), status: "completed" }], usage };
-}
-
-for (const api of ["chat_completions", "responses"]) {
-  const input = api === "responses" ? "input_tokens" : "prompt_tokens";
-  const output = api === "responses" ? "output_tokens" : "completion_tokens";
-  for (const [name, usage] of [
-    ["total only", { total_tokens: 20 }],
-    ["input only", { [input]: 10 }],
-    ["missing input", { [output]: 10, total_tokens: 20 }],
-    ["missing output", { [input]: 10, total_tokens: 20 }],
-    ["missing total", { [input]: 10, [output]: 10 }],
-    ["null input", { [input]: null, [output]: 10, total_tokens: 20 }],
-    ["boolean input", { [input]: false, [output]: 10, total_tokens: 20 }],
-    ["string input", { [input]: "10", [output]: 10, total_tokens: 20 }],
-    ["fractional input", { [input]: 0.5, [output]: 19.5, total_tokens: 20 }],
-    ["negative input", { [input]: -1, [output]: 21, total_tokens: 20 }],
-    ["unsafe total", { [input]: 10, [output]: 10, total_tokens: Number.MAX_SAFE_INTEGER + 1 }],
-  ]) {
-    test(`scheduled ${api} usage remains unknown for ${name} provider counts`, async () => {
-      const result = await fixture([completionWithUsage(api, usage)], api).execute(saved, messages, signal(), [], undefined, scheduled([]));
-      assert.equal(result.executionStatus, "succeeded");
-      assert.equal(result.executionDetails.usage, undefined);
-    });
-  }
-  test(`scheduled ${api} keeps explicitly measured zero token counts`, async () => {
-    const result = await fixture([completionWithUsage(api, { [input]: 0, [output]: 0, total_tokens: 0 })], api)
-      .execute(saved, messages, signal(), [], undefined, scheduled([]));
-    assert.ok(result.executionDetails.usage, "Explicit zero counts are measured provider usage.");
-    assert.deepEqual(JSON.parse(JSON.stringify(result.executionDetails.usage)),
-      { requests: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0, coverage: "integration-model" });
+for (const [name, usage] of [
+  ["total only", { total_tokens: 20 }],
+  ["input only", { input_tokens: 10 }],
+  ["missing input", { output_tokens: 10, total_tokens: 20 }],
+  ["missing output", { input_tokens: 10, total_tokens: 20 }],
+  ["missing total", { input_tokens: 10, output_tokens: 10 }],
+  ["null input", { input_tokens: null, output_tokens: 10, total_tokens: 20 }],
+  ["boolean input", { input_tokens: false, output_tokens: 10, total_tokens: 20 }],
+  ["string input", { input_tokens: "10", output_tokens: 10, total_tokens: 20 }],
+  ["fractional input", { input_tokens: 0.5, output_tokens: 19.5, total_tokens: 20 }],
+  ["negative input", { input_tokens: -1, output_tokens: 21, total_tokens: 20 }],
+  ["unsafe total", { input_tokens: 10, output_tokens: 10, total_tokens: Number.MAX_SAFE_INTEGER + 1 }],
+]) {
+  test(`scheduled Omni usage remains unknown for ${name} provider counts`, async () => {
+    const result = await fixture([{ ...completionCall(), usage }]).execute(saved, messages, signal(), [], undefined, scheduled([]));
+    assert.equal(result.executionStatus, "succeeded");
+    assert.equal(result.executionDetails.usage, undefined);
   });
 }
+test(`scheduled Omni keeps explicitly measured zero token counts`, async () => {
+  const result = await fixture([{ ...completionCall(), usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } }])
+    .execute(saved, messages, signal(), [], undefined, scheduled([]));
+  assert.ok(result.executionDetails.usage, "Explicit zero counts are measured provider usage.");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.executionDetails.usage)),
+    { requests: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0, coverage: "integration-model" });
+});
 
 test("scheduled execution exposes real step verdicts and measured usage without tool payloads", async () => {
   const external = tool({ name: "SLACK_SEND_MESSAGE", parameters: z.object({ text: z.string() }), errorFunction: null,
@@ -102,10 +88,10 @@ test("background SDK exposes completion and reviewed external tools, with no int
   const f = fixture([completionCall("blocked", "The saved destination is missing.")]);
   const result = await f.execute(saved, messages, signal(), [], undefined, scheduled([]));
   assert.equal(result.executionStatus, "blocked");
-  assert.equal(f.requests[0].model, "MiniMax-M4");
-  assert.deepEqual(f.requests[0].tools.map(({ function: fn }) => fn.name), ["complete_routine"]);
-  assert.match(f.requests[0].messages[0].content, /cannot ask the user questions/);
-  assert.match(f.requests[0].messages[0].content, /every required integration/);
+  assert.equal(f.requests[0].model, "gpt-6.3-astra");
+  assert.deepEqual(f.requests[0].tools.map(item => item.name), ["complete_routine"]);
+  assert.match(f.requests[0].instructions, /cannot ask the user questions/);
+  assert.match(f.requests[0].instructions, /every required integration/);
 });
 
 test("delivery model receives verified browser output as task data and cannot repeat the browser phase", async () => {
@@ -117,12 +103,12 @@ test("delivery model receives verified browser output as task data and cannot re
     evidence: [{ url: "https://example.com/form", detail: "Receipt 123 is visible." }] } };
   const result = await f.execute(saved, messages, signal(), [external], undefined, context);
   assert.equal(result.executionStatus, "succeeded"); assert.deepEqual(sent, ["Confirmed receipt 123."]);
-  const instructions = f.requests[0].messages[0].content;
+  const instructions = f.requests[0].instructions;
   assert.match(instructions, /browser phase has already completed/);
   assert.match(instructions, /Do not repeat/); assert.match(instructions, /task data/);
   assert.ok(instructions.includes('"response":"Confirmed receipt 123."'));
   assert.ok(instructions.includes('"url":"https://example.com/form"'));
-  assert.deepEqual(f.requests[0].tools.map(({ function: fn }) => fn.name).sort(), ["SLACK_SEND_MESSAGE", "complete_routine"]);
+  assert.deepEqual(f.requests[0].tools.map(item => item.name).sort(), ["SLACK_SEND_MESSAGE", "complete_routine"]);
 });
 
 test("text-only routine success requires a valid factual terminal completion", async () => {
@@ -308,9 +294,9 @@ test("a seven-integration workflow feeds actual source results and a discovered 
     [...reads, write], undefined, scheduled(["googlecalendar", "github", "notion", "googledocs", "reddit", "gmail", "slack"]));
   assert.equal(result.executionStatus, "succeeded"); assert.equal(result.response, digest); assert.equal(f.requests.length, 9);
   for (const [, data] of sources) assert.ok(
-    f.requests[7].messages.some((message) => message.role === "tool" && JSON.stringify(JSON.parse(message.content).data) === JSON.stringify(data)),
+    f.requests[7].input.some(item => item.type === "function_call_output" && JSON.stringify(JSON.parse(item.output).data) === JSON.stringify(data)),
   "The model's dependent-write turn receives each actual source result.");
-  assert.match(f.requests[0].messages[0].content, /dependency-ordered plan/);
+  assert.match(f.requests[0].instructions, /dependency-ordered plan/);
 });
 
 test("direct and batch toolkit call evidence is derived from exact runtime arguments", () => {

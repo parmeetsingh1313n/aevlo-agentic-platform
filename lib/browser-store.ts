@@ -17,6 +17,8 @@ export type BrowserRecordPatch = Partial<Pick<BrowserRecord, "profileId" | "sess
 export type BrowserLease = { leaseId: string; record: BrowserRecord };
 export type BrowserStore = {
   read(ownerEmail: string, agentId: string, provider: BrowserProvider): Promise<BrowserRecord | null>;
+  /** False means an action or task still owns the occurrence. */
+  observeClosed?(email: string, agentId: string, provider: BrowserProvider, sessionId: string): Promise<boolean>;
   acquire(ownerEmail: string, agentId: string, provider: BrowserProvider): Promise<BrowserLease | null>;
   save(ownerEmail: string, agentId: string, provider: BrowserProvider, leaseId: string, patch: BrowserRecordPatch): Promise<BrowserRecord>;
   renew(ownerEmail: string, agentId: string, provider: BrowserProvider, leaseId: string): Promise<void>;

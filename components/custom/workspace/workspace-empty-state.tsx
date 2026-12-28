@@ -1,35 +1,47 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
-import { Bot, Plus } from "lucide-react";
-import { buttonVariants } from "@/components/ui/button";
+import { ArrowUpRight, Plus } from "lucide-react";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { getProfileInitials, type AgentListEntry } from "@/lib/workspace-ui";
+import styles from "./workspace-home.module.css";
+
+function WorkspaceHeading({ agentCount }: { agentCount: number }) {
+  return <header className={styles.welcome}>
+    <div className={styles.landscape} aria-hidden="true" />
+    <h1>{agentCount ? "Your workspace" : "Start with your first agent."}</h1>
+    <p>{agentCount
+      ? `${agentCount} ${agentCount === 1 ? "agent" : "agents"}. Open a chat or review your scheduled work.`
+      : "Give your agent a name and describe what you need. You can connect apps, browse the web and schedule routines together."}</p>
+    <Link href="/workspace/create-agent" className={styles.primaryAction}>
+      <Plus size={17} aria-hidden="true" /> Create new agent
+    </Link>
+  </header>;
+}
 
 export function WorkspaceEmptyState({ agentCount }: { agentCount: number }) {
-  if (agentCount > 0) {
-    return (
-      <section className="flex flex-1 flex-col px-5 py-7 sm:px-9 lg:px-14">
-        <h1 className="font-heading text-3xl font-semibold tracking-[-0.025em] sm:text-[34px]">Your workspace</h1>
-        <p className="mt-3 max-w-md text-sm leading-6 text-muted-foreground">
-          You have {agentCount} {agentCount === 1 ? "agent" : "agents"}. Open one from the sidebar, or create another.
-        </p>
-        <Link href="/workspace/create-agent" className={`${buttonVariants({ size: "lg" })} mt-6 h-10 w-fit gap-2 px-4`}>
-          <Plus size={16} aria-hidden="true" /> Create new agent
-        </Link>
-      </section>
-    );
-  }
+  return <section className={`${styles.home} ${styles.empty}`}>
+    <WorkspaceHeading agentCount={agentCount} />
+  </section>;
+}
 
-  return (
-    <section className="flex flex-1 flex-col px-5 py-7 sm:px-9 lg:px-14">
-      <h1 className="font-heading text-3xl font-semibold tracking-[-0.025em] sm:text-[34px]">Your workspace</h1>
-      <div className="my-auto max-w-xl py-16">
-        <Bot size={38} strokeWidth={1.4} className="mb-6 text-primary" aria-hidden="true" />
-        <h2 className="font-heading text-2xl font-medium tracking-[-0.02em]">Start with your first agent.</h2>
-        <p className="mt-3 max-w-md text-sm leading-7 text-muted-foreground">
-          Give it a name, choose an avatar, and describe the work you have in mind.
-        </p>
-        <Link href="/workspace/create-agent" className={`${buttonVariants({ size: "lg" })} mt-6 h-10 gap-2 px-4`}>
-          <Plus size={16} aria-hidden="true" /> Create new agent
-        </Link>
-      </div>
+export function WorkspaceHome({ agents, children }: { agents: AgentListEntry[]; children: ReactNode }) {
+  return <section className={styles.home}>
+    <WorkspaceHeading agentCount={agents.length} />
+    <section className={styles.shortcuts} aria-labelledby="workspace-agents-heading">
+      <h2 id="workspace-agents-heading">{agents.length > 4 ? "Newest agents" : "Your agents"}</h2>
+      <ul>
+        {agents.slice(0, 4).map(agent => <li key={agent.agentId}>
+          <Link href={`/workspace/${agent.agentId}`} title={agent.name} aria-label={`Chat with ${agent.name}`}>
+            <Avatar className="size-10 rounded-xl bg-muted after:rounded-xl [&>span]:rounded-xl [&>img]:rounded-xl">
+              <AvatarImage src={agent.agentImage} alt="" />
+              <AvatarFallback>{getProfileInitials(agent.name)}</AvatarFallback>
+            </Avatar>
+            <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+            <ArrowUpRight size={16} aria-hidden="true" />
+          </Link>
+        </li>)}
+      </ul>
     </section>
-  );
+    {children}
+  </section>;
 }

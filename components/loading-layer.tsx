@@ -1,10 +1,9 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useOptimistic, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useOptimistic, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLoadingCycle } from "@/hooks/use-loading-cycle";
 import { BrandLoader } from "./brand-loader";
-import styles from "./brand-loader.module.css";
 
 type Register = (label: string) => () => void;
 const LoadingContext = createContext<Register | null>(null);
@@ -42,32 +41,8 @@ export function LoadingLayer({ children }: { children: ReactNode }) {
   return (
     <LoadingContext.Provider value={register}>
       {children}
-      {visible && <LoadingScreen ref={ref} pending={pending} label={requests.at(-1)?.label ?? "Loading Aevlo"} />}
+      {visible && <BrandLoader ref={ref} variant="screen" label={requests.at(-1)?.label ?? "Loading Aevlo"} />}
     </LoadingContext.Provider>
-  );
-}
-
-function LoadingScreen({ label, pending, ref }: { label: string; pending: boolean; ref: Ref<HTMLDivElement> }) {
-  const [dismissed, setDismissed] = useState(false);
-
-  useEffect(() => {
-    if (dismissed) return;
-    // Reveal keyboard focus immediately if the user continues navigating.
-    function dismiss(event: KeyboardEvent) {
-      if (event.key === "Escape" || event.key === "Tab") setDismissed(true);
-    }
-    window.addEventListener("keydown", dismiss);
-    return () => window.removeEventListener("keydown", dismiss);
-  }, [dismissed]);
-
-  if (dismissed) return <span role="status" className="sr-only">{label}</span>;
-  return (
-    <>
-      <BrandLoader ref={ref} variant="screen" label={label} />
-      {pending && <button type="button" className={styles.dismiss} onClick={() => setDismissed(true)}>
-        Hide loading screen
-      </button>}
-    </>
   );
 }
 

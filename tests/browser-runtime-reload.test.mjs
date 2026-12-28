@@ -167,9 +167,34 @@ test("a same-version reload updates a private challenge lifetime and keeps its b
   }
 });
 
-test("version twenty-six replaces cached runtimes with older lifecycle, observation and confirmation policies", () => {
+test("a native Playwright close records the session even with no open workspace to poll its status", async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  await context.newPage();
+  const email = "browser-close@example.test", agentId = "12345678-1234-4234-8234-123456789abc", sessionId = "local-native-close";
+  let record = { agentId, userEmail: email, provider: "playwright", profileId: "owned-profile", sessionId, status: "running",
+    creationKey: null, startedAt: new Date(), lastActivityAt: new Date() };
+  const closures = [];
+  const store = {
+    acquire: async () => ({ leaseId: "fixture-lease", record }),
+    save: async (_email, _id, _provider, _lease, patch) => (record = { ...record, ...patch }),
+    release: async () => {},
+    observeClosed: async (...args) => { closures.push(args); return true; },
+  };
+  const entry = { context, metadata: {}, startedAt: record.startedAt };
+  const { exports: runtime } = reload({ aevloBrowserConnections: new Map([[sessionId, entry]]) }, store);
+  entry.metadata = { app: "aevlo-browser", owner: runtime.browserOwnerKey(email, agentId) };
+  runtime.localPlaywrightProvider.configured = () => true;
+  await runtime.startBrowserSession(email, agentId, "playwright");
+  await runtime.reconnectBrowserSession(email, agentId, "playwright");
+  await context.close();
+  assert.deepEqual(closures, [[email, agentId, "playwright", sessionId]]);
+});
+
+test("version twenty-nine replaces cached runtimes with older reset, observation and confirmation policies", () => {
   const loginModule = loadModule("lib/browser-login.ts");
-  for (const legacyVersion of [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]) {
+  for (let legacyVersion = 4; legacyVersion < 29; legacyVersion++) {
     const legacySource = readFileSync(resolve("lib/browser-runtime.ts"), "utf8").replace(/const RUNTIME_VERSION = \d+;/, `const RUNTIME_VERSION = ${legacyVersion};`);
     const first = reload({}, {}, loginModule, legacySource);
     delete first.cached.aevloBrowserRuntime.observeCurrentBrowserPage;
@@ -183,7 +208,8 @@ test("version twenty-six replaces cached runtimes with older lifecycle, observat
     const migrated = reload(legacyCache, {}, loginModule);
     assert.notEqual(migrated.exports.startBrowserSession, first.exports.startBrowserSession, "Current lifecycle and page-observation policies must replace retained browser closures.");
     assert.notEqual(migrated.cached.aevloBrowserRuntime, first.cached.aevloBrowserRuntime);
-    assert.equal(migrated.cached.aevloBrowserRuntimeVersion, 26);
+    assert.equal(migrated.cached.aevloBrowserRuntimeVersion, 29);
+    assert.notEqual(migrated.exports.resetBrowserSession, first.exports.resetBrowserSession);
     assert.equal(typeof migrated.exports.revealBrowserLoginForm, "function");
     assert.equal(typeof migrated.exports.observeCurrentBrowserPage, "function");
     assert.equal(typeof migrated.exports.verifyBrowserConfirmation, "function");

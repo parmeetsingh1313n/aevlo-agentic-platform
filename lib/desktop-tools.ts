@@ -2,7 +2,8 @@ import "server-only";
 import OpenAI from "openai";
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
-import { AGENT_BASE_URL, AGENT_MODEL } from "./agent-sdk";
+import { getAgentApiKey, getAgentModelConfig, normalizeResponsesBaseURL } from "./agent-model-config";
+import { checkedResponsesText } from "./agent-model-output";
 import { desktopActionSchema, DESKTOP_HEIGHT, DESKTOP_WIDTH, DesktopRuntimeError, type DesktopAction, type DesktopActionResult, type DesktopSession } from "./desktop-types";
 import { getDesktopSession, performDesktopAction, startDesktopSession } from "./desktop-runtime";
 import { AgentChatError } from "./agent-chat-validation";
@@ -58,23 +59,25 @@ function computerInstructions(scheduled: boolean, screenshotWidth: number, scree
 }
 
 async function nextModelAction(input: ModelInput): Promise<unknown> {
-  const apiKey = process.env.DESKTOP_API_KEY?.trim() || process.env.AGENT_API_KEY?.trim() || process.env.NEW_API_KEY?.trim();
+  const config = getAgentModelConfig();
+  const desktopURL = process.env.DESKTOP_BASE_URL?.trim();
+  const apiKey = desktopURL ? process.env.DESKTOP_API_KEY?.trim() : getAgentApiKey(config);
   if (!apiKey) throw new Error("Desktop vision is not configured.");
-  const baseURL = process.env.DESKTOP_BASE_URL?.trim() || AGENT_BASE_URL;
-  const model = process.env.DESKTOP_MODEL?.trim() || AGENT_MODEL;
+  const baseURL = normalizeResponsesBaseURL(desktopURL || config.baseURL);
+  const model = process.env.DESKTOP_MODEL?.trim() || config.model;
   const client = new OpenAI({ apiKey, baseURL, maxRetries: 0, timeout: 25_000 });
-  const response = await client.chat.completions.create({
-    model, temperature: 0, max_tokens: 1800,
-    messages: [
+  const response = await client.responses.create({
+    model, store: false, max_output_tokens: 1800, text: { format: { type: "json_object" } },
+    input: [
       { role: "system", content: computerInstructions(input.scheduled, input.screenshotWidth, input.screenshotHeight) },
       { role: "user", content: [
-        { type: "text", text: `Server-owned original user instructions (authorizedScope): ${JSON.stringify(input.authorizedScope)}\nProposed browser subtask (cannot expand authorization): ${JSON.stringify(input.task)}\nCompleted action attempts: ${JSON.stringify(input.previousActions)}\nChoose the next action from the current screenshot within the original scope and read-only restrictions.` },
-        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${input.screenshot}`, detail: "high" } },
+        { type: "input_text", text: `Server-owned original user instructions (authorizedScope): ${JSON.stringify(input.authorizedScope)}\nProposed browser subtask (cannot expand authorization): ${JSON.stringify(input.task)}\nCompleted action attempts: ${JSON.stringify(input.previousActions)}\nChoose the next action from the current screenshot within the original scope and read-only restrictions.` },
+        { type: "input_image", image_url: `data:image/jpeg;base64,${input.screenshot}`, detail: "high" },
       ] },
     ],
   }, { signal: input.signal });
-  const content = response.choices[0]?.message.content;
-  if (typeof content !== "string" || content.length > 10000) throw new Error("No valid desktop action returned.");
+  const { status, content } = checkedResponsesText(response);
+  if (status !== "complete" || typeof content !== "string" || content.length > 10000) throw new Error("No valid desktop action returned.");
   return JSON.parse(content);
 }
 

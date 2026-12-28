@@ -30,14 +30,23 @@ test('retry-after seconds, dates and milliseconds delay the next request until t
   }
 });
 
-test('persistent retryable failures stop after eight requests without exceeding the time budget', async () => {
+test('persistent retryable failures other than rate limits stop after eight requests', async () => {
   assert.equal(load().MODEL_REQUEST_MAX_ATTEMPTS, 8);
+  assert.equal(load().MODEL_REQUEST_RATE_LIMIT_MAX_ATTEMPTS, 10);
   assert.equal(load().MODEL_REQUEST_RETRY_BUDGET_MS, 300_000);
-  for (const status of [401, 408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]) {
+  for (const status of [401, 408, 500, 502, 503, 504, 520, 521, 522, 523, 524]) {
     const f = fixture([status]); assert.equal((await f.fetch(url, input)).status, status);
     assert.equal(f.calls(), 8); assert.deepEqual(f.waits, [2000, 4000, 8000, 16000, 20000, 20000, 20000]);
     assert.ok(f.waits.reduce((sum, ms) => sum + ms, 0) < load().MODEL_REQUEST_RETRY_BUDGET_MS);
   }
+});
+
+test('persistent 429 responses retry the identical model request for ten total attempts', async () => {
+  const f = fixture([429]);
+  assert.equal((await f.fetch(url, input)).status, 429);
+  assert.equal(f.calls(), 10);
+  assert.deepEqual(f.requests, Array(10).fill(input.body));
+  assert.deepEqual(JSON.parse(JSON.stringify(f.logs.at(-1))), { attempt: 10, maxAttempts: 10, status: 429, delayMs: 20000, reason: 'rate_limit' });
 });
 
 test('intermittent authentication rejection retries identical credentials and records a distinct reason', async () => {
@@ -84,17 +93,17 @@ test('repeated slow 524 responses stop admitting requests after the elapsed budg
   assert.equal(response.status, 524); assert.equal(await response.text(), '{"error":"gateway timeout"}');
 });
 
-test('maximum jitter still fits eight fast requests inside the retry budget', async () => {
-  const f = fixture([524], {}, 1);
-  assert.equal((await f.fetch(url, input)).status, 524);
-  assert.equal(f.calls(), 8);
-  assert.deepEqual(f.waits, [2500, 5000, 10000, 20000, 25000, 25000, 25000]);
-  assert.equal(f.waits.reduce((sum, ms) => sum + ms, 0), 112_500);
-  assert.equal(f.logs.at(-1).attempt, 8);
-  assert.equal(f.logs.at(-1).maxAttempts, 8);
+test('maximum jitter still fits ten rate-limit requests inside the retry budget', async () => {
+  const f = fixture([429], {}, 1);
+  assert.equal((await f.fetch(url, input)).status, 429);
+  assert.equal(f.calls(), 10);
+  assert.deepEqual(f.waits, [2500, 5000, 10000, 20000, 25000, 25000, 25000, 25000, 25000]);
+  assert.equal(f.waits.reduce((sum, ms) => sum + ms, 0), 162_500);
+  assert.equal(f.logs.at(-1).attempt, 10);
+  assert.equal(f.logs.at(-1).maxAttempts, 10);
 });
 
-test('exhausted authentication retries preserve the readable final rejection', async () => {
+test('exhausted authentication retries preserve the readable final rejection after eight attempts', async () => {
   const f = fixture([401]);
   const response = await f.fetch(url, input);
   assert.equal(f.calls(), 8);

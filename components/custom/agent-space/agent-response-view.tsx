@@ -42,7 +42,11 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
   const tools = [...new Map([...(response.routine?.tools ?? []), ...(response.suggestedTools ?? [])].map((tool) => [tool.slug, tool])).values()];
   return (
     <>
-      {response.response && <AgentMarkdown text={response.response} animate={animate && !response.interaction && !response.executionChoice && !response.browserLogin && !response.routine && !tools.length} />}
+      {response.response && <AgentMarkdown
+        text={response.response}
+        copyable={!response.browserLogin}
+        animate={animate && !response.interaction && !response.executionChoice && !response.browserLogin && !response.routine && !tools.length}
+      />}
       {response.executionChoice && !executionInComposer && <ExecutionChoiceCard choice={response.executionChoice} disabled={disabled} selectedMode={executionSelectedMode} superseded={executionSuperseded} onChoose={onChooseExecution} />}
       {response.browserLogin && !browserLoginInComposer && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} savedResult={browserLoginResult} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
       {response.interaction && !questionInComposer && <AgentQuestionCard interaction={response.interaction} disabled={disabled} answered={answered} onSubmit={onSubmit} />}

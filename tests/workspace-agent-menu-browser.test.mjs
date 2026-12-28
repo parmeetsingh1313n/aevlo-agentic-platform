@@ -169,8 +169,13 @@ test("workspace sidebar agent menus rename and delete safely in a real browser",
     await f.page.getByRole("button", { name: /Deleting/ }).waitFor();
     assert.equal(f.mutations.length, 1);
     assert.deepEqual(f.mutations[0], { method: "DELETE", body: { agentId: firstId } });
+    // The open alert dialog hides the entire sidebar from role queries.
+    // Confirm the row exists until the server acknowledges the deletion.
+    const activeLink = f.page.locator(`a[href="/workspace/${firstId}"]`);
+    assert.equal(await activeLink.count(), 1);
     f.releaseWrite();
-    await f.page.getByRole("link", { name: saved.name, exact: true }).waitFor({ state: "hidden" });
+    await activeLink.waitFor({ state: "detached" });
+    await f.page.getByRole("link", { name: "Inbox assistant", exact: true }).waitFor();
     assert.equal(await f.page.getByRole("link", { name: "Inbox assistant", exact: true }).count(), 1);
     assert.deepEqual(await f.page.evaluate(() => window.fixtureReplaces), ["/workspace"]);
     assert.equal(await f.page.evaluate(() => window.fixtureRefreshes), 1);

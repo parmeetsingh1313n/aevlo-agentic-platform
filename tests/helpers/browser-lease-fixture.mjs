@@ -16,7 +16,7 @@ export function loadBrowserDatabaseModule(relativePath) {
   runInNewContext(compiled.outputText, {
     module: target, exports: target.exports, process, Error, Date,
     require: name => name === "server-only" ? {} : name === "@/db" ? { db: {}, ...schema }
-      : name.startsWith("@/lib/") ? loadModule(`${name.slice(2)}.ts`) : nativeRequire(name),
+      : name.startsWith("@/") ? loadModule(`${name.slice(2)}.ts`) : nativeRequire(name),
   }, { filename });
   return target.exports;
 }

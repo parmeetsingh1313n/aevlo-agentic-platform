@@ -11,6 +11,7 @@ import { getRoutineForUser } from "@/db/routines";
 import { saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
 import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution, recordAgentChatExecution } from "@/db/agent-chat-history";
 import { assessAgentTask } from "@/lib/agent-task-assessment";
+import { loadAgentChatMemory } from "@/lib/agent-chat-memory";
 import { browserProviderConfigured, getBrowserSession, closeBrowserSession } from "@/lib/browser-runtime";
 import { loadBrowserTools } from "@/lib/browser-tools";
 import type { BrowserProvider } from "@/lib/browser-types";
@@ -42,16 +43,17 @@ export const POST = createAgentChatHandler({
   getCatalog: listToolCatalog,
   getTools: loadChatTools,
   assessTask: assessAgentTask,
+  loadMemory: loadAgentChatMemory,
   getExecutionChoice: getAgentExecutionChoice,
   getActiveExecution: getAgentActiveExecution,
   browserConfigured: browserProviderConfigured,
   getBrowserSession,
   closeBrowserSession,
-  getBrowserTools: async (email, agentId, mode, signal) => {
-    if (mode !== "automatic") return loadBrowserTools(email, agentId, { provider: mode, signal });
+  getBrowserTools: async (email, agentId, mode, signal, memory, expectedSessionId, timezone) => {
+    if (mode !== "automatic") return loadBrowserTools(email, agentId, { provider: mode, signal, memory, expectedSessionId, timezone });
     const providers: BrowserProvider[] = ["playwright", "steel"];
     const results = await Promise.all(providers.filter(browserProviderConfigured).map(async provider => {
-      const tools = await loadBrowserTools(email, agentId, { provider, signal });
+      const tools = await loadBrowserTools(email, agentId, { provider, signal, memory, timezone });
       return tools.map(tool => tool.type === "function" ? { ...tool,
         name: provider === "playwright" ? "local_browser_task" : "cloud_browser_task",
         description: `${provider === "playwright" ? "Local Playwright on the app server" : "Cloud Steel"}: ${tool.description}`,

@@ -90,6 +90,10 @@ test("agent composer recalls submitted prompts with keyboard history", { timeout
     await input.fill("Private draft"); await input.press("ArrowUp");
     assert.equal(await input.inputValue(), "Summarize my inbox.");
     await page.evaluate(() => { window.promptFixture.setDraft(""); window.promptFixture.setMessages([]); });
+    // React may commit this external update after the next keyboard event.
+    // Exercise navigation in the cleared conversation once it is on screen.
+    await page.locator("ol").waitFor({ state: "detached" });
+    assert.equal(await input.inputValue(), "");
     await input.press("ArrowDown"); await input.press("ArrowUp"); assert.equal(await input.inputValue(), "");
     await page.evaluate(() => { window.promptFixture.setMessages([{id:20,role:"user",text:"Another agent's task"}]); window.promptFixture.setAgentId("second-agent"); });
     await page.locator("ol").getByText("Another agent's task", { exact: true }).waitFor();
@@ -112,6 +116,7 @@ test("agent composer recalls submitted prompts with keyboard history", { timeout
     await page.evaluate(text => window.promptFixture.setMessages([
       { id: 30, role: "user", text: "Older task" }, { id: 31, role: "user", text }, { id: 32, role: "user", text },
     ]), multiline);
+    await page.locator("ol").getByText("Older task", { exact: true }).waitFor();
     const initialHeight = await input.evaluate(element => element.clientHeight);
     await input.press("ArrowUp"); assert.equal(await input.inputValue(), multiline);
     await page.waitForFunction(height => document.getElementById("agent-message").clientHeight > height, initialHeight);

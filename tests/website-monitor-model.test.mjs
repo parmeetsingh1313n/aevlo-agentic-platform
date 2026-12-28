@@ -1,10 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
-test("monitor AI uses the configured model with structured output and zero action tools",async()=>{
- const {createMonitorAI}=loadModule("lib/website-monitor-model.ts");const requests=[];
- const evaluate=createMonitorAI({getApiKey:()=>"synthetic-model-key",getModelConfig:()=>({model:"fixture",api:"chat_completions",baseURL:"https://model.example.com/v1"}),
- fetch:async(_url,init)=>{requests.push(JSON.parse(init.body));return new Response(JSON.stringify({id:"fixture",object:"chat.completion",created:0,model:"fixture",choices:[{index:0,finish_reason:"stop",message:{role:"assistant",content:JSON.stringify({matched:true,message:"Price fell"})}}],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}),{headers:{"content-type":"application/json"}});}});
- const result=await evaluate({watch:{type:"threshold"},evaluation:{instructions:"Read the price"}},null,{records:[]},new AbortController().signal);
- assert.equal(result.matched,true);assert.equal(requests.length,1);assert.equal(requests[0].model,"fixture");assert.equal(requests[0].tools?.length??0,0);assert.ok(requests[0].response_format);
+const { createMonitorAI } = loadModule("lib/website-monitor-model.ts");
+const watch = { watch: { type: "threshold" }, evaluation: { instructions: "Read the price" } };
+function fixture(status = "completed", messageStatus = "completed") {
+  const requests = [];
+  const evaluate = createMonitorAI({
+    getApiKey: () => "synthetic-model-key",
+    getModelConfig: () => ({ model: "gpt-6.3-astra", api: "responses", baseURL: "https://model.example.com/v1" }),
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      requests.push({ url: request.url, body: await request.json() });
+      return Response.json({
+        id: "resp_fixture", object: "response", created_at: 0, status, model: "gpt-6.3-astra",
+        output: [{ type: "message", id: "msg_fixture", role: "assistant", status: messageStatus,
+          content: [{ type: "output_text", text: JSON.stringify({ matched: true, message: "Price fell" }), annotations: [] }] }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      });
+    },
+  });
+  return { requests, run: () => evaluate(watch, null, { records: [] }, new AbortController().signal) };
+}
+
+test("monitor AI uses Responses with structured output, storage disabled and zero action tools", async () => {
+  const { requests, run } = fixture();
+  assert.equal((await run()).matched, true);
+  assert.equal(requests.length, 1);
+  const { url, body } = requests[0];
+  assert.equal(url, "https://model.example.com/v1/responses");
+  assert.equal(body.model, "gpt-6.3-astra");
+  assert.equal(body.tools?.length ?? 0, 0);
+  assert.equal(body.text.format.type, "json_schema");
+  assert.equal(body.store, false);
+});
+
+test("incomplete monitor output cannot trigger notifications, even with valid JSON", async () => {
+  const { requests, run } = fixture("incomplete");
+  await assert.rejects(run, /response\.incomplete/);
+  assert.equal(requests.length, 1);
+  const unfinished = fixture("completed", "in_progress");
+  await assert.rejects(unfinished.run, /MONITOR_MODEL_INCOMPLETE/);
+  assert.equal(unfinished.requests.length, 1);
 });

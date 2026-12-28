@@ -21,20 +21,22 @@ import { BrowserRuntimeError, type BrowserProvider } from "./browser-types";
 import type { getBrowserSession, closeBrowserSession } from "./browser-runtime";
 import { createExecutionScope, continueExecutionScope, readExecutionScope, ExecutionScopeError } from "./agent-execution-scope";
 import { isBrowserResumeAcknowledgement } from "./agent-browser-resume";
-import { explicitExecutionMode, explicitRoutinePlanningRequest, isRoutineTaskConversionRequest } from "./agent-execution-intent";
+import { explicitExecutionMode, explicitRoutinePlanningRequest, isRoutinePlanningAnswer, isRoutineTaskConversionRequest } from "./agent-execution-intent";
 import { getPreviewMessageContent } from "./agent-preview";
 import { explicitBrowserCloseRequest, explicitBrowserCloseFollowup } from "./browser-lifecycle-intent";
 import { createBrowserRoutineCapture } from "./routine-capture";
+import { answerMethodPicker, methodPicker } from "./agent-method-picker";
 
 type Dependencies = {
   getSession: () => Promise<Session | null>;
   get: typeof getAgentForUser;
   execute: (agent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, tools?: Tool[], planning?: AgentPlanningContext) => Promise<AgentExecutorReply | string>;
   assessTask?: (messages: ChatMessage[], context: AssessmentContext, signal: AbortSignal) => Promise<TaskAssessment>;
+  loadMemory?: (email: string, agentId: string, signal: AbortSignal) => Promise<string>;
   getExecutionChoice?: typeof getAgentExecutionChoice;
   getActiveExecution?: typeof getAgentActiveExecution;
   browserConfigured?: (provider: BrowserProvider) => boolean;
-  getBrowserTools?: (email: string, agentId: string, mode: ExecutionMode, signal: AbortSignal) => Promise<Tool[]>;
+  getBrowserTools?: (email: string, agentId: string, mode: ExecutionMode, signal: AbortSignal, memory?: string, expectedSessionId?: string, timezone?: string) => Promise<Tool[]>;
   getBrowserSession?: typeof getBrowserSession;
   closeBrowserSession?: typeof closeBrowserSession;
   getTools?: (email: string, agentId: string, signal: AbortSignal) => Promise<Tool[] | AgentChatTools>;
@@ -144,7 +146,8 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       const selected = savedSelection && currentChoice ? { ...savedSelection, choice: currentChoice } : null;
       const planningRequest = selected ? selected.userInstructions !== undefined ? selected.userInstructions.at(-1) ?? ""
         : selected.messages.filter(message => message.role === "user").at(-1)?.content ?? "" : input.messages.at(-1)?.content ?? "";
-      const routinePlanningOnly = !editingRoutine && !stored && explicitRoutinePlanningRequest(planningRequest);
+      const routinePlanningOnly = !editingRoutine && !stored &&
+        (explicitRoutinePlanningRequest(planningRequest) || !selected && isRoutinePlanningAnswer(input.messages));
       const savedTask = !input.executionChoiceId && !editingRoutine && dependencies.getActiveExecution
         ? await dependencies.getActiveExecution(email, input.agentId) : null;
       let activeTask = parseExecutionTask(savedTask);
@@ -156,7 +159,8 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       let connectedToolsOnly: string[] | undefined;
       let recordedContext = "";
       let routinePlanningSource: string | undefined;
-      const requestedModeHint = !closeFollowup && !editingRoutine && !stored && !selected ? explicitExecutionMode(input.messages.at(-1)?.content ?? "") : undefined;
+      const target = input.browserTarget;
+      const requestedModeHint = !closeFollowup && !editingRoutine && !stored && !selected ? target?.provider ?? explicitExecutionMode(input.messages.at(-1)?.content ?? "") : undefined;
       async function reserveHistory() {
         checkStopped();
         if (!dependencies.reserveHistory) return null;
@@ -205,13 +209,24 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         // Supersede waiting work only after the current revision is reserved.
         if (!dependencies.reserveHistory) await dependencies.revokeContinuations?.(email, input.agentId);
       }
+      if (target) {
+        const live = await dependencies.getBrowserSession?.(email, input.agentId, target.provider, signal);
+        checkStopped();
+        if (!live || live.status !== "running" || live.provider !== target.provider || live.sessionId !== target.sessionId)
+          throw new AgentChatError("This browser session ended or changed. Open the current browser before sending another command.", 409, false);
+        if (closeRequest?.provider && closeRequest.provider !== target.provider)
+          throw new AgentChatError("Switch to the browser you want to close first.", 409, false);
+        executionPreference = target.provider;
+        if (activeTask?.mode !== target.provider && activeTask?.mode !== "automatic") activeTask = null;
+      }
       // Session lifecycle is an explicit user command, not a website task. A
       // browser_task invocation would start/reuse a browser and spend a model
       // turn; closing needs neither and must never resume the old objective.
       if (closeRequest) {
         if (!dependencies.closeBrowserSession) throw new AgentChatError("Browser closure is unavailable. Check Browser before continuing.", 503, false);
-        let provider = closeRequest.provider ?? (activeTask && !activeTask.connectedTools && !activeTask.methodPending && activeTask.mode !== "automatic"
+        let provider = target?.provider ?? closeRequest.provider ?? (activeTask && !activeTask.connectedTools && !activeTask.methodPending && activeTask.mode !== "automatic"
           ? activeTask.mode : executionPreference === "steel" || executionPreference === "playwright" ? executionPreference : undefined);
+        let expectedSessionId = target?.sessionId;
         try {
           if (!provider) {
             if (!dependencies.getBrowserSession) throw new AgentChatError("The current browser could not be identified. Specify Cloud Steel or Local Playwright.", 503, false);
@@ -230,11 +245,13 @@ export function createAgentChatHandler(dependencies: Dependencies) {
             }
             if (candidates.length > 1) return await respond({ response: "Both Cloud Steel and Local Playwright have active sessions. Send “Close the Cloud Steel browser” or “Close the Local Playwright browser” to choose which one to close." });
             provider = candidates[0]?.provider;
+            // Another tab can replace this browser before we acquire the close lease.
+            expectedSessionId = candidates[0]?.sessionId ?? undefined;
           }
           if (provider) {
             checkStopped();
             dispatched = true;
-            const closed = await dependencies.closeBrowserSession(email, input.agentId, provider, signal);
+            const closed = await dependencies.closeBrowserSession(email, input.agentId, provider, signal, expectedSessionId);
             executionCompleted = true;
             checkStopped();
             if (closed.provider !== provider || closed.status !== "stopped" || closed.sessionId !== null || closed.viewerUrl !== null ||
@@ -260,6 +277,19 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       // whether it continues this task or starts a new authorized scope.
       if (activeTask && !stored && !selected && !editingRoutine && !routinePlanningOnly) await recordContext({ ...activeTask,
         pendingInstructions: [...(activeTask.pendingInstructions ?? []), input.messages.at(-1)!.content] });
+      if (savedHistory && !target && !input.executionChoiceId && !input.steeringRequestId && !stored && !editingRoutine && !activeTask && !routinePlanningOnly && !closeRequest) {
+        try {
+          const answer = answerMethodPicker(savedHistory, dependencies.browserConfigured);
+          if (answer?.reply) return await respond(answer.reply);
+          if (answer?.task) {
+            executionTask = answer.task;
+            executionPreference = answer.task.mode;
+          }
+        } catch (error) {
+          if (!(error instanceof ExecutionScopeError)) throw error;
+          throw new AgentChatError(EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, 409, false);
+        }
+      }
       if (input.executionChoiceId) {
         if (!selected || !input.executionMode || selected.retryMode && selected.retryMode !== input.executionMode || !selected.choice.options.some(option => option.id === input.executionMode && option.available))
           throw Object.assign(new AgentChatError(EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, 409, false), { code: "EXECUTION_CHOICE_UNAVAILABLE" });
@@ -338,7 +368,10 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         consumed = true;
         stored = taken;
       }
-      const messages = selected ? [...selected.messages, { role: "assistant" as const, content: "Choose a method before this task starts." }, { role: "user" as const, content: executionSelectionText(input.executionMode!) }] : stored?.messages ?? (closeFollowup
+      const messages = selected ? savedHistory
+        ? savedHistory.messages.filter(message => !message.source).map(message => ({ role: message.role, content: getPreviewMessageContent(message) }))
+        : [...selected.messages, { role: "assistant" as const, content: "Choose a method before this task starts." }, { role: "user" as const, content: executionSelectionText(input.executionMode!) }]
+        : stored?.messages ?? (closeFollowup
         ? [...input.messages.slice(0, -1), { role: "assistant" as const, content: browserClosureResponse! }, { role: "user" as const, content: closeFollowup.remainingTask }]
         : input.messages);
       if (stored && activeTask?.workflow === "tools") {
@@ -349,8 +382,15 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       }
       const connectionReply = !routinePlanningOnly && !stored && !editingRoutine && catalog ? explicitConnectionReply(messages.at(-1)!.content, catalog, readiness) : null;
       if (connectionReply) return await respond(connectionReply);
+      // Reservation archives displaced turns. Load once afterwards and keep
+      // reference data out of the current messages, tool permissions and scope.
+      checkStopped();
+      const memory = await dependencies.loadMemory?.(email, input.agentId, signal);
+      checkStopped();
       if (dependencies.assessTask && !routinePlanningOnly && !editingRoutine && !selected && !executionTask) {
         const assessment = closeFollowup ? { kind: "task" as const, summary: closeFollowup.remainingTask, matchingTools: [], prefersConnectedTools: true, requiresBrowser: false } : await dependencies.assessTask(messages, { tools, catalog, readiness,
+          ...(memory ? { memory } : {}),
+          ...(target && !closeFollowup ? { liveBrowser: target.provider } : {}),
           ...(executionPreference ? { executionPreference } : {}),
           browserAvailability: { playwright: dependencies.browserConfigured?.("playwright") ?? false, steel: dependencies.browserConfigured?.("steel") ?? false },
           ...(input.steeringRequestId ? { steering: true } : {}), ...(activeTask ? { activeTask } : {}) }, signal);
@@ -359,7 +399,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
           const continuing = Boolean(activeTask && (stored || assessment.continuesTask === true));
           const pendingMode = continuing ? activeTask!.pendingInstructions?.map(explicitExecutionMode).findLast(mode => mode !== undefined) : undefined;
           const requestedMode = requestedModeHint ?? assessment.requestedMode ?? (assessment.prefersConnectedTools ? undefined : pendingMode);
-          const workflow = assessment.prefersConnectedTools === true && (!requestedMode || assessment.requiresBrowser === true)
+          const workflow = target && !closeFollowup ? undefined : assessment.prefersConnectedTools === true && (!requestedMode || assessment.requiresBrowser === true)
             ? assessment.requiresBrowser === true ? "browser_and_tools" : "tools"
             : continuing && !requestedMode ? activeTask!.workflow : undefined;
           if (browserSelected && workflow) {
@@ -404,22 +444,17 @@ export function createAgentChatHandler(dependencies: Dependencies) {
               throw new AgentChatError("This task's complete instructions are unavailable or too long. Start a new conversation with its complete current requirements.", 409, false);
             }
           }
-          else return await respond({ response: "How should I carry out this task? Choose a method before I start.", executionChoice: {
-            id: randomUUID(), summary: assessment.summary, timezone: stored?.timezone ?? input.timezone,
+          else return await respond(methodPicker({
+            summary: assessment.summary, timezone: stored?.timezone ?? input.timezone,
             ...(continuedScope ? { scope: continuedScope } : {}),
-            options: [
-              { id: "automatic", label: "Act automatically", description: "Let the agent choose suitable connected tools or an available browser and work autonomously.", available: true },
-              { id: "playwright", label: "Local Playwright", description: "Use a browser window on the computer running this app. You can take over there for website login.", available: dependencies.browserConfigured?.("playwright") ?? false,
-                ...(!dependencies.browserConfigured?.("playwright") ? { unavailableReason: "Local Playwright is not enabled on this app server. Enable it in local setup to use this option." } : {}) },
-              { id: "steel", label: "Cloud Steel", description: "Use a cloud browser with a live view. You can take over in the browser for website login.", available: dependencies.browserConfigured?.("steel") ?? false,
-                ...(!dependencies.browserConfigured?.("steel") ? { unavailableReason: "Cloud Steel needs its server API key before you can select it." } : {}) },
-            ],
-          } });
+          }, dependencies.browserConfigured));
         }
       }
       checkStopped();
       if (executionTask) await recordContext(executionTask);
-      const browserTools = executionTask && executionTask.workflow !== "tools" && !connectedToolsOnly && dependencies.getBrowserTools ? await dependencies.getBrowserTools(email, input.agentId, executionTask.mode, signal) : [];
+      const timezone = selected?.timezone ?? stored?.timezone ?? input.timezone;
+      const browserTools = executionTask && executionTask.workflow !== "tools" && !connectedToolsOnly && dependencies.getBrowserTools
+        ? await dependencies.getBrowserTools(email, input.agentId, executionTask.mode, signal, memory, target?.sessionId, timezone) : [];
       const browserAvailability = dependencies.browserConfigured ? {
         playwright: dependencies.browserConfigured("playwright"), steel: dependencies.browserConfigured("steel"),
       } : undefined;
@@ -429,7 +464,8 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       checkStopped();
       dispatched = true;
       const result = await dependencies.execute({ name: savedAgent.name, description: savedAgent.description }, messages, signal, authorizedTools,
-        routinePlanningOnly || catalog || editingRoutine || executionTask || browserAvailability ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone: selected?.timezone ?? stored?.timezone ?? input.timezone,
+        memory || routinePlanningOnly || catalog || editingRoutine || executionTask || browserAvailability ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone,
+          ...(memory ? { memory } : {}),
           ...(routinePlanningOnly ? { routinePlanningOnly: true, ...(routinePlanningSource ? { routinePlanningSource } : {}) } : {}),
           ...(browserAvailability ? { browserAvailability } : {}),
           ...(executionTask ? { executionTask } : {}),
@@ -449,7 +485,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       // Only the checked adapter receipt and this task's original scope can seed
       // a reusable method. Preserve them before mixed work advances to tools.
       if (executionTask?.scope && !routinePlanningOnly && !editingRoutine && !reply.routine && !reply.interaction && !reply.browserLogin && !reply.suggestedTools?.length && !awaitingBrowserInput) {
-        const capture = createBrowserRoutineCapture(browserTaskReceipt, executionTask.scope, selected?.timezone ?? stored?.timezone ?? input.timezone);
+        const capture = createBrowserRoutineCapture(browserTaskReceipt, executionTask.scope, timezone);
         if (capture) finalReply.routineCapture = capture;
       }
       if (browserWorkflowComplete && executionTask?.workflow === "browser_and_tools") {

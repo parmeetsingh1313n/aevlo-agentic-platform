@@ -81,6 +81,7 @@ test("automatic or unset method closes only a sole active owner-scoped session",
     assert.equal(f.calls.inspect.length, 2);
     assert.ok(f.calls.inspect.every(args => args[0] === owner && args[1] === agentId));
     assert.equal(f.calls.close.length, 1); assert.equal(f.calls.close[0][2], target);
+    assert.equal(f.calls.close[0][4], `${target}-owned`, "Close must stay bound to the inspected session");
     assert.equal(f.calls.model.length, 0);
   }
 });
@@ -103,6 +104,7 @@ test("unconfirmed creations and pending-close identities can be closed without a
       session(provider, provider === "steel" ? status : "stopped", provider === "steel" ? { sessionId } : {}) });
     assert.equal((await f.handler(request(input()))).status, 200);
     assert.equal(f.calls.close.length, 1); assert.equal(f.calls.close[0][2], "steel");
+    assert.equal(f.calls.close[0][4], sessionId ?? undefined, "Retry Close must retain the pending session identity");
   }
 });
 

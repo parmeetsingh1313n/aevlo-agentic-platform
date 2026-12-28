@@ -4,19 +4,22 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { eq, sql } from "drizzle-orm";
 import { loadModule } from "./helpers/load-ts-module.mjs";
+import { exerciseBrowserSummaries } from "./helpers/browser-summary-database.mjs";
 
 const enabled = process.env.AEVLO_CHAT_HISTORY_DATABASE_TEST === "1";
 if (enabled) { const { default: env } = await import("@next/env"); env.loadEnvConfig(process.cwd(), true); }
 const schema = loadModule("db/schema.ts"), history = loadModule("db/agent-chat-history.ts");
 const continuations = loadModule("db/agent-continuations.ts");
-const { parseChatHistorySnapshot, HISTORY_RETENTION_MS, CHAT_PENDING_TIMEOUT_MS, EXECUTION_CHOICE_TIMEOUT_MS, EXECUTION_CHOICE_UNAVAILABLE_MESSAGE } = loadModule("lib/agent-chat-history.ts");
+const { parseChatHistorySnapshot, CHAT_PENDING_TIMEOUT_MS, EXECUTION_CHOICE_TIMEOUT_MS, EXECUTION_CHOICE_UNAVAILABLE_MESSAGE } = loadModule("lib/agent-chat-history.ts");
 const { getPreviewMessageContent } = loadModule("lib/agent-preview.ts");
 const { executionLabels, executionSelectionText } = loadModule("lib/agent-execution-choice.ts");
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("installed chat migration preserves ownership, cancellation fences, reloads, revision locks, routine results and retention", {
   skip: !enabled && "Set AEVLO_CHAT_HISTORY_DATABASE_TEST=1 to verify the configured PostgreSQL database.",
-  timeout: 180_000,
+  // The isolated migration chain and summary lifecycle make hundreds of
+  // sequential round trips on remote PostgreSQL. Individual SQL stays bounded.
+  timeout: 420_000,
 }, async (t) => {
   assert.ok(process.env.DATABASE_URL);
   const diagnostic = process.env.AEVLO_CHAT_HISTORY_DATABASE_DIAGNOSTICS === "1";
@@ -61,6 +64,8 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
     await transaction.execute(sql.raw(`SET LOCAL search_path TO "${namespace}"`));
     await transaction.execute(sql.raw("SET LOCAL statement_timeout TO '15s'"));
     for (const statement of statements) await transaction.execute(sql.raw(statement));
+    mark("browser-session-summaries");
+    await exerciseBrowserSummaries(transaction);
     mark("seed-and-basic-history");
     await transaction.insert(schema.users).values({ email });
     await transaction.insert(schema.agentConfig).values([{ agentId, userEmail: email, name: "Chat fixture", agentImage: "fixture" },
@@ -88,7 +93,7 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
     assert.equal((await history.getAgentChatHistory(email, otherAgent, now, transaction)).messages.length, 0);
     mark("execution-choice-retries");
     const scopedChoice = { id: randomUUID(), summary: "Read current availability using the earlier dates and budget.", timezone: "Asia/Kolkata",
-      options: ["automatic", "playwright", "firecrawl"].map((id) => ({ id, label: executionLabels[id], description: `Use ${executionLabels[id]}.`, available: true })) };
+      options: ["automatic", "playwright", "steel"].map((id) => ({ id, label: executionLabels[id], description: `Use ${executionLabels[id]}.`, available: true })) };
     const olderChoice = { ...scopedChoice, id: randomUUID() };
     const saved = (id, role, text, changes = {}) => ({ id, role, text, example: false, createdAt: now.toISOString(), ...changes });
     const previousInstructions = "Dates are January 20-22 and the budget is $500. Send the earlier approved message.";
@@ -135,7 +140,7 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
     const choiceUnavailable = e => e instanceof history.ExecutionChoiceUnavailable && e.status === 409 && e.retryable === false &&
       e.code === "EXECUTION_CHOICE_UNAVAILABLE" && e.message === EXECUTION_CHOICE_UNAVAILABLE_MESSAGE;
     const revisionConflict = e => e instanceof history.ChatHistoryConflict && e.status === 409 && e.code === undefined;
-    await assert.rejects(history.reserveAgentChatTurn(email, { ...retrySelection, executionMode: "firecrawl" }, now, transaction), choiceUnavailable);
+    await assert.rejects(history.reserveAgentChatTurn(email, { ...retrySelection, executionMode: "steel" }, now, transaction), choiceUnavailable);
     await assert.rejects(history.reserveAgentChatTurn(email, { ...retrySelection, historyRevision: chosen.history.revision }, now, transaction), revisionConflict);
     await assert.rejects(history.reserveAgentChatTurn(email, { agentId: otherAgent, timezone: "UTC", historyRevision: safelyFailed.revision, requestId: randomUUID(),
       messages: safelyFailed.messages.filter(m => !m.source).map(m => ({ role: m.role, content: getPreviewMessageContent(m) })) }, now, transaction), e => e.status === 409,
@@ -232,6 +237,11 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
       messages: [...model, { role: "user", content: "Use the notes." }] }, now, transaction);
     const cleared = await history.clearAgentChatHistory(email, agentId, next.history.revision, now, transaction);
     assert.equal(cleared.messages.length, 0);
+    const archived = await history.getAgentChatArchive(email, agentId, undefined, transaction);
+    assert.equal(archived.messages.length, 4);
+    assert.equal(archived.messages.at(-1).content, userText);
+    assert.equal((await history.getAgentChatArchive("other@example.invalid", agentId, undefined, transaction)).messages.length, 0);
+    assert.equal((await history.appendRoutineChatResult(email, agentId, runId, "Duplicate", "Brief", now, transaction)).messages.length, 0);
     assert.equal((await history.finishAgentChatTurn(email, agentId, secondId, { response: "Late reply" }, now, transaction)).messages.length, 0,
       "A cleared generation must never be resurrected by an old worker reply.");
     await assert.rejects(history.clearAgentChatHistory(email, agentId, next.history.revision, now, transaction), (e) => e.status === 409);
@@ -287,15 +297,18 @@ test("installed chat migration preserves ownership, cancellation fences, reloads
     const failed = await history.failAgentChatTurn(email, agentId, retryId, "Provider unavailable before dispatch.", true, now, transaction);
     const retry = await history.reserveAgentChatTurn(email, { ...input, historyRevision: failed.revision, requestId: randomUUID() }, now, transaction);
     assert.equal(retry.history.messages.length, 1, "A safe retry preserves one user message.");
-    const cleanupTime = new Date(now.getTime() + HISTORY_RETENTION_MS + 1);
-    assert.equal(await history.pruneAgentChatHistories(cleanupTime, transaction), 1, "Cleanup must execute its real timestamp query and scrub the expired payload.");
-    const expired = await history.getAgentChatHistory(email, agentId, cleanupTime, transaction);
-    assert.equal(expired.messages.length, 0); assert.equal(expired.error, "");
+    const cleanupTime = new Date("2040-01-10T12:00:00Z");
+    assert.equal(await history.recoverStaleAgentChatRequests(cleanupTime, transaction), 1);
+    const restored = await history.getAgentChatHistory(email, agentId, cleanupTime, transaction);
+    assert.equal(restored.messages.length, 1); assert.equal(restored.messages[0].text, userText);
+    assert.equal(restored.pending, false); assert.equal(restored.retryable, false);
+    assert.ok((await history.getAgentChatArchive(email, agentId, undefined, transaction)).messages.length >= 4);
     const rows = await transaction.select().from(schema.agentChatHistory).where(eq(schema.agentChatHistory.agentId, agentId));
     assert.equal(rows.length, 1); assert.equal(rows[0].lastReply, null); assert.equal(rows[0].lastRequestId, null);
-    assert.notEqual(expired.revision, initial.revision);
+    assert.notEqual(restored.revision, initial.revision);
     await transaction.delete(schema.agentConfig).where(eq(schema.agentConfig.agentId, agentId));
     assert.equal((await transaction.select().from(schema.agentChatHistory).where(eq(schema.agentChatHistory.agentId, agentId))).length, 0);
+    assert.equal((await transaction.select().from(schema.agentChatArchive).where(eq(schema.agentChatArchive.agentId, agentId))).length, 0);
     throw rollback;
   }), (error) => error === rollback);
   mark("rollback-verification");

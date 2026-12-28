@@ -9,7 +9,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 const filename = resolve("db/agent-browsers.ts"), nativeRequire = createRequire(filename), target = { exports: {} };
 const schema = loadModule("db/schema.ts");
-runInNewContext(ts.transpileModule(readFileSync(filename,"utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: target, exports: target.exports, require: name => name === "server-only" ? {} : name === "@/db" ? { db: {}, ...schema } : name.startsWith("@/lib/") ? loadModule(`${name.slice(2)}.ts`) : nativeRequire(name), process, Error }, { filename });
+runInNewContext(ts.transpileModule(readFileSync(filename,"utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: target, exports: target.exports, require: name => name === "server-only" ? {} : name === "@/db" ? { db: {}, ...schema } : name.startsWith("@/") ? loadModule(`${name.slice(2)}.ts`) : nativeRequire(name), process, Error }, { filename });
 const timestamp = new Date("2026-12-06T10:00:00Z"), email = "owner@example.test", agent = "12345678-1234-4234-8234-123456789abc";
 function database(results = [{ agentId: agent }]) {
   const calls = [], dialect = new PgDialect();

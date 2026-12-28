@@ -1,4 +1,5 @@
 import { isAgentId } from "./agent-validation";
+import { browserTargetSchema } from "./browser-types";
 import { getPreviewMessageContent, MAX_ASSISTANT_MESSAGE_LENGTH, MAX_CHAT_HISTORY_LENGTH, MAX_PREVIEW_MESSAGES, MAX_PREVIEW_MESSAGE_LENGTH, type PreviewMessage } from "./agent-preview";
 import { parseAgentInteraction } from "./agent-interaction";
 import { parseDisplaySuggestions, parseRoutineProposal } from "./agent-routine";
@@ -7,8 +8,8 @@ import { parseRoutineEditFeedback } from "./agent-routine-feedback";
 import { parseBrowserRoutineCapture } from "./routine-capture";
 import { executionModeSchema, historicalExecutionModeSchema, isRetiredExecutionMode, executionSelectionText, parseExecutionChoice, parseExecutionTask, parseHistoricalExecutionChoice, parseHistoricalExecutionTask, type HistoricalExecutionTask, type HistoricalExecutionMode, type ExecutionMode } from "./agent-execution-choice";
 import { parseHistoricalBrowserLoginChallenge } from "./browser-login-types";
+import { createExecutionScope, ExecutionScopeError } from "./agent-execution-scope";
 
-export const HISTORY_RETENTION_MS = 3 * 24 * 60 * 60_000;
 export const CHAT_PENDING_TIMEOUT_MS = 23 * 60_000;
 export const EXECUTION_CHOICE_TIMEOUT_MS = 30 * 60_000;
 export const EXECUTION_CHOICE_UNAVAILABLE_MESSAGE = "This method choice is no longer available. Start a new conversation and resend your full task to choose a method again.";
@@ -21,6 +22,8 @@ export function isExecutionChoiceExpired(message: PreviewMessage, now = Date.now
   return !Number.isFinite(age) || age < 0 || age >= EXECUTION_CHOICE_TIMEOUT_MS;
 }
 export type SavedChatMessage = PreviewMessage & { createdAt: string; executionPreference?: HistoricalExecutionMode; executionContext?: HistoricalExecutionTask; source?: { type: "routine"; runId: string; name: string } };
+export type ArchivedChatMessage = { id: number; role: "user" | "assistant"; content: string; createdAt: string; routineName: string | null };
+export type ChatArchivePage = { messages: ArchivedChatMessage[]; nextCursor: number | null };
 export type ChatHistorySnapshot = {
   revision: string;
   messages: SavedChatMessage[];
@@ -97,6 +100,8 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     const executionContext = m.executionContext === undefined ? undefined : parseHistoricalExecutionTask(m.executionContext);
     const executionPreference = m.executionPreference === undefined ? undefined : historicalExecutionModeSchema.safeParse(m.executionPreference);
     const browserLogin = m.browserLogin === undefined ? undefined : parseHistoricalBrowserLoginChallenge(m.browserLogin);
+    const target = browserTargetSchema.optional().safeParse(m.browserTarget);
+    if (!target.success || target.data && m.role !== "user") return null;
     if (interaction === null || routine === null || routineCapture === null || suggestedTools === null || routineEditFeedback === null || executionChoice === null || executionTask === null || executionContext === null || executionPreference && !executionPreference.success || browserLogin === null ||
       routineCapture && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice || browserLogin || m.source) ||
       browserLogin && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice) ||
@@ -117,6 +122,7 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
       expected = m.role === "user" ? "assistant" : "user";
     }
     const message: SavedChatMessage = { id: m.id as number, role: m.role as "user" | "assistant", text: m.text, example: false, createdAt: m.createdAt,
+      ...(target.data ? { browserTarget: target.data } : {}),
       ...(m.automatic ? { automatic: true } : {}), ...(routineEditFeedback ? { routineEditFeedback } : {}),
       ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(routineCapture ? { routineCapture } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(executionTask ? { executionTask } : {}), ...(executionContext ? { executionContext } : {}), ...(executionPreference?.success ? { executionPreference: executionPreference.data } : {}), ...(browserLogin ? { browserLogin } : {}), ...(source ? { source } : {}) };
     length += getPreviewMessageContent(message).length;
@@ -131,27 +137,41 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     ...(item.editRoutineId ? { editRoutineId: item.editRoutineId as string } : {}), ...(waitingForTools ? { waitingForTools } : {}) };
 }
 
-/** Retain complete turns and standalone routine outputs, never an orphan reply. */
-export function retainChatMessages(messages: SavedChatMessage[], now: Date): SavedChatMessage[] {
-  const cutoff = now.getTime() - HISTORY_RETENTION_MS;
-  const groups: SavedChatMessage[][] = [];
-  let current: SavedChatMessage[] | null = null;
+/** Bound only the active context. The caller saves every displaced turn before replacing it. */
+export function splitChatMessages<T extends PreviewMessage>(messages: T[], reserveReply = false) {
+  const groups: T[][] = [];
+  let current: T[] | null = null;
   for (const message of messages) {
     if (message.source) groups.push([message]);
     else if (message.role === "user") { current = [message]; groups.push(current); }
     else if (current) { current.push(message); current = null; }
+    else groups.push([message]);
   }
-  const retained = groups.filter((group) => group.some((m) => Date.parse(m.createdAt) > cutoff));
-  let count = retained.reduce((sum, group) => sum + group.length, 0);
-  let length = retained.reduce((sum, group) => sum + group.reduce((s, m) => s + getPreviewMessageContent(m).length, 0), 0);
-  while (retained.length && (count > MAX_PREVIEW_MESSAGES || length > MAX_CHAT_HISTORY_LENGTH)) {
-    // A background result can arrive while a user request is pending. Keep
-    // that unanswered message even when many routine results fill the document.
-    const lastUser = messages.findLast(message => message.role === "user" && !message.source);
-    const removable = retained.findIndex((group) => !(group.length === 1 && group[0].id === lastUser?.id));
-    if (removable < 0) break;
-    const [removed] = retained.splice(removable, 1); count -= removed.length;
-    length -= removed.reduce((sum, m) => sum + getPreviewMessageContent(m).length, 0);
+  // Background results must never displace a pending request or its latest reply.
+  const latestTurn = groups.findLast(group => group[0].role === "user");
+  const archive = new Set<T>();
+  const maxMessages = MAX_PREVIEW_MESSAGES - (reserveReply ? 1 : 0);
+  const maxLength = MAX_CHAT_HISTORY_LENGTH - (reserveReply ? MAX_ASSISTANT_MESSAGE_LENGTH : 0);
+  let length = messages.reduce((total, message) => total + getPreviewMessageContent(message).length, 0);
+  const fitsExecutionScope = () => {
+    const instructions = messages.filter(message => !archive.has(message) && message.role === "user" && !message.automatic && !message.routineEditFeedback)
+      .map(message => message.text);
+    if (!instructions.length) return true;
+    try {
+      createExecutionScope(instructions);
+      return true;
+    } catch (error) {
+      if (error instanceof ExecutionScopeError) return false;
+      throw error;
+    }
+  };
+  for (const group of groups) {
+    if (messages.length - archive.size <= maxMessages && length <= maxLength && fitsExecutionScope()) break;
+    if (group === latestTurn) continue;
+    for (const message of group) {
+      archive.add(message);
+      length -= getPreviewMessageContent(message).length;
+    }
   }
-  return retained.flat().sort((a, b) => a.id - b.id);
+  return { active: messages.filter(message => !archive.has(message)), archived: messages.filter(message => archive.has(message)) };
 }

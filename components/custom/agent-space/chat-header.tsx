@@ -1,5 +1,6 @@
 "use client";
-import { CalendarClock, Globe, PanelRight, Play, Plus } from "lucide-react";
+import { CalendarClock, Globe, PanelRight, PanelRightClose, Play, SquarePen } from "lucide-react";
+import styles from "./agent-space.module.css";
 import { useBrowser } from "./browser-provider";
 import { Button } from "@/components/ui/button";
 import type { AgentDraft } from "@/lib/agent-preview";
@@ -13,6 +14,7 @@ export function ChatHeader({
   onConfigure,
   onSchedule,
   busy = false,
+  wideChat = false,
 }: {
   agent: AgentDraft;
   dirty: boolean;
@@ -22,12 +24,16 @@ export function ChatHeader({
   onConfigure: () => void;
   onSchedule: () => void;
   busy?: boolean;
+  wideChat?: boolean;
 }) {
   const browser = useBrowser();
+  const live = browser && (browser.browser?.status === "running" ? browser.provider :
+    browser.states.steel.session?.status === "running" ? "steel" :
+    browser.states.playwright.session?.status === "running" ? "playwright" : null);
   return (
-    <header className="flex min-h-20 shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4 sm:px-7">
+    <header className={styles.chatHeader}>
       <div className="flex min-w-0 items-center gap-3">
-        <AgentAvatar src={agent.agentImage} />
+        <AgentAvatar src={agent.agentImage} size={40} />
         <div className="min-w-0">
           <h1
             className="truncate font-heading text-xl font-semibold tracking-[-0.02em] sm:text-[22px]"
@@ -35,19 +41,18 @@ export function ChatHeader({
           >
             {agent.name}
           </h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {dirty ? "Unsaved profile changes" : "Saved agent"}{" "}
-            <span aria-hidden="true" className="mx-1">
-              ·
-            </span>{" "}
-            Conversation
+          <p className={styles.presence} data-active={active}>
+            {dirty ? "Unsaved profile changes" : !active ? "Chat paused" : busy ? "Working…" : "Ready"}
           </p>
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-        {browser && <Button variant="ghost" size="icon-lg" onClick={() => browser.setOpen(true)} aria-label="Open agent browser" title="Open agent browser"><Globe /></Button>}
+        {browser && <Button variant="ghost" size="icon-lg" className={styles.browserLink} data-running={Boolean(live)} onClick={() => {
+          if (live) browser.inspect(live);
+          browser.setOpen(true);
+        }} aria-label="Open agent browser" title={live ? "View live browser" : "Open agent browser"}><Globe /><span>{live ? "Live" : "Browser"}</span></Button>}
         {!active && <Button variant="ghost" size="icon-lg" onClick={onToggle} disabled={busy} aria-label="Resume chat" title="Resume chat"><Play /></Button>}
-        <Button variant="outline" size="sm" onClick={onSchedule} aria-label="Schedule routine" className="gap-1.5">
+        <Button variant="outline" size="sm" onClick={onSchedule} aria-label="Schedule routine" title="Schedule routine" className={styles.scheduleButton}>
           <CalendarClock aria-hidden="true" /><span>Schedule routine</span>
         </Button>
         <Button
@@ -56,18 +61,19 @@ export function ChatHeader({
           onClick={onClear}
           disabled={busy}
           aria-label="New conversation"
-          title="New conversation — clears this agent’s saved chat"
+          title="New conversation — earlier chats stay available as context and in History"
         >
-          <Plus />
+          <SquarePen />
         </Button>
         <Button
           variant="outline"
           size="icon-lg"
           onClick={onConfigure}
-          className="xl:hidden"
+          className={styles.configureButton}
+          title="Toggle agent configuration"
           aria-label="Open agent configuration"
         >
-          <PanelRight />
+          {wideChat ? <PanelRight /> : <PanelRightClose />}
         </Button>
       </div>
     </header>

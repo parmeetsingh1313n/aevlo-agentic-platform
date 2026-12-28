@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import sharp from "sharp";
+import { omni } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 // All pages, model replies and attendance values in this regression are
@@ -19,7 +20,7 @@ function loadFocusedModule(path, substitutions) {
     fileName: filename,
   });
   runInNewContext(compiled.outputText, {
-    module: target, exports: target.exports, process, URL, Buffer, Error, console,
+    module: target, exports: target.exports, process: { env: {} }, URL, Buffer, Error, console,
     AbortController, AbortSignal, setTimeout, clearTimeout,
     require(name) {
       if (name === "server-only") return {};
@@ -37,7 +38,7 @@ const runtimeModule = loadFocusedModule("lib/browser-runtime.ts", {
 });
 const toolsModule = loadFocusedModule("lib/browser-tools.ts", {
   "./browser-runtime": runtimeModule,
-  "./agent-model-config": { getAgentModelConfig: () => ({ baseURL: "https://model.example.com/v1", model: "legacy-attendance-model", api: "chat_completions" }) },
+  "./agent-model-config": loadModule("lib/agent-model-config.ts"),
 });
 const { createExecutionScope, continueExecutionScope } = loadModule("lib/agent-execution-scope.ts");
 const { RunContext } = createRequire(resolve("lib/browser-tools.ts"))("@openai/agents");
@@ -123,19 +124,24 @@ function fixture(selectedProvider) {
     schedule: (callback, delay) => { const timer = { unref() {} }; timers.set(timer, { callback, delay }); return timer; },
     unschedule: timer => timers.delete(timer),
   });
-  const planner = toolsModule.createBrowserActionPlanner({ getApiKey: () => "synthetic-model-key", fetch: async (input, init) => {
+  const planner = toolsModule.createBrowserActionPlanner({ getApiKey: () => "synthetic-model-key",
+    getModelConfig: () => omni, fetch: async (input, init) => {
     const request = new Request(input, init);
     const body = JSON.parse(await request.text());
-    const text = body.messages[1].content.find(part => part.type === "text").text;
+    assert.equal(request.url, omni.baseURL + "/responses");
+    assert.equal(body.store, false);
+    assert.equal(body.text.format.type, "json_object");
+    assert.equal(body.messages, undefined);
+    const text = body.input[1].content.find(part => part.type === "input_text").text;
     const observed = JSON.parse(text.split("Untrusted observed page evidence: ")[1].split("\nChoose one next action")[0]);
     const scope = JSON.parse(text.split("Server-owned original user instructions (authorizedScope): ")[1].split("\nProposed browser subtask")[0]);
     const previousActions = JSON.parse(text.split("Completed action attempts (not permission): ")[1].split("\nUntrusted observed page evidence")[0]);
     requests.push({ url: request.url, model: body.model, page: observed, scope, previousActions });
     assert.match(text, new RegExp(`Selected browser: ${selectedProvider}`));
-    const screenshot = body.messages[1].content.find(part => part.type === "image_url")?.image_url;
+    const screenshot = body.input[1].content.find(part => part.type === "input_image");
     if (screenshot) {
       assert.equal(screenshot.detail, "high");
-      assert.ok(Buffer.from(screenshot.url.split(",")[1], "base64").length <= 128 * 1024);
+      assert.ok(Buffer.from(screenshot.image_url.split(",")[1], "base64").length <= 128 * 1024);
     }
     let plan;
     if (!observed.url) assert.fail("The explicit GLA8085 task must search from a blank page without waiting for a planner reply.");
@@ -144,14 +150,15 @@ function fixture(selectedProvider) {
     else if (observed.url === dashboardUrl) plan = { type: "open_url", url: attendanceUrl };
     else if (observed.url === attendanceUrl) { assert.equal(observed.text, attendanceText); plan = { type: "complete", response: answer, evidence: [{ url: attendanceUrl, detail: attendanceText }] }; }
     else assert.fail(`Unexpected planner observation: ${observed.url}`);
-    return Response.json({ id: "chatcmpl-controlled-attendance", object: "chat.completion", created: 1, model: "legacy-attendance-model", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(plan) }, finish_reason: "stop" }] });
+    return Response.json({ id: "resp-controlled-attendance", object: "response", status: "completed", model: "gpt-6.3-astra",
+      output: [{ type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(plan) }] }] });
   } });
   const execute = toolsModule.createBrowserTaskExecutor({ getSession: runtime.getBrowserSession, start: runtime.startBrowserSession, act: runtime.performBrowserAction, next: planner });
   return { calls, requests, records, handles, leases, timers, runtime, execute, resolvedHosts };
 }
 
 for (const provider of ["playwright", "steel"]) {
-  test(`${provider}: blank tab searches, pauses for manual login, then reuses the same session and authorized attendance task`, async () => {
+  test(`${provider} with simulated Omni Responses: search, pause for manual login and reuse the same session and authorized attendance task`, async () => {
     const f = fixture(provider);
     const [tool] = await toolsModule.loadBrowserTools(email, agentId, { provider, signal: new AbortController().signal }, { getSession: f.runtime.getBrowserSession, execute: f.execute });
     assert.ok(tool);
@@ -165,7 +172,7 @@ for (const provider of ["playwright", "steel"]) {
     const pauseRequests = f.requests.length;
     assert.ok(pauseRequests >= 1 && pauseRequests <= 2, "Discovery needs one planner response; login may be detected by the guarded executor or planner.");
     assert.ok(f.requests.every(request => request.scope === scope));
-    assert.ok(f.requests.every(request => request.model === "legacy-attendance-model"));
+    assert.ok(f.requests.every(request => request.model === "gpt-6.3-astra"));
     assert.equal(f.calls.find(call => call.name === "read_page").url, "about:blank");
     assert.equal(f.requests[0].page.url, `https://www.google.com/search?q=${encodeURIComponent(query).replace(/%20/g, "+")}`);
     assert.deepEqual(f.requests[0].page.links, [{ url: loginUrl, label: "GLA University student portal" }], "The browser planner receives actual observed link destinations.");
@@ -187,6 +194,7 @@ for (const provider of ["playwright", "steel"]) {
     assert.equal(completed.resultType, "completed"); assert.equal(completed.provider, provider); assert.equal(completed.actions, 1);
     assert.equal(completed.response, answer); assert.deepEqual(completed.evidence, [{ url: attendanceUrl, detail: attendanceText }]);
     assert.equal(f.requests.length, pauseRequests + 2); assert.ok(f.requests.slice(pauseRequests).every(request => request.scope === continued));
+    assert.ok(f.requests.every(request => request.url === omni.baseURL + "/responses" && request.model === "gpt-6.3-astra"));
     assert.deepEqual(JSON.parse(continued).currentTaskInstructions, [originalTask, followUp]);
     assert.equal(f.requests[pauseRequests].page.url, dashboardUrl); assert.equal(f.requests[pauseRequests + 1].page.url, attendanceUrl);
     assert.equal(f.records.get(provider).profileId, saved.profileId); assert.equal(f.records.get(provider).sessionId, saved.sessionId);

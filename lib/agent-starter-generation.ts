@@ -1,6 +1,6 @@
 import "server-only";
 import OpenAI from "openai";
-import { getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
+import { getAgentApiKey, getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
 import { checkedResponsesText } from "./agent-model-output";
 import { createModelRetryFetch } from "./model-request-retry";
 import { DEFAULT_AGENT_STARTERS, hasAgentStarterContext, parseAgentStarters, type AgentStarter, type AgentStarterDetails } from "./agent-starters";
@@ -37,10 +37,9 @@ export function createAgentStarterGenerator(options: {
     let apiKey: string | undefined;
     let config: AgentModelConfig;
     try {
-      apiKey = options.getApiKey ? options.getApiKey()?.trim()
-        : process.env.AGENT_API_KEY?.trim() || process.env.NEW_API_KEY?.trim();
-      if (!apiKey) return fallback();
       config = (options.getModelConfig ?? getAgentModelConfig)();
+      apiKey = options.getApiKey ? options.getApiKey()?.trim() : getAgentApiKey(config);
+      if (!apiKey) return fallback();
     } catch { return fallback(); }
 
     const client = new OpenAI({ apiKey, baseURL: config.baseURL, maxRetries: 0, timeout: timeoutMs,
@@ -57,31 +56,15 @@ export function createAgentStarterGenerator(options: {
     if (signal.aborted) cancel();
     const context = JSON.stringify({ name: details.name.trim(), description: details.description.trim() });
     try {
-      const execute = async () => {
-        if (config.api === "responses") {
-          const response = await client.responses.create({
-            model: config.model, store: false, max_output_tokens: maxTokens,
-            text: { format: { type: "json_object" } },
-            input: [
-              { role: "system", content: [{ type: "input_text", text: instructions }] },
-              { role: "user", content: [{ type: "input_text", text: context }] },
-            ],
-          }, { signal: controller.signal });
-          return checkedResponsesText(response);
-        }
-        const response = await client.chat.completions.create({
-          model: config.model, temperature: 0, max_tokens: maxTokens,
-          response_format: { type: "json_object" },
-          messages: [{ role: "system", content: instructions }, { role: "user", content: context }],
-        }, { signal: controller.signal });
-        const choice = response.choices?.[0];
-        return {
-          status: response.choices?.length === 1 && choice?.finish_reason === "stop" &&
-            !choice.message?.refusal && !choice.message?.tool_calls?.length ? "complete" : "incomplete",
-          content: choice?.message?.content,
-        };
-      };
-      const result = await Promise.race([execute(), stopped]);
+      const request = client.responses.create({
+        model: config.model, store: false, max_output_tokens: maxTokens,
+        text: { format: { type: "json_object" } },
+        input: [
+          { role: "system", content: [{ type: "input_text", text: instructions }] },
+          { role: "user", content: [{ type: "input_text", text: context }] },
+        ],
+      }, { signal: controller.signal });
+      const result = checkedResponsesText(await Promise.race([request, stopped]));
       if (signal.aborted) throw stoppedError();
       if (controller.signal.aborted || result.status !== "complete" || typeof result.content !== "string" ||
         !result.content.trim() || result.content.length > 6000) return fallback();

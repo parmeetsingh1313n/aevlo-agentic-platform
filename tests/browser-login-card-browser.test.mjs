@@ -20,7 +20,8 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   ] };
   const root = process.cwd(), origin = "https://captcha-card.test";
   const evidence = resolve(root, "output/playwright/captcha-card-review");
-  await mkdir(evidence, { recursive: true });
+  const capture = process.env.AEVLO_CAPTURE_LOGIN_REVIEW === "1";
+  if (capture) await mkdir(evidence, { recursive: true });
   const bundle = await build({ absWorkingDir: root, bundle: true, write: false, outdir: "out", format: "iife", platform: "browser", jsx: "automatic", loader: { ".css": "local-css" },
     define: { "process.env.NODE_ENV": '"development"' }, banner: { js: "var process = { env: { NODE_ENV: 'development' } };" },
     stdin: { resolveDir: root, loader: "tsx", sourcefile: "captcha-card-fixture.tsx", contents: `
@@ -267,7 +268,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
     assert.equal(await f.page.locator(`[data-agent-input-dock="${challenge.id}"] [data-agent-browser-login-id]`).count(), 1);
     assert.equal(await f.page.locator('ol [data-agent-browser-login-id]').count(), 0);
     const file = resolve(evidence, `${width}-${dark ? "dark" : "light"}.png`);
-    await f.page.screenshot({ path: file }); report.captures.push({ file, capturedAt: new Date().toISOString(), width, theme: dark ? "dark" : "light" });
+    if (capture) { await f.page.screenshot({ path: file }); report.captures.push({ file, capturedAt: new Date().toISOString(), width, theme: dark ? "dark" : "light" }); }
     await answer.fill("TEST42");
     await f.page.evaluate(() => { window.originalInputs = [...document.querySelectorAll("form input")]; });
     await answer.press("Enter");
@@ -314,7 +315,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
     assert.equal(await card.getByRole("button", { name: /^Cloud Steel/ }).isEnabled(), true);
     assert.ok(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const file = resolve(evidence, `method-${width}-${dark ? "dark" : "light"}.png`);
-    await f.page.screenshot({ path: file }); report.captures.push({ file, capturedAt: new Date().toISOString(), width, theme: dark ? "dark" : "light", kind: "method" });
+    if (capture) { await f.page.screenshot({ path: file }); report.captures.push({ file, capturedAt: new Date().toISOString(), width, theme: dark ? "dark" : "light", kind: "method" }); }
     await f.page.getByRole("button", { name: "Dismiss method choices and write a message", exact: true }).click();
     await f.page.getByRole("button", { name: "Choose how to run this task", exact: true }).click();
     await card.getByRole("button", { name: /^Cloud Steel/ }).click();
@@ -340,5 +341,5 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   await f.page.waitForFunction(() => !document.querySelector('[id^="browser-login-captcha-"]').disabled);
   assert.equal(f.attempts(), 2); assert.deepEqual(f.errors, []);
   report.checks.push({ recovery: "Image retry succeeds; stale-image recovery action is available.", pageErrors: f.errors });
-  await writeFile(resolve(evidence, "report.json"), JSON.stringify(report, null, 2) + "\n");
+  if (capture) await writeFile(resolve(evidence, "report.json"), JSON.stringify(report, null, 2) + "\n");
 });

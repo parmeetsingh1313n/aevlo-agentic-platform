@@ -55,7 +55,7 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
       }) : <p className={styles.hint}>No integrations are available for this agent.</p>}
       {tools.error && <p className={styles.error} role="alert">{tools.error}</p>}
     </fieldset>
-    <p className={styles.hint}>Review the frequency, date and time below. New drafts start with a one-time schedule.</p>
+    <p className={styles.hint}>Review the date, time and time zone. Open Schedule options to change them or set a repeat schedule.</p>
     <AgentRoutineCard key={`${draft.id}:${Boolean(draft.browser)}`} routine={draft} agentId={agentId} saveDisabled={!valid} onDraftChange={update} />
     {!valid && !saved && <p className={styles.hint}>Complete the name, goal, instructions, schedule and any website binding before creating this routine.</p>}
   </>;

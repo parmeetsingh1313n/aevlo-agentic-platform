@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, CornerDownLeft, LockKeyhole, MessageSquare, Square } from "lucide-react";
+import { ArrowUp, CornerDownLeft, History, LockKeyhole, MessageSquare, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MAX_PREVIEW_MESSAGE_LENGTH } from "@/lib/agent-preview";
 import type { AgentInteraction } from "@/lib/agent-interaction";
@@ -14,6 +14,7 @@ import styles from "./agent-space.module.css";
 import dockStyles from "./chat-composer.module.css";
 type PromptHistoryEntry = { id: number; text: string };
 export function ChatComposer({
+  browserSession = false,
   active,
   pending,
   stopping = false,
@@ -36,6 +37,7 @@ export function ChatComposer({
   browserLoginResult,
   onContinueBrowserLogin,
 }: {
+  browserSession?: boolean;
   active: boolean;
   pending: boolean;
   stopping?: boolean;
@@ -58,6 +60,8 @@ export function ChatComposer({
   browserLoginResult?: BrowserLoginSubmission;
   onContinueBrowserLogin?: (id: string) => boolean;
 }) {
+  const messageId = browserSession ? "browser-agent-message" : "agent-message";
+  const helpId = browserSession ? "browser-composer-help" : "composer-help";
   const textarea = useRef<HTMLTextAreaElement>(null);
   const promptNavigation = useRef<{ history: readonly PromptHistoryEntry[]; index: number; draft: string; value: string } | null>(null);
   const [dismissedInputKey, setDismissedInputKey] = useState<string | null>(null);
@@ -113,7 +117,7 @@ export function ChatComposer({
     return true;
   }
   return (
-    <div className="shrink-0 px-4 pt-3 pb-4 sm:px-7">
+    <div className={dockStyles.wrap} data-live={browserSession}>
       <div className={inputId ? dockStyles.withQuestions : undefined} data-agent-input-dock={inputId} data-agent-question-dock={interaction?.id}>
       {inputId && <>
         {inputDismissed && <button type="button" className={dockStyles.reopen} onClick={() => setDismissedInputKey(null)} aria-expanded={false}>
@@ -126,29 +130,29 @@ export function ChatComposer({
         </div>
       </>}
       <form
-        aria-label="Agent conversation"
+        aria-label={browserSession ? "Browser command" : "Agent conversation"}
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
         className={`${styles.composer}${inputId ? ` ${dockStyles.joinedComposer}` : ""}`}
       >
-        <label htmlFor="agent-message" className="sr-only">
-          Message your agent
+        <label htmlFor={messageId} className="sr-only">
+          {browserSession ? "Send a browser command" : "Message your agent"}
         </label>
         <textarea
-          id="agent-message"
+          id={messageId}
           ref={textarea}
-          rows={2}
+          rows={browserSession ? 1 : 2}
           value={draft}
           disabled={!active}
           maxLength={MAX_PREVIEW_MESSAGE_LENGTH}
           placeholder={
             active
-              ? "Message your agent…"
+              ? pending && correctionAllowed ? "Change the current task…" : browserSession ? "Give a browser instruction…" : "Message your agent…"
               : "Resume the conversation to write a message"
           }
-          aria-describedby="composer-help"
+          aria-describedby={helpId}
           onChange={(event) => {
             promptNavigation.current = null;
             onDraft(event.target.value);
@@ -171,12 +175,17 @@ export function ChatComposer({
           }}
           className="max-h-36 min-h-12 w-full resize-none bg-transparent px-4 pt-3 text-base leading-7 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
         />
-        <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-1 pb-3">
+        <div className={dockStyles.controls}>
           <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <LockKeyhole size={13} aria-hidden="true" />
-            {stopping ? "Stopping…" : historyLoading ? "Loading saved history" : historyUnavailable ? "History needs a reload" : pending ? "Awaiting reply" : "Saved for 3 days"}
+            {stopping ? "Stopping…" : historyLoading ? "Loading saved history" : historyUnavailable ? "History needs a reload" : pending ? "Awaiting reply" : browserSession ? "Session chat" : "Saved with this agent"}
           </span>
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex items-center gap-1.5">
+            {!draft && !pending && !stopping && promptHistory.length > 0 && <Button type="button" variant="ghost" size="icon"
+              disabled={!active || historyLoading || historyUnavailable} title="Reuse last prompt" aria-label="Reuse last prompt"
+              onClick={() => { onDraft(promptHistory[promptHistory.length - 1].text); textarea.current?.focus(); }}>
+              <History size={16} aria-hidden="true" />
+            </Button>}
             {draft.length > 3200 && (
               <span className="text-xs text-muted-foreground tabular-nums">
                 {draft.length} / 4000
@@ -199,7 +208,7 @@ export function ChatComposer({
               disabled={sendDisabled}
               aria-label={sendLabel}
               title={sendLabel}
-              className="size-11 rounded-xl motion-reduce:transition-none"
+              className={dockStyles.send}
             >
               <ArrowUp className="size-5" aria-hidden="true" />
             </Button>
@@ -208,18 +217,18 @@ export function ChatComposer({
       </form>
       </div>
       <div
-        id="composer-help"
-        className="mt-2.5 flex items-center justify-between gap-3 text-[11px] leading-4 text-muted-foreground"
+        id={helpId}
+        className={dockStyles.hint}
       >
         <span>
-          {dirty
+          {browserSession ? pending && correctionAllowed ? "A new instruction stops the current task first." : "Close the session to save a summary in chat." : dirty
             ? "Save your configuration changes to use them in replies."
             : "Replies use your saved instructions. Recent chat restores when you return."}
         </span>
-        <span className="hidden shrink-0 items-center gap-1.5 md:flex">
+        {!browserSession && <span className={dockStyles.keys}>
           <CornerDownLeft size={12} aria-hidden="true" />
           Send <span className="mx-1">·</span> ↑ / ↓ history <span className="mx-1">·</span> Shift + Enter for a new line
-        </span>
+        </span>}
       </div>
     </div>
   );

@@ -95,6 +95,92 @@ test("current page observation works while browser actions are leased without ch
   assert.equal(f.leases.has("steel"), true);
 });
 
+test("a live preview cannot show a previous session after a replacement in another runtime", async () => {
+  const f = fixture(), web = f.runtime(), worker = f.runtime();
+  const original = await web.startBrowserSession(email, agentId, "playwright");
+  await worker.closeBrowserSession(email, agentId, "playwright");
+  const replacement = await worker.startBrowserSession(email, agentId, "playwright");
+  assert.notEqual(replacement.sessionId, original.sessionId);
+  f.calls.length = 0;
+  assert.equal(await web.captureBrowserPreview(email, agentId, "playwright"), null);
+  assert.equal(f.calls.some(([name]) => name === "screenshot"), false);
+  await web.startBrowserSession(email, agentId, "playwright", undefined, replacement.sessionId);
+  assert.ok(await web.captureBrowserPreview(email, agentId, "playwright"));
+  assert.equal(f.calls.find(([name]) => name === "screenshot")[2], replacement.sessionId);
+});
+
+test("the live preview is discarded when the session closes during screenshot capture", async () => {
+  const f = fixture(), runtime = f.runtime();
+  const started = await runtime.startBrowserSession(email, agentId, "playwright");
+  f.handles.get(started.sessionId).screenshot = async () => {
+    await runtime.closeBrowserSession(email, agentId, "playwright");
+    return Buffer.from("stale image");
+  };
+  assert.equal(await runtime.captureBrowserPreview(email, agentId, "playwright"), null);
+});
+
+test("delayed live browser commands cannot reopen a closed session or close its replacement", async () => {
+  for (const provider of ["playwright", "steel"]) {
+    const f = fixture(), runtime = f.runtime();
+    const started = await runtime.startBrowserSession(email, agentId, provider);
+    const args = [email, agentId, provider, undefined, started.sessionId];
+    await runtime.closeBrowserSession(...args);
+    const changed = error => error.code === "BROWSER_SESSION_CHANGED";
+    await assert.rejects(runtime.startBrowserSession(...args), changed);
+    assert.equal(f.records.get(provider).sessionId, null);
+    const replacement = await runtime.startBrowserSession(email, agentId, provider);
+    f.calls.length = 0;
+    await assert.rejects(runtime.startBrowserSession(...args), changed);
+    await assert.rejects(runtime.closeBrowserSession(...args), changed);
+    await assert.rejects(runtime.performBrowserAction(email, agentId, provider,
+      { type: "open_url", url: "https://example.com/" }, undefined, undefined, started.sessionId), changed);
+    assert.ok(f.calls.every(([name]) => ["acquire", "release"].includes(name)));
+    assert.equal(f.records.get(provider).sessionId, replacement.sessionId);
+  }
+});
+
+for (const provider of ["playwright", "steel"]) {
+  test(`${provider} reset checks the displayed session before touching a replacement or deleting its profile`, async () => {
+    const f = fixture(), runtime = f.runtime();
+    const scope = [email, agentId, provider];
+    const old = await runtime.startBrowserSession(...scope);
+    await runtime.closeBrowserSession(...scope);
+    const reset = expected => runtime.resetBrowserSession(...scope, undefined, expected);
+    const changed = error => error.code === "BROWSER_SESSION_CHANGED" && error.status === 409;
+    f.calls.length = 0;
+    await assert.rejects(reset(old.sessionId), changed);
+    assert.deepEqual(f.calls.map(([name]) => name), ["acquire", "release"]);
+    const replacement = await runtime.startBrowserSession(...scope);
+    const profile = f.records.get(provider).profileId;
+    f.calls.length = 0;
+    for (const expected of [old.sessionId, null]) await assert.rejects(reset(expected), changed);
+    assert.ok(f.calls.every(([name]) => ["acquire", "release"].includes(name)));
+    assert.equal(f.records.get(provider).sessionId, replacement.sessionId);
+    assert.equal(f.records.get(provider).profileId, profile);
+    assert.equal((await reset(replacement.sessionId)).status, "stopped");
+    assert.equal(f.records.get(provider).profileId, null);
+    assert.equal(f.calls.find(([name]) => name === "close")[2], replacement.sessionId);
+    assert.equal(f.calls.find(([name]) => name === "delete_profile")[2], profile);
+  });
+
+  test(`${provider} reset from an idle panel refuses a pending start and accepts a stopped browser`, async () => {
+    const f = fixture(), runtime = f.runtime();
+    const scope = [email, agentId, provider];
+    await runtime.startBrowserSession(...scope);
+    await runtime.closeBrowserSession(...scope);
+    const idle = f.records.get(provider);
+    const reset = () => runtime.resetBrowserSession(...scope, undefined, null);
+    f.records.set(provider, { ...idle, status: "starting", creationKey: "pending" });
+    f.calls.length = 0;
+    await assert.rejects(reset(), error => error.code === "BROWSER_SESSION_CHANGED" && error.status === 409);
+    assert.deepEqual(f.calls.map(([name]) => name), ["acquire", "release"]);
+    f.records.set(provider, idle);
+    assert.equal((await reset()).status, "stopped");
+    assert.equal(f.records.get(provider).profileId, null);
+    assert.equal(f.calls.find(([name]) => name === "delete_profile")[2], idle.profileId);
+  });
+}
+
 test("current page observation rejects a changed session instead of reporting stale page content", async () => {
   for (const change of ["record", "provider"]) {
     const f = fixture(), runtime = f.runtime(); const started = await runtime.startBrowserSession(email, agentId, "steel");
@@ -453,6 +539,23 @@ test("fixed deadline closure is distinct from idle and explicitly closed session
   const stopped = await runtime.closeBrowserSession(email, agentId, "steel");
   assert.equal(stopped.closedSessionId, next.sessionId); assert.equal(stopped.closeReason, "closed");
   assert.equal((await f.runtime().getBrowserSession(email, agentId, "steel")).closeReason, "closed");
+});
+
+test("external closes defer the summary while a final task receipt is pending without claiming the action lease", async () => {
+  for (const provider of ["playwright", "steel"]) {
+    const f = fixture(), runtime = f.runtime(), started = await runtime.startBrowserSession(email, agentId, provider);
+    if (provider === "playwright") f.infos.delete(started.sessionId);
+    else f.infos.get(started.sessionId).state = "stopped";
+    const observations = [];
+    f.store.observeClosed = async (...args) => { observations.push(args); return observations.length > 1; };
+    f.calls.length = 0;
+    for (let i = 0; i < 2; i++) assert.equal((await runtime.getBrowserSession(email, agentId, provider)).closedSessionId, started.sessionId);
+    assert.deepEqual(observations, [[email, agentId, provider, started.sessionId]]);
+    assert.equal(f.timers.size, 1);
+    await [...f.timers.values()][0].callback();
+    assert.deepEqual(observations[1], observations[0]);
+    assert.ok(f.calls.every(([name]) => !mutationNames.has(name)));
+  }
 });
 
 test("provider-ended sessions report matching terminal identity without guessing inactivity or mutating storage", async () => {

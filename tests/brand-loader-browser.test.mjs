@@ -108,7 +108,7 @@ async function openFixture(t) {
   return { page, loader };
 }
 
-test("overlapping foreground requests share a single dismissible screen through navigation", async t => {
+test("overlapping requests share one automatic loading screen without a dismiss control", async t => {
   const { page, loader } = await openFixture(t);
   await page.evaluate(() => { window.begin("/workspace#routines"); });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -125,16 +125,10 @@ test("overlapping foreground requests share a single dismissible screen through 
   await loader.filter({ hasText: "History" }).waitFor();
   assert.equal(await loader.count(), 1);
   assert.equal(await original.evaluate(el => el.isConnected), true, "no restart during a handoff");
+  assert.deepEqual(await page.locator("button").allTextContents(), ["Continue"]);
   await page.keyboard.press("Escape");
-  await loader.waitFor({ state: "detached" });
-  assert.equal(await page.getByRole("status").textContent(), "History");
-  await page.evaluate(() => window.requests([]));
-  await page.getByRole("status").waitFor({ state: "detached" });
-  await page.evaluate(() => window.requests(["Retry"]));
-  await loader.waitFor();
-  await page.getByText("Hide loading screen").evaluate(button => button.getAnimations()[0].finish());
-  await page.getByText("Hide loading screen").click();
-  await loader.waitFor({ state: "detached" });
+  await page.keyboard.press("Tab");
+  assert.equal(await original.evaluate(el => el.isConnected), true, "keyboard navigation must not cut a loop short");
   await page.evaluate(() => window.requests([]));
   await page.getByRole("status").waitFor({ state: "detached" });
 });
@@ -159,7 +153,7 @@ test("the screen finishes the current two-second loop after fast and slow respon
       return timing.currentIteration === n - 1 && timing.progress > 0.35;
     }, iteration);
     await page.evaluate(() => window.requests([]));
-    await page.getByText("Hide loading screen").waitFor({ state: "detached" });
+    await loader.filter({ hasText: "Loading tools" }).waitFor({ state: "detached" });
     assert.equal(await loader.isVisible(), true, "ready content must stay covered mid-loop");
     await loader.waitFor({ state: "detached" });
     assert.deepEqual(await page.evaluate(() => window.cycles), iteration === 1 ? [2] : [2, 4]);

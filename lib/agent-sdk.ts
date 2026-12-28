@@ -1,12 +1,15 @@
 import "server-only";
 import OpenAI from "openai";
-import { Agent, OpenAIChatCompletionsModel, OpenAIResponsesModel, Runner, RunContext, ToolCallError, assistant, user, tool, type Tool, type ModelResponse } from "@openai/agents";
+import { Agent, OpenAIResponsesModel, Runner, RunContext, ToolCallError, assistant, user, tool, type Tool, type ModelResponse } from "@openai/agents";
 import { AgentChatError, type ChatMessage } from "./agent-chat-validation";
 import { MAX_ASSISTANT_MESSAGE_LENGTH } from "./agent-preview";
 import { buildAgentInstructions, type AgentCapabilityContext } from "./agent-behavior";
 import { parseQuestionRequest, questionToolInputSchema } from "./agent-interaction";
 import { parseAgentReply, type AgentReply } from "./agent-response";
 import { nativeRoutineDraftSchema, nativeSuggestionToolInputSchema, normalizeNativeRoutineDraft, validTimezone } from "./agent-routine";
+import { applyRoutineDefaults, asksForLocalZone, mentionsTimezone, routineBrowserDefault, routinePlanningToolSchema, type RoutinePlanningDefaults } from "./agent-routine-planning";
+import { routinePlanningAnswerStart } from "./agent-execution-intent";
+import { requestedTimezone, scheduleRequestText } from "./routine-timezone";
 import type { ToolCatalogItem } from "./tool-catalog";
 import type { AgentToolReadiness } from "./agent-tool-readiness";
 import type { RoutineRecordSummary } from "./agent-routines-validation";
@@ -17,9 +20,10 @@ import { buildScheduledAgentInstructions, combineScheduledStatuses, scheduledAge
 import { parseExecutionTask, type ExecutionTask } from "./agent-execution-choice";
 import { ExecutionScopeError, readExecutionScope } from "./agent-execution-scope";
 import { browserToolNames, checkedBrowserTaskReceipt, browserReceiptText, browserReceiptInteraction, type BrowserTaskReceipt } from "./browser-task-receipt";
-import { DEFAULT_AGENT_BASE_URL, DEFAULT_AGENT_MODEL, getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
+import { DEFAULT_AGENT_BASE_URL, DEFAULT_AGENT_MODEL, getAgentApiKey, getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
 import { createModelRetryFetch } from "./model-request-retry";
 import { buildRoutineRunDetails, type RoutineRunDetails, type RoutineRunUsage } from "./routine-run-details";
+import { PREVIOUS_CONVERSATION_RULES, previousConversationContext } from "./agent-memory-context";
 
 export const AGENT_MODEL = DEFAULT_AGENT_MODEL;
 export const AGENT_BASE_URL = DEFAULT_AGENT_BASE_URL;
@@ -27,7 +31,7 @@ export const AGENT_TIMEOUT_MS = 960_000;
 export const SCHEDULED_AGENT_MAX_TURNS = 20;
 const readOnlyDiscoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 export type ExecutableAgent = { name: string; description: string | null };
-export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; routinePlanningOnly?: boolean; routinePlanningSource?: string; steering?: boolean };
+export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; memory?: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; routinePlanningOnly?: boolean; routinePlanningSource?: string; steering?: boolean };
 export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; executionDetails?: RoutineRunDetails; awaitingBrowserInput?: true; browserWorkflowComplete?: true; browserTaskReceipt?: BrowserTaskReceipt };
 
 type Options = {
@@ -40,13 +44,6 @@ type Options = {
 class ScheduledToolStoppedError extends Error {}
 
 /** Empty/malformed provider replies must fail once instead of starting another model turn. */
-class CheckedChatModel extends OpenAIChatCompletionsModel {
-  async getResponse(request: Parameters<OpenAIChatCompletionsModel["getResponse"]>[0]) {
-    const result = await super.getResponse(request);
-    return checkModelResponse(result);
-  }
-}
-
 class CheckedResponsesModel extends OpenAIResponsesModel {
   async getResponse(request: Parameters<OpenAIResponsesModel["getResponse"]>[0]) {
     const result = await super.getResponse(request);
@@ -74,6 +71,14 @@ class CheckedResponsesModel extends OpenAIResponsesModel {
       if (item.type !== "message" || item.role !== "assistant" || item.status !== "completed" || !Array.isArray(item.content)) throw unusableResponse();
       for (const part of item.content) {
         if (!part || typeof part !== "object" || Array.isArray(part) || part.type !== "output_text") throw unusableResponse();
+      }
+    }
+    // The SDK replays providerData on the next tool turn. Keep opaque IDs and
+    // encrypted state, but never replay a gateway's private plaintext reasoning.
+    for (const item of result.output) {
+      if (item.type === "reasoning" && item.providerData) {
+        delete item.providerData.reasoning_content;
+        delete item.providerData.content;
       }
     }
     return checkModelResponse(result);
@@ -110,11 +115,11 @@ function checkModelResponse(result: ModelResponse): ModelResponse {
     return result;
 }
 
-function hasCompleteProviderTokenUsage(response: ModelResponse, api: AgentModelConfig["api"]): boolean {
+function hasCompleteProviderTokenUsage(response: ModelResponse): boolean {
   const rawUsage = response.providerData?.usage;
   if (!rawUsage || typeof rawUsage !== "object" || Array.isArray(rawUsage)) return false;
   const usage = rawUsage as Record<string, unknown>;
-  const keys = api === "responses" ? ["input_tokens", "output_tokens", "total_tokens"] : ["prompt_tokens", "completion_tokens", "total_tokens"];
+  const keys = ["input_tokens", "output_tokens", "total_tokens"];
   return keys.every(key => {
     const count = usage[key];
     return typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
@@ -130,13 +135,11 @@ export function createAgentExecutor(options: Options = {}) {
       throw new AgentChatError("Routine planning cannot execute a website task. Open a fresh routine draft.", 409, false);
     if (planning?.executionTask && !parseExecutionTask(planning.executionTask))
       throw new AgentChatError("This task's saved instructions are unavailable. Start the task again to choose an execution method.", 409, false);
-    const apiKey = options.getApiKey
-      ? options.getApiKey()?.trim()
-      : process.env.AGENT_API_KEY?.trim() || process.env.NEW_API_KEY?.trim();
-    if (!apiKey) throw new AgentChatError("Chat is not configured yet. Add AGENT_API_KEY on the server and restart the app.", 503);
     let modelConfig: AgentModelConfig;
     try { modelConfig = (options.getModelConfig ?? getAgentModelConfig)(); }
-    catch { throw new AgentChatError("The agent model configuration is invalid. Check AGENT_BASE_URL and AGENT_MODEL_API on the server.", 503); }
+    catch { throw new AgentChatError("Set AGENT_MODEL_API to responses on the server.", 503); }
+    const apiKey = options.getApiKey ? options.getApiKey()?.trim() : getAgentApiKey(modelConfig);
+    if (!apiKey) throw new AgentChatError("Chat is not configured yet. Set OMNI_API_KEY on the server.", 503);
     const timeout = AbortSignal.timeout(AGENT_TIMEOUT_MS);
     const combinedSignal = AbortSignal.any([signal, timeout]);
     let externalInvoked = false;
@@ -187,7 +190,22 @@ export function createAgentExecutor(options: Options = {}) {
       name: emailRouting.routeText(planning.editingRoutine.name), goal: emailRouting.routeText(planning.editingRoutine.goal),
       instructions: emailRouting.routeText(planning.editingRoutine.instructions) } : undefined;
     const routedFeedback = feedback ? JSON.parse(emailRouting.routeText(JSON.stringify(feedback))) as RoutineEditFeedback : undefined;
+    const previousConversation = previousConversationContext(planning?.memory);
     const serverTime = (options.now?.() ?? new Date()).toISOString();
+    const browserTimezone = planning && validTimezone(planning.timezone) ? planning.timezone : "UTC";
+    // Carry the user's zone through timing answers, without borrowing one from
+    // an unrelated turn, a model reply, or the content of a scheduled message.
+    const timingRequests = planningOnly || planning?.editingRoutine
+      ? messages.slice(planning?.editingRoutine ? 0 : routinePlanningAnswerStart(messages) ?? -1)
+        .filter(message => message.role === "user").map(message => scheduleRequestText(message.content))
+      : [];
+    const requestedZone = requestedTimezone(timingRequests.join("\n"));
+    const defaults: RoutinePlanningDefaults = {
+      now: new Date(serverTime),
+      timezone: planning?.editingRoutine?.schedule.timezone ?? requestedZone ?? browserTimezone,
+      savedStartDate: planning?.editingRoutine?.schedule.startDate,
+      provider: planning?.editingRoutine?.browser?.provider ?? routineBrowserDefault(planning?.executionPreference, planning?.browserAvailability),
+    };
     const emailSends = new Set<string>();
     const scheduledSteps: { name: string; status: ScheduledAgentResult["status"] }[] = [];
     const scheduledToolkitsConfirmed = new Set<string>();
@@ -226,9 +244,11 @@ export function createAgentExecutor(options: Options = {}) {
         },
       });
       const planningTools = !scheduled && planning ? [
-        tool({ name: "propose_routine", description: "Present a complete validated routine draft for review. Supply the routine fields directly, including empty tools [] and monthDay null where applicable. This does not save, schedule, or execute it.", parameters: nativeRoutineDraftSchema, errorFunction: null,
+        tool({ name: "propose_routine", description: `Present a routine draft for review. Use null timezone for ${defaults.timezone}, null startDate for ${defaults.savedStartDate ?? "the next eligible local occurrence"}. Never request the default timezone from the user. Supply the routine fields directly, including empty tools [] and monthDay null where applicable. This does not save, schedule, or execute it.`, parameters: routinePlanningToolSchema, errorFunction: null,
           execute: async (input) => {
-            const envelope = { response: "Here is a routine draft to review.", routine: normalizeNativeRoutineDraft(input) };
+            const draft = nativeRoutineDraftSchema.safeParse(applyRoutineDefaults(input, defaults));
+            if (!draft.success) throw new AgentChatError("I couldn’t validate the routine. Check the time, repeat days and date range, then try again.", 502);
+            const envelope = { response: "Here is a routine draft to review.", routine: normalizeNativeRoutineDraft(draft.data) };
             parseAgentReply(JSON.stringify(envelope), planning.toolCatalog);
             structuredDraft = true;
             return JSON.stringify(envelope);
@@ -253,9 +273,10 @@ export function createAgentExecutor(options: Options = {}) {
           ...(planning?.executionTask ? { executionTask: planning.executionTask } : {}),
           ...(planning?.executionPreference ? { executionPreference: planning.executionPreference } : {}), ...(planning?.steering ? { steering: true } : {}),
           ...(planning?.resumingTask ? { resumingTask: planning.resumingTask } : {}),
-          ...(planning ? { routinePlanning: { catalog: planning.toolCatalog, timezone: validTimezone(planning.timezone) ? planning.timezone : "UTC",
+          ...(planning ? { routinePlanning: { catalog: planning.toolCatalog, timezone: browserTimezone,
             toolReadiness: planning.toolReadiness, editingRoutine: routedEditingRoutine, routineEditFeedback: routedFeedback, planningOnly,
-            ...(planningOnly && planning.routinePlanningSource ? { source: emailRouting.routeText(planning.routinePlanningSource) } : {}), serverTime } } : {}) }), emailRouting.instructions].filter(Boolean).join("\n\n"),
+            ...(planningOnly && planning.routinePlanningSource ? { source: emailRouting.routeText(planning.routinePlanningSource) } : {}), serverTime } } : {}) }),
+          previousConversation && PREVIOUS_CONVERSATION_RULES, emailRouting.instructions].filter(Boolean).join("\n\n"),
         tools: [...executableTools.map((external) => external.type === "function" ? { ...external, invoke: async (...args: Parameters<typeof external.invoke>) => {
           // Once a prerequisite or acknowledgement fails, only completion may
           // continue. In particular, an uncertain send cannot be replayed.
@@ -298,9 +319,8 @@ export function createAgentExecutor(options: Options = {}) {
             : { isFinalOutput: false, isInterrupted: undefined };
         } : { stopAtToolNames: [complete?.name ?? questions.name, ...planningTools.map((tool) => tool.name),
           ...(!scheduled ? [...browserToolNames] : [])] },
-        model: modelConfig.api === "responses" ? new CheckedResponsesModel(client, modelConfig.model)
-          : new CheckedChatModel(client, modelConfig.model, { strictFeatureValidation: true }),
-        modelSettings: { ...(modelConfig.api === "responses" ? { store: false, parallelToolCalls: false } : { temperature: 0.7 }),
+        model: new CheckedResponsesModel(client, modelConfig.model),
+        modelSettings: { store: false, parallelToolCalls: false,
           retry: { maxRetries: 0 }, ...(planning?.executionTask?.mode !== undefined && planning.executionTask.mode !== "automatic" ? { maxTokens: 2000 } : {}) },
       });
       // The user already selected this browser. Invoke its sole server-loaded
@@ -320,11 +340,30 @@ export function createAgentExecutor(options: Options = {}) {
         if (!browserReceipt || browserReceipt.provider !== mode) throw new AgentChatError("The selected browser returned an unconfirmed result. Check its page before continuing.", 502, false);
         return browserExecutorReply(browserReceipt);
       }
-      const input = emailRouting.messages.map((message) => message.role === "user" ? user(message.content) : assistant(message.content));
-      const result = await runner.run(agent, input, { signal: combinedSignal, maxTurns: scheduled ? SCHEDULED_AGENT_MAX_TURNS : 8 });
+      const input = [
+        ...(previousConversation ? [user(JSON.stringify({ previousConversation }))] : []),
+        ...emailRouting.messages.map((message) => message.role === "user" ? user(message.content) : assistant(message.content)),
+      ];
+      let result = await runner.run(agent, input, { signal: combinedSignal, maxTurns: scheduled ? SCHEDULED_AGENT_MAX_TURNS : 8 });
+      // Repair redundant intake only on a non-executing draft turn. A model
+      // correction can never repeat a browser action or a connected-tool call.
+      if (!scheduled && (planningOnly || planning?.editingRoutine) && !executableTools.length &&
+        typeof result.finalOutput === "string" && /time\s?zone/i.test(result.finalOutput)) {
+        const explicitZone = timingRequests.some(mentionsTimezone);
+        const first = parseAgentReply(emailRouting.restoreText(result.finalOutput), planning?.toolCatalog, defaults);
+        const intake = first.interaction?.questions;
+        const remaining = intake?.filter(question => !asksForLocalZone(question));
+        const plainQuestion = !intake && !first.routine && !first.suggestedTools && asksForLocalZone({ prompt: first.response });
+        if (!explicitZone && (plainQuestion || intake && remaining && remaining.length < intake.length)) {
+          if (remaining?.length) return { response: `I’ll use **${defaults.timezone}** for this routine.`, interaction: { ...first.interaction!, questions: remaining } };
+          combinedSignal.throwIfAborted();
+          const corrected = agent.clone({ instructions: `${agent.instructions}\n\nThe local timezone is already known: ${defaults.timezone}. Do not request it. Call propose_routine with that zone and the supplied details, or ask only for other missing essentials.` });
+          result = await runner.run(corrected, input, { signal: combinedSignal, maxTurns: 2 });
+        }
+      }
       // The SDK can fill missing counts with zero or infer the total. Only
       // aggregate complete raw provider counts, including measured zeroes.
-      if (scheduled && result.rawResponses.length && result.rawResponses.every(response => hasCompleteProviderTokenUsage(response, modelConfig.api))) {
+      if (scheduled && result.rawResponses.length && result.rawResponses.every(hasCompleteProviderTokenUsage)) {
         const usage = result.runContext.usage;
         scheduledUsage = { requests: usage.requests, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
           totalTokens: usage.totalTokens, coverage: "integration-model" };
@@ -371,7 +410,7 @@ export function createAgentExecutor(options: Options = {}) {
         };
         return { response: restored, executionStatus: parsed.status, executionDetails: scheduledDetails() };
       }
-      const reply = parseAgentReply(emailRouting.restoreText(response), planning?.toolCatalog);
+      const reply = parseAgentReply(emailRouting.restoreText(response), planning?.toolCatalog, planning ? defaults : undefined);
       if (externalInvoked) delete reply.resumeAfterConnection;
       if (mixedWorkflow && browserReceipt?.resultType === "completed") {
         const verifiedReport = emailRouting.restoreText(browserReceiptText(browserReceipt));
@@ -402,7 +441,7 @@ export function createAgentExecutor(options: Options = {}) {
       if (timeout.aborted || failure instanceof OpenAI.APIConnectionTimeoutError) throw new AgentChatError("The reply took too long. Retry your message.", 504);
       if (signal.aborted) throw new AgentChatError("The reply was stopped.", 499);
       if (failure instanceof OpenAI.APIError) {
-        if (failure.status === 401 || failure.status === 403) throw new AgentChatError("The model provider rejected the server API key. Check AGENT_API_KEY and restart the app.", 503);
+        if (failure.status === 401 || failure.status === 403) throw new AgentChatError("The model provider denied access. Check its API key and whether it allows server applications.", 503);
         if (failure.status === 429) throw new AgentChatError("The model provider is busy or its quota is reached. Try again shortly.", 429);
       }
       // Upstream error bodies can contain prompts/credentials. Never return or log them.

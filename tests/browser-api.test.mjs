@@ -31,6 +31,55 @@ function fixture(overrides = {}) {
 }
 const operations = calls => calls.filter(([name]) => name !== "agent");
 
+test("the browser address bar forwards the displayed session as a navigation precondition", async () => {
+  const f = fixture();
+  const navigate = expectedSessionId => f.handlers.ACTION(request("ACTION", { ...bodies.ACTION, expectedSessionId }));
+  for (const id of [null, "", {}, "a".repeat(129)]) assert.equal((await navigate(id)).status, 400);
+  assert.equal((await navigate(browser.sessionId)).status, 200);
+  assert.equal(operations(f.calls).length, 1);
+  assert.equal(operations(f.calls)[0].at(-1), browser.sessionId);
+});
+
+for (const provider of ["playwright", "steel"]) {
+  test(`${provider} close and reset validate the displayed session and only reset accepts explicit absence`, async () => {
+    const f = fixture();
+    const patch = (action, expectedSessionId) => f.handlers.PATCH(request("PATCH", {
+      agentId, provider, action, expectedSessionId, ...(action === "reset" ? { confirmReset: true } : {}),
+    }));
+    for (const action of ["close", "reset"]) {
+      for (const id of ["", "wrong session", {}, 1, "a".repeat(129)]) assert.equal((await patch(action, id)).status, 400);
+    }
+    assert.equal((await patch("close", null)).status, 400);
+    for (const action of ["reconnect", "heartbeat"]) {
+      for (const id of [null, browser.sessionId]) assert.equal((await patch(action, id)).status, 400);
+    }
+    assert.deepEqual(f.calls, []);
+    for (const [action, id] of [["close", browser.sessionId], ["reset", browser.sessionId], ["reset", null], ["reset", undefined]]) {
+      assert.equal((await patch(action, id)).status, 200);
+      const call = f.calls.at(-1);
+      assert.deepEqual(call.slice(0, 4), [action, ownerEmail, agentId, provider]);
+      assert.equal(call[5], id);
+    }
+  });
+}
+
+test("browser summaries require one owned agent and never accept caller-supplied summary data", async () => {
+  const get = (query = `agentId=${agentId}`) => request("GET", undefined, { url: `https://workspace.test/api/agent/browser/summaries?${query}` });
+  const example = { id: "summary", sessionId: "owned-browser", provider: "playwright", summary: "Result" };
+  const f = fixture({ summaries: async (...args) => { f.calls.push(["summaries", ...args]); return [example]; } });
+  const response = await f.handlers.SUMMARIES(get());
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { summaries: [example] });
+  assert.deepEqual(f.calls, [["agent", ownerEmail, agentId], ["summaries", ownerEmail, agentId]]);
+  for (const query of ["", "agentId=bad", `agentId=${agentId}&summary=forged`, `agentId=${agentId}&agentId=${agentId}`]) {
+    assert.equal((await f.handlers.SUMMARIES(get(query))).status, 400);
+  }
+  assert.equal((await fixture({ getSession: async () => null }).handlers.SUMMARIES(get())).status, 401);
+  assert.equal((await fixture({ getAgent: async () => null }).handlers.SUMMARIES(get())).status, 404);
+  assert.equal(f.calls.length, 2);
+});
+
 test("browser client accepts the shared ten-minute idle limit and rejects invalid limits", () => {
   assert.equal(BROWSER_IDLE_SECONDS, 600);
   for (const provider of ["playwright", "steel"]) {

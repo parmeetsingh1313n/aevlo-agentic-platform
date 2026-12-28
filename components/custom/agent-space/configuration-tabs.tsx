@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   CalendarClock,
   History,
@@ -29,19 +29,28 @@ export function ConfigurationTabs({
   onToggle,
   prefix,
   agentId,
+  children,
+  browsers,
 }: {
   active: boolean;
   pending?: boolean;
   onToggle: () => void;
   prefix: string;
   agentId?: string;
+  children?: ReactNode;
+  browsers?: ReactNode;
 }) {
   const [section, setSection] = useState("general");
   useEffect(() => {
     const reveal = () => { if (window.location.hash === "#routines") setSection("schedule"); };
     reveal();
     window.addEventListener("hashchange", reveal);
-    return () => window.removeEventListener("hashchange", reveal);
+    const edit = () => setSection("general");
+    window.addEventListener("aevlo:config-invalid", edit);
+    return () => {
+      window.removeEventListener("hashchange", reveal);
+      window.removeEventListener("aevlo:config-invalid", edit);
+    };
   }, []);
   return (
     <Tabs value={section} onValueChange={(value) => { if (typeof value === "string") setSection(value); }} className="gap-0">
@@ -62,7 +71,9 @@ export function ConfigurationTabs({
         ))}
       </TabsList>
       <TabsContent value="general" className="pt-5">
+        {children}
         <GeneralConfigTab prefix={prefix} />
+        {browsers}
       </TabsContent>
       <TabsContent value="tools" className="pt-5">
         <ToolsTab prefix={prefix} agentId={agentId} />

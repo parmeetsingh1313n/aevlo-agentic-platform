@@ -1,11 +1,12 @@
 import { isAgentId } from "./agent-validation";
+import { browserTargetSchema, type BrowserTarget } from "./browser-types";
 import { MAX_ASSISTANT_MESSAGE_LENGTH, MAX_CHAT_HISTORY_LENGTH, MAX_PREVIEW_MESSAGE_LENGTH, MAX_PREVIEW_MESSAGES } from "./agent-preview";
 import { validTimezone } from "./agent-routine";
 import { parseRoutineEditFeedback, type RoutineEditFeedback } from "./agent-routine-feedback";
 import { executionModeSchema, type ExecutionMode } from "./agent-execution-choice";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
-export type AgentChatInput = { agentId: string; messages: ChatMessage[]; timezone: string; editRoutineId?: string; routineEditFeedback?: RoutineEditFeedback; continuationId?: string; cancelContinuationId?: string; cancelRequestId?: string; historyRevision?: string; requestId?: string; executionChoiceId?: string; executionMode?: ExecutionMode; steeringRequestId?: string };
+export type AgentChatInput = { agentId: string; messages: ChatMessage[]; timezone: string; browserTarget?: BrowserTarget; editRoutineId?: string; routineEditFeedback?: RoutineEditFeedback; continuationId?: string; cancelContinuationId?: string; cancelRequestId?: string; historyRevision?: string; requestId?: string; executionChoiceId?: string; executionMode?: ExecutionMode; steeringRequestId?: string };
 export const MAX_CHAT_REQUEST_BYTES = 400_000;
 
 export class AgentChatError extends Error {
@@ -43,6 +44,8 @@ export function validateAgentChatInput(body: unknown): AgentChatInput | null {
     return { agentId, messages: [], timezone: "UTC", [key]: id, ...historyIdentity };
   }
   if (!Array.isArray(input.messages)) return null;
+  const target = browserTargetSchema.optional().safeParse(input.browserTarget);
+  if (!target.success || target.data && (input.editRoutineId || !input.historyRevision)) return null;
   if (input.steeringRequestId !== undefined && (!isAgentId(input.steeringRequestId) || !isAgentId(input.requestId) || input.steeringRequestId === input.requestId || input.editRoutineId !== undefined)) return null;
   if (input.timezone !== undefined && (typeof input.timezone !== "string" || !validTimezone(input.timezone))) return null;
   const editRoutineId = typeof input.editRoutineId === "string" ? input.editRoutineId.trim().toLowerCase() : undefined;
@@ -66,6 +69,7 @@ export function validateAgentChatInput(body: unknown): AgentChatInput | null {
     messages.push({ role, content: message.content });
   }
   return { agentId, messages, timezone: typeof input.timezone === "string" ? input.timezone : "UTC", ...(editRoutineId ? { editRoutineId } : {}),
+    ...(target.data ? { browserTarget: target.data } : {}),
     ...(routineEditFeedback ? { routineEditFeedback } : {}), ...(input.steeringRequestId ? { steeringRequestId: input.steeringRequestId as string } : {}), ...historyIdentity };
 }
 

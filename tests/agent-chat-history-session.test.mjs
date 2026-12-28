@@ -4,6 +4,8 @@ import { setImmediate } from "node:timers/promises";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatSession } = loadModule("hooks/use-agent-chat.ts");
+const { splitChatMessages } = loadModule("lib/agent-chat-history.ts");
+const { createExecutionScope, ExecutionScopeError } = loadModule("lib/agent-execution-scope.ts");
 const agentId = "11111111-1111-4111-8111-111111111111";
 const revision = "22222222-2222-4222-8222-222222222222";
 const nextRevision = "33333333-3333-4333-8333-333333333333";
@@ -79,6 +81,79 @@ test("saved-history conflict restores latest history, recovers only the manual d
   assert.equal(requests.filter(({ options }) => options?.method === "POST").length, 1);
   session.consumeRecoveredDraft();
   assert.equal(session.getSnapshot().recoveredDraft, "");
+});
+
+test("history conflicts recover each draft in its own composer, including same-ID browsers", async () => {
+  const local = { provider: "playwright", sessionId: "original" };
+  const cloud = { provider: "steel", sessionId: "original" };
+  const session = createAgentChatSession(agentId, async (_url, options) => {
+    if (options?.method === "DELETE") return Response.json({ history: history([], { revision: nextRevision }) });
+    return options?.method === "POST"
+      ? Response.json({ code: "CHAT_HISTORY_CONFLICT", history: history() }, { status: 409 })
+      : Response.json({ history: history() });
+  }, true);
+  await session.loadHistory();
+  for (const [text, target] of [["Main draft"], ["Local draft", local], ["Cloud draft", cloud]]) {
+    assert.equal(session.send(text, target), true);
+    await flush();
+  }
+  const before = session.getSnapshot();
+  assert.equal(before.recoveredDraft, "Main draft");
+  assert.equal(before.recoveredBrowserDrafts["playwright:original"], "Local draft");
+  assert.equal(before.recoveredBrowserDrafts["steel:original"], "Cloud draft");
+  session.consumeRecoveredDraft({ ...local, sessionId: "replacement" });
+  assert.equal(before, session.getSnapshot());
+  session.consumeRecoveredDraft(cloud);
+  assert.equal(session.getSnapshot().recoveredBrowserDrafts["steel:original"], undefined);
+  assert.equal(before.recoveredBrowserDrafts["steel:original"], "Cloud draft");
+  assert.equal(session.getSnapshot().recoveredDraft, "Main draft");
+  session.consumeRecoveredDraft();
+  assert.equal(session.getSnapshot().recoveredDraft, "");
+  assert.equal(session.getSnapshot().recoveredBrowserDrafts["playwright:original"], "Local draft");
+  session.clear();
+  await flush();
+  assert.equal(Object.keys(session.getSnapshot().recoveredBrowserDrafts).length, 0);
+});
+
+test("an unconfirmed Stop keeps an unsent browser correction with its original session", async () => {
+  const target = { provider: "playwright", sessionId: "local-1" };
+  const saved = history([message(1, "user", "Read the page.", { browserTarget: target })], { pending: true, pendingRequestId: runId });
+  const posts = [];
+  const session = createAgentChatSession(agentId, async (_url, options) => {
+    if (!options?.method) return Response.json({ history: saved });
+    posts.push(JSON.parse(options.body));
+    return Response.json({ cancelled: true, stopped: false, history: saved });
+  }, true);
+  await session.loadHistory();
+  assert.equal(session.send("Read the second page instead.", target), true);
+  await flush();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].cancelRequestId, runId);
+  assert.equal(session.getSnapshot().pending, true);
+  assert.equal(session.getSnapshot().recoveredDraft, "");
+  assert.equal(session.getSnapshot().recoveredBrowserDrafts["playwright:local-1"], "Read the second page instead.");
+});
+
+test("an owned sign-in continuation and its retry stay bound to the original browser", async () => {
+  const browserTarget = { provider: "steel", sessionId: "cloud-1" };
+  const browserLogin = { ...browserTarget, id: runId, origin: "https://example.org", siteLabel: "Portal" };
+  const messages = [message(1, "user", "Read the report."), message(2, "assistant", "Sign in.", { browserLogin })];
+  const posts = [];
+  const session = createAgentChatSession(agentId, async (_url, options) => {
+    if (!options?.method) return Response.json({ history: history(messages) });
+    const request = JSON.parse(options.body);
+    posts.push(request);
+    const user = message(3, "user", request.messages.at(-1).content, { browserTarget: request.browserTarget });
+    return Response.json({ history: history([...messages, user], { revision: nextRevision, error: "Try again." }) }, { status: 503 });
+  }, true);
+  await session.loadHistory();
+  assert.equal(session.continueBrowserLogin(runId), true);
+  await flush();
+  assert.deepEqual(posts[0].browserTarget, browserTarget);
+  assert.equal(session.retry(), true);
+  await flush();
+  assert.deepEqual(posts[1].browserTarget, browserTarget);
+  assert.equal(posts[1].historyRevision, nextRevision);
 });
 
 test("a continuation history conflict never recovers its synthetic status as a draft or redispatches", async () => {
@@ -157,5 +232,76 @@ test("new conversation sends its expected revision and restores the server tombs
   assert.deepEqual(cleared, { agentId, expectedRevision: revision });
   assert.equal(session.getSnapshot().messages.length, 0);
   assert.equal(session.getSnapshot().example, false);
-  assert.match(session.getSnapshot().notice, /saved for three days/);
+  assert.match(session.getSnapshot().notice, /available as context and in History/);
+});
+
+test("a saved chat can continue past the count or length limit, with room for the next assistant response", async () => {
+  for (const length of [1, 14000]) {
+    const count = length === 1 ? 50 : 4;
+    const messages = Array.from({ length: count }, (_, i) => [
+      message(2 * i + 1, "user", `Question ${i}`), message(2 * i + 2, "assistant", "x".repeat(length)),
+    ]).flat();
+    let posted;
+    const session = createAgentChatSession(agentId, async (url, options) => {
+      if (!options?.method) return Response.json({ history: history(messages) });
+      posted = JSON.parse(options.body);
+      const saved = [...messages.slice(2), message(count * 2 + 1, "user", "Keep going"), message(count * 2 + 2, "assistant", "Done")];
+      return Response.json({ history: history(saved, { revision: nextRevision }) });
+    }, true);
+    await session.loadHistory();
+    assert.equal(session.send("Keep going"), true);
+    await flush();
+    assert.equal(posted.messages.length, count * 2 - 1);
+    assert.equal(posted.messages[0].content, "Question 1");
+    assert.equal(posted.messages.at(-1).content, "Keep going");
+    assert.equal(session.getSnapshot().capacityReached, false);
+    assert.equal(session.getSnapshot().messages.at(-1).text, "Done");
+  }
+});
+
+test("a new task rolls over older user instructions by their serialized size without splitting a turn", async () => {
+  for (const text of ["x".repeat(4000), '"'.repeat(2000)]) {
+    const turns = Array.from({ length: 4 }, (_, i) => [
+      message(2 * i + 1, "user", text), message(2 * i + 2, "assistant", `Reply ${i}`),
+    ]).flat();
+    const current = "Read only the latest report.";
+    const { active, archived } = splitChatMessages([...turns, message(9, "user", current)], true);
+    assert.deepEqual(Array.from(archived), turns.slice(0, 2));
+    const scope = JSON.parse(createExecutionScope(active.filter(m => m.role === "user").map(m => m.text)));
+    assert.deepEqual(scope.currentTaskInstructions, [current]);
+    assert.deepEqual(scope.historicalContext, [text, text, text]);
+    let posted;
+    const session = createAgentChatSession(agentId, async (_url, options) => {
+      if (!options?.method) return Response.json({ history: history(turns) });
+      posted = JSON.parse(options.body);
+      return Response.json({ history: history([...active, message(10, "assistant", "Done")], { revision: nextRevision }) });
+    }, true);
+    await session.loadHistory();
+    assert.equal(session.send(current), true);
+    await flush();
+    assert.deepEqual(posted.messages.map(m => m.content), Array.from(active, m => m.text));
+  }
+});
+
+test("synthetic user rows do not force execution-scope rollover", () => {
+  const older = message(1, "user", "O".repeat(4500));
+  const olderReply = message(2, "assistant", "Earlier response");
+  const automatic = message(3, "user", "A".repeat(4500), { automatic: true });
+  const automaticReply = message(4, "assistant", "Automatic continuation");
+  const editFeedback = message(5, "user", "E".repeat(4500), { routineEditFeedback: { kind: "change", text: "E".repeat(4500) } });
+  const editReply = message(6, "assistant", "Draft updated");
+  const current = message(7, "user", "C".repeat(4500));
+  const { active, archived } = splitChatMessages([older, olderReply, automatic, automaticReply, editFeedback, editReply, current], true);
+  assert.equal(archived.length, 0);
+  assert.equal(active.length, 7);
+  assert.equal(JSON.parse(createExecutionScope(active.filter(m => m.role === "user" && !m.automatic && !m.routineEditFeedback).map(m => m.text))).historicalContext[0], older.text);
+});
+
+test("the current instruction remains intact even if its escaped form exceeds the execution scope", () => {
+  const text = "\u0001".repeat(3500);
+  const latest = message(3, "user", text);
+  const { active, archived } = splitChatMessages([message(1, "user", "Old"), message(2, "assistant", "Reply"), latest], true);
+  assert.deepEqual(Array.from(active), [latest]);
+  assert.equal(archived.length, 2);
+  assert.throws(() => createExecutionScope([active[0].text]), ExecutionScopeError);
 });

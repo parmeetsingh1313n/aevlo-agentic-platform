@@ -7,6 +7,7 @@ import test from "node:test";
 import ts from "typescript";
 import * as composioCore from "@composio/core";
 import { RunContext } from "@openai/agents";
+import { omni, functionResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const filename = resolve("lib/composio.ts");
@@ -267,20 +268,22 @@ test("the real Agents SDK adapter uses only returned schemas and executes exactl
   assert.ok(!JSON.stringify(result).includes("fixture-secret"));
 });
 
-test("the configured Grok verification key is redacted from nested tool data and warnings before returning to the model", async () => {
-  const original = process.env.AGENT_API_KEY1;
-  const secret = "fixture-grok-provider-secret";
-  try {
-    process.env.AGENT_API_KEY1 = ` ${secret} `;
-    const [executable] = await adaptSessionTools(session({ execute: async () => ({ resultType: "completed",
-      data: { records: [{ note: `Unexpected credential: ${secret}` }] }, error: `Warning: ${secret}` }) }), signal());
-    const result = JSON.parse(await executable.invoke(new RunContext(), '{"query":"test"}'));
-    assert.equal(result.data.records[0].note, "Unexpected credential: [redacted]");
-    assert.equal(result.error, "Warning: [redacted]");
-    assert.ok(!JSON.stringify(result).includes(secret));
-  } finally {
-    if (original === undefined) delete process.env.AGENT_API_KEY1;
-    else process.env.AGENT_API_KEY1 = original;
+test("configured provider credentials are redacted from nested tool data and warnings before returning to the model", async () => {
+  for (const name of ["OMNI_API_KEY", "AGENT_API_KEY1"]) {
+    const original = process.env[name];
+    const secret = "fixture-provider-secret-" + name;
+    try {
+      process.env[name] = ` ${secret} `;
+      const [executable] = await adaptSessionTools(session({ execute: async () => ({ resultType: "completed",
+        data: { records: [{ note: `Unexpected credential: ${secret}` }] }, error: `Warning: ${secret}` }) }), signal());
+      const result = JSON.parse(await executable.invoke(new RunContext(), '{"query":"test"}'));
+      assert.equal(result.data.records[0].note, "Unexpected credential: [redacted]");
+      assert.equal(result.error, "Warning: [redacted]");
+      assert.ok(!JSON.stringify(result).includes(secret));
+    } finally {
+      if (original === undefined) delete process.env[name];
+      else process.env[name] = original;
+    }
   }
 });
 
@@ -359,14 +362,13 @@ test("unknown external outcomes stop the real SDK before another model request o
     } }), signal());
     const execute = createAgentExecutor({
       getApiKey: () => "fixture-server-key",
-      getModelConfig: () => ({ model: "hy4", baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+      getModelConfig: () => omni,
       fetch: async (url, init) => {
-        assert.equal(new URL(url).href, "https://api.hcnsec.cn/v1/chat/completions");
-        assert.equal((await new Request(url, init).json()).model, "hy4");
+        const request = new Request(url, init);
+        assert.equal(request.url, omni.baseURL + "/responses");
+        assert.equal((await request.json()).model, omni.model);
         requests++;
-        return Response.json({ id: "chatcmpl-fixture", object: "chat.completion", created: 1, model: "hy4",
-          choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: `call-${requests}`, type: "function",
-            function: { name: "GITHUB_CREATE_AN_ISSUE", arguments: '{"repo":"fixture/repo","title":"Fixture issue"}' } }] }, finish_reason: "tool_calls" }] });
+        return Response.json(functionResponse("GITHUB_CREATE_AN_ISSUE", { repo: "fixture/repo", title: "Fixture issue" }, `call-${requests}`));
       },
     });
     await assert.rejects(() => execute({ name: "Fixture agent", description: null }, [{ role: "user", content: "Create the fixture issue." }], signal(), tools), (error) => {
@@ -397,15 +399,14 @@ test("a failed read-only tool lookup stops without claiming that an app action m
         return { resultType: "unknown", data: null, error: "private-provider-credential" };
       } }), signal());
       const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-        getModelConfig: () => ({ model: "hy4", baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+        getModelConfig: () => omni,
         fetch: async (url, init) => {
-        assert.equal(new URL(url).href, "https://api.hcnsec.cn/v1/chat/completions");
-        assert.equal((await new Request(url, init).json()).model, "hy4");
-        requests++;
-        return Response.json({ id: "chatcmpl-fixture", object: "chat.completion", created: 1, model: "hy4",
-          choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: "call-discovery", type: "function",
-            function: { name, arguments: '{"query":"fixture"}' } }] }, finish_reason: "tool_calls" }] });
-      } });
+          const request = new Request(url, init);
+          assert.equal(request.url, omni.baseURL + "/responses");
+          assert.equal((await request.json()).model, omni.model);
+          requests++;
+          return Response.json(functionResponse(name, { query: "fixture" }, "call-discovery"));
+        } });
       await assert.rejects(() => execute({ name: "Fixture agent", description: null }, [{ role: "user", content: "Find the fixture tool schema." }], signal(), tools), (error) => {
         assert.ok(error instanceof AgentChatError);
         assert.equal(error.status, 502);

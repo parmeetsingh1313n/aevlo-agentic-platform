@@ -170,7 +170,7 @@ const layerContent: Record<LayerKind, { caption: string; details: { title: strin
     details: [
       { title: "A place to direct the work", code: "Conversation · instructions · drafts", body: "Talk to an agent, shape its assignment, and review the next action in one workspace.", items: ["Agent workspace", "Chat + preferences", "Guided questions"] },
       { title: "Access stays in your hands", code: "Identity · ownership · consent", body: "Your sign-in protects your saved work. You choose which accounts and apps an agent can use.", items: ["Private workspace", "Account connections", "Clear permissions"] },
-      { title: "Give the work continuity", code: "Agents · routines · saved chat", body: "Save instructions and routines. Each agent restores recent three-day chat, including questions and proposals.", items: ["Saved assignments", "Routine management", "Three-day chat"] },
+      { title: "Give the work continuity", code: "Agents · routines · saved chat", body: "Save instructions and routines. Each agent restores its saved chat, including questions and proposals.", items: ["Saved assignments", "Routine management", "Saved chat"] },
       { title: "Bring your apps together", code: "Email · calendar · files", body: "Connected apps give the agent practical ways to help with the work you describe.", items: ["Find information", "Prepare an action", "Review the outcome"] },
     ],
   },
@@ -188,7 +188,7 @@ const layerContent: Record<LayerKind, { caption: string; details: { title: strin
     details: [
       { title: "Shape a working copy", code: "Saved chat · local edits", body: "Messages, questions, and proposals are saved with the agent’s chat. Unsent composer text and card edits stay in browser memory.", items: ["Saved questions", "Restored proposals", "Unsaved local edits"] },
       { title: "Keep the right scope", code: "Your workspace · your accounts", body: "Access ties work to its owner and checks which connected accounts are available to the agent.", items: ["Owned agents", "Account permissions", "Current connection status"] },
-      { title: "Return to saved work", code: "Instructions · routines · history", body: "Save instructions explicitly. Each agent restores three-day chat within history limits; restored routine proposals still need Create or Update.", items: ["Explicit Save", "Create / Update", "Three-day chat"] },
+      { title: "Return to saved work", code: "Instructions · routines · history", body: "Save instructions explicitly. Agents retain chat until deletion. Restored routine proposals still need Create or Update.", items: ["Explicit Save", "Create / Update", "Saved chat"] },
       { title: "Check the account’s status", code: "Connections · results · recovery", body: "Review app readiness separately from the outcome of a task. A connection is only one part of completing work.", items: ["Connected accounts", "Action outcomes", "Recovery steps"] },
     ],
   },
@@ -365,7 +365,7 @@ function RoutineManagementPreview() {
 }
 
 const historyStages: PreviewStage[] = [
-  { label: "Find", title: "Find your saved agent.", detail: "Choose an agent to restore its recent three-day conversation within history limits.", icon: Search },
+  { label: "Find", title: "Find your saved agent.", detail: "Choose an agent to restore its saved conversation.", icon: Search },
   { label: "Review", title: "Recover the useful context.", detail: "Review saved messages, guided questions, and routine proposals. Composer text and unsaved card edits remain local.", icon: FileText },
   { label: "Reopen", title: "Continue from a familiar starting point.", detail: "Each agent restores its saved conversation. Restored routine proposals still require an explicit Create or Update.", icon: History },
   { label: "Continue", title: "Give the next request its place in the conversation.", detail: "Use a follow-up to refine the result or prepare the next action.", icon: MessageSquare },

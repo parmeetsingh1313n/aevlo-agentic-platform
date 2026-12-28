@@ -12,7 +12,7 @@ test("agent deletion removes its routines and private children atomically while 
   const { default: nextEnvironment } = await import("@next/env");
   nextEnvironment.loadEnvConfig(process.cwd(), true);
   assert.ok(process.env.DATABASE_URL);
-  const { db, agentConfig, users, routines, routineRuns, agentContinuations, agentChatHistory, agentBrowsers, steelBrowserSessions } = loadModule("db/index.ts");
+  const { db, agentConfig, users, routines, routineRuns, agentContinuations, agentChatHistory, agentChatArchive, agentChatMemory, agentBrowsers, steelBrowserSessions } = loadModule("db/index.ts");
   const { deleteAgentForUser } = loadModule("db/agents.ts");
   const { AgentNotFoundError } = loadModule("lib/agent-validation.ts");
   const { AgentDeletionError } = loadModule("lib/agent-deletion-state.ts");
@@ -41,6 +41,8 @@ test("agent deletion removes its routines and private children atomically while 
       await tx.insert(routineRuns).values({ runId, routineId, agentId: id, userEmail: owner, scheduledFor: new Date("2030-12-01T04:00:00Z"), schedule });
       await tx.insert(agentContinuations).values({ id: randomUUID(), agentId: id, userEmail: owner, messages: [], requiredTools: [], timezone: "Asia/Kolkata", expiresAt: new Date("2030-12-01") });
       await tx.insert(agentChatHistory).values({ agentId: id, userEmail: owner, revision: randomUUID() });
+      const [archived] = await tx.insert(agentChatArchive).values({ agentId: id, userEmail: owner, role: "user", content: "Saved question", createdAt: new Date() }).returning();
+      await tx.insert(agentChatMemory).values({ agentId: id, userEmail: owner, throughId: archived.id, summary: "Fixture memory" });
       await tx.insert(agentBrowsers).values({ agentId: id, userEmail: owner, provider: "steel" });
     }
     await assert.rejects(deleteAgentForUser(foreignEmail, agentId, tx), AgentNotFoundError);
@@ -72,7 +74,7 @@ test("agent deletion removes its routines and private children atomically while 
     await tx.insert(steelBrowserSessions).values({ creationKey: orphanKey, agentId, userEmail: email, ownerKey: fixtureId, sessionId: `fixture-${orphanKey}`, state: "running", lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 60 * 60_000) });
     const result = await deleteAgentForUser(` ${email.toUpperCase()} `, ` ${agentId.toUpperCase()} `, tx);
     assert.deepEqual(JSON.parse(JSON.stringify(result)), { agentId });
-    for (const table of [agentConfig, routines, routineRuns, agentContinuations, agentChatHistory, agentBrowsers]) {
+    for (const table of [agentConfig, routines, routineRuns, agentContinuations, agentChatHistory, agentChatArchive, agentChatMemory, agentBrowsers]) {
       assert.equal((await tx.select().from(table).where(eq(table.agentId, agentId))).length, 0);
       assert.equal((await tx.select().from(table).where(eq(table.agentId, otherAgentId))).length, 1);
       assert.equal((await tx.select().from(table).where(eq(table.agentId, foreignAgentId))).length, 1);

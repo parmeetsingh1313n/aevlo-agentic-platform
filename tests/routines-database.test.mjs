@@ -105,8 +105,8 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
     migrations.push(...scoped.split("--> statement-breakpoint").map(statement => statement.trim()).filter(Boolean));
   }
   const schema = loadModule("db/schema.ts");
-  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory,
-    schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions, schema.browserSessionCookies,
+  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory, schema.agentChatArchive, schema.agentChatMemory,
+    schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions, schema.browserSessionCookies, schema.browserSessionSummaries,
     schema.websiteMonitors, schema.websiteMonitorChecks, schema.websiteMonitorEvents, schema.websiteMonitorDeliveries];
   const rollback = new Error("Rollback only the isolated migration verification schema.");
   const [before] = await queryRows(database, sql`select count(*)::int as count from pg_namespace where nspname=${namespace}`);

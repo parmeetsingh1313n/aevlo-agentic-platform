@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatHandler } = loadModule("lib/agent-chat-api.ts");
-const { AgentChatError } = loadModule("lib/agent-chat-validation.ts");
-const { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE } = loadModule("lib/agent-chat-history.ts");
+const { AgentChatError, validateAgentChatInput } = loadModule("lib/agent-chat-validation.ts");
+const { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, splitChatMessages } = loadModule("lib/agent-chat-history.ts");
 const { executionLabels, executionSelectionText } = loadModule("lib/agent-execution-choice.ts");
 const { createExecutionScope } = loadModule("lib/agent-execution-scope.ts");
 const agentId = "11111111-1111-4111-8111-111111111111";
@@ -32,7 +32,7 @@ function fixture(overrides = {}) {
     assessTask: async (messages, context, signal) => { calls.assess.push({ messages: plain(messages), context, signal }); return { kind: "task", summary: "Check Friday availability at the hotel", matchingTools: [] }; },
     browserConfigured: () => true,
     getExecutionChoice: async (email, id, pendingId) => { calls.choices.push({ email, id, pendingId }); return pendingId === choiceId ? selected() : null; },
-    getBrowserTools: async (email, id, mode, signal) => { calls.browserTools.push({ email, id, mode, signal }); return mode === "automatic" ? Object.values(browsers) : [browsers[mode]]; },
+    getBrowserTools: async (email, id, mode, signal, _memory, _sessionId, timezone) => { calls.browserTools.push({ email, id, mode, signal, timezone }); return mode === "automatic" ? Object.values(browsers) : [browsers[mode]]; },
     execute: async (agent, messages, signal, tools, planning) => { calls.execute.push({ agent, messages: plain(messages), signal, tools, planning: plain(planning) }); return { response: "The requested check is complete." }; },
     ...overrides,
   });
@@ -43,6 +43,32 @@ const savedPreference = (mode) => ({ revision, pending: false, error: "", retrya
   { id: 1, role: "user", text: "Read my prior portal attendance.", example: false, createdAt: new Date().toISOString() },
   { id: 2, role: "assistant", text: "Attendance verified.", executionPreference: mode, example: false, createdAt: new Date().toISOString() },
 ] });
+
+test("browser commands stay bound to the selected live session, including a replacement during a retry", async () => {
+  for (const provider of ["steel", "playwright"]) {
+    const browserTarget = { provider, sessionId: randomUUID() };
+    const command = body({ historyRevision: revision, requestId: randomUUID(), browserTarget });
+    assert.equal(validateAgentChatInput(body({ browserTarget })), null);
+    const sessions = [];
+    let current = browserTarget.sessionId;
+    const f = fixture({
+      getBrowserSession: async () => ({ provider, status: "running", sessionId: current }),
+      getBrowserTools: async (_email, _agent, mode, _signal, _memory, sessionId) => {
+        sessions.push({ provider: mode, sessionId });
+        return [browsers[mode]];
+      },
+    });
+    assert.equal((await f.handler(request(command))).status, 200);
+    assert.equal(f.calls.assess[0].context.liveBrowser, provider);
+    assert.deepEqual(sessions, [browserTarget]);
+    current = randomUUID();
+    const stale = await f.handler(request({ ...command, requestId: randomUUID() }));
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).retryable, false);
+    assert.equal(f.calls.execute.length, 1);
+    assert.equal(sessions.length, 1);
+  }
+});
 
 test("explicit GLA schedule planning reaches the routine card without assessment or browser execution", async () => {
   const original = "make routine for opening https://student.glauniversity.in/Main/Index at 14:28 to login and fetch attendance";
@@ -62,6 +88,38 @@ test("explicit GLA schedule planning reaches the routine card without assessment
   assert.equal(received.planning.timezone, "Asia/Kolkata"); assert.equal(received.planning.executionTask, undefined);
   assert.deepEqual(received.messages, [{ role: "user", content: original }]);
   assert.equal(received.planning.toolCatalog[0].slug, "gmail");
+});
+
+test("future work with a named browser is a local draft, never an immediate browser action", async () => {
+  for (const [requestText, provider] of [["Use Steel to check my attendance at 7 pm", "steel"],
+    ["Use Steel to check attendance at 7:30pm", "steel"],
+    ["Use Steel to check attendance at 7pm. Do not execute it now.", "steel"],
+    ["Using Playwright, tomorrow at 7pm do this", "playwright"],
+    ["Using Local Playwright, do this every morning at 9 am", "playwright"]]) {
+    const f = fixture();
+    const response = await f.handler(request(body({ messages: [{ role: "user", content: requestText }] })));
+    assert.equal(response.status, 200);
+    assert.equal(f.calls.browserTools.length, 0);
+    assert.equal(f.calls.assess.length, 0);
+    assert.equal(f.calls.execute[0].planning.routinePlanningOnly, true);
+    assert.equal(f.calls.execute[0].planning.executionPreference, provider);
+    assert.equal(f.calls.execute[0].planning.timezone, "Asia/Kolkata");
+    assert.equal(f.calls.execute[0].messages.at(-1).content, requestText);
+    assert.deepEqual(plain(f.calls.execute[0].tools), []);
+  }
+});
+
+test("a clock time after routine intake stays in the draft even when the original goal mentions a browser", async () => {
+  const f = fixture({ assessTask: async () => assert.fail("Clock answers must not start immediate execution.") });
+  const history = [{ role: "user", content: "Create a routine to open the portal in Steel." },
+    { role: "assistant", content: "Which day?" },
+    { role: "user", content: "Answers to your questions:\n\n1. Which day?\nMy answer: Weekdays" },
+    { role: "assistant", content: "What time?" }, { role: "user", content: "7:30 pm" }];
+  const response = await f.handler(request(body({ messages: history })));
+  assert.equal(response.status, 200);
+  assert.equal(f.calls.execute[0].planning.routinePlanningOnly, true);
+  assert.equal(f.calls.browserTools.length, 0);
+  assert.deepEqual(plain(f.calls.execute[0].tools), []);
 });
 
 test("recommending an editable routine card with embedded Steel sign-in instructions cannot execute the browser", async () => {
@@ -206,6 +264,59 @@ test("first task uses a suitable connected tool automatically when no browser pr
   const reply = await (await f.handler(request(body()))).json();
   assert.equal(reply.executionChoice, undefined);
   assert.deepEqual(plain(f.calls.execute[0].tools.map(tool => tool.name)), ["connected_api"]);
+});
+
+test("typed replies to the current saved method picker preserve the original task and offer guidance without execution", async () => {
+  const run = async (text, card = choice(), available = () => true, createdAt = new Date().toISOString()) => {
+    const messages = [
+      { id: 1, role: "user", text: taskText, createdAt, example: false },
+      { id: 2, role: "assistant", text: "Choose a method.", executionChoice: card, createdAt, example: false },
+      { id: 3, role: "user", text, createdAt, example: false },
+    ];
+    const f = fixture({ reserveHistory: async () => ({ history: { revision, messages, pending: true, error: "", retryable: true }, requestId: randomUUID() }),
+      browserConfigured: available, assessTask: async () => ({ kind: "conversation", summary: "Explain methods", matchingTools: [] }) });
+    const reply = await (await f.handler(request(body({ messages: [{ role: "user", content: text }] })))).json();
+    return { ...f, reply };
+  };
+  const help = await run("Which browser is better?");
+  assert.equal(help.calls.execute.length, 0);
+  assert.match(help.reply.response, /Local Playwright.*Cloud Steel/s);
+  assert.deepEqual(JSON.parse(help.reply.executionChoice.scope).currentTaskInstructions, [taskText]);
+  for (const text of ["Playwright?", "Steel browser or Playwright browser?", "What is Cloud Steel?",
+    "Should I use Playwright or Steel?", "Can you explain Playwright vs Steel?",
+    "Should I choose Cloud Steel or Local Playwright?", "What are Steel and Playwright?",
+    "What is Playwright", "Is Steel better?", "Choose for me?"]) {
+    const question = await run(text);
+    assert.equal(question.calls.browserTools.length, 0);
+    assert.equal(question.calls.execute.length, 0);
+    assert.deepEqual(JSON.parse(question.reply.executionChoice.scope).currentTaskInstructions, [taskText]);
+  }
+  for (const [text, mode] of [["Playwright", "playwright"], ["Use Steel, please!", "steel"], ["You decide", "automatic"],
+    ["Choose for me", "automatic"], ["Please choose for me.", "automatic"], ["Choose automatically", "automatic"],
+    ["Use the Steel browser", "steel"], ["Go with Local Playwright browser.", "playwright"]]) {
+    const selected = await run(text, help.reply.executionChoice);
+    assert.equal(selected.calls.browserTools[0].mode, mode);
+    assert.equal(selected.calls.browserTools[0].timezone, "Asia/Kolkata");
+    assert.deepEqual(JSON.parse(selected.calls.execute[0].planning.executionTask.scope).currentTaskInstructions, [taskText]);
+  }
+  const unavailable = await run("steel", choice(), provider => provider === "playwright");
+  assert.equal(unavailable.calls.browserTools.length, 0);
+  assert.equal(unavailable.reply.executionChoice.options[2].available, false);
+  for (const enabled of ["playwright", "steel", "neither"]) {
+    const question = await run("What is Cloud Steel?", choice(), provider => provider === enabled);
+    assert.equal(question.calls.execute.length, 0);
+    assert.match(question.reply.response, /Local Playwright.*computer running Aevlo/s);
+    assert.match(question.reply.response, /Cloud Steel.*remote.*live view/s);
+    assert.deepEqual(JSON.parse(question.reply.executionChoice.scope).currentTaskInstructions, [taskText]);
+  }
+  assert.equal((await run("Playwright?", choice())).calls.browserTools.length, 0);
+  for (const text of ["Don't choose for me", "Choose for me and send an email", "Never use Steel.",
+    "Should I use Steel or Playwright? Cancel this task.", "Can you explain Playwright vs Steel and open the portal?"]) {
+    const separate = await run(text);
+    assert.equal(separate.calls.browserTools.length, 0);
+    assert.equal(separate.reply.executionChoice, undefined);
+  }
+  assert.equal((await run("steel", choice(), () => true, "2020-01-01T00:00:00Z")).calls.browserTools.length, 0);
 });
 
 test("discussion of browser options never executes external actions or overwrites preference", async () => {
@@ -371,6 +482,34 @@ test("owner-scoped local and cloud choices continue only the selected browser us
     assert.deepEqual(f.calls.execute[0].planning.executionTask, { mode, summary: selected().choice.summary, scope: createExecutionScope([taskText]) });
     assert.equal(f.calls.execute[0].planning.timezone, "Asia/Kolkata");
     assert.equal((await response.json()).executionTask, undefined, "Completed tasks must not remain authorized for later messages.");
+  }
+});
+
+test("a method click uses the bounded reserved turns so its result can request a connection", async () => {
+  for (const size of [1, 14000]) {
+    const count = size === 1 ? 49 : 4;
+    const message = (id, role, text, extra = {}) => ({ id, role, text, example: false, createdAt: new Date().toISOString(), ...extra });
+    const turns = Array.from({ length: count }, (_, i) => [
+      message(i * 2 + 1, "user", `Earlier ${i}`), message(i * 2 + 2, "assistant", "x".repeat(size)),
+    ]).flat();
+    const before = [...turns, message(turns.length + 1, "user", taskText)];
+    const saved = { ...selected(), messages: before.map(m => ({ role: m.role, content: m.text })) };
+    const { active } = splitChatMessages([...before,
+      message(turns.length + 2, "assistant", "Choose a method.", { executionChoice: choice() }),
+      message(turns.length + 3, "user", executionSelectionText("automatic"), { automatic: true }),
+    ], true);
+    const f = fixture({
+      getExecutionChoice: async () => saved,
+      reserveHistory: async () => ({ history: { revision, pending: true, error: "", retryable: true, messages: active }, requestId: randomUUID() }),
+    });
+    const response = await f.handler(request(selection("automatic", { historyRevision: revision, requestId: randomUUID() })));
+    assert.equal(response.status, 200);
+    const { messages, planning } = f.calls.execute[0];
+    assert.ok(validateAgentChatInput({ agentId, messages }), "The continuation must pass the same history validation as a chat request.");
+    assert.equal(messages[0].content, "Earlier 1");
+    assert.equal(messages.at(-3).content, taskText);
+    assert.equal(messages.at(-1).content, executionSelectionText("automatic"));
+    assert.deepEqual(JSON.parse(planning.executionTask.scope).currentTaskInstructions, [taskText]);
   }
 });
 

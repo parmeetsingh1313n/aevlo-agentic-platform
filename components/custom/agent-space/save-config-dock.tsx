@@ -156,7 +156,7 @@ export function SaveConfigDock() {
       <p className="mt-2.5 text-[11px] leading-4 text-muted-foreground">
         {dirty
           ? "Save to keep these changes across visits."
-          : "Profile changes are saved. Conversations clear when you leave."}
+          : "Profile changes are saved. Chats stay with this agent."}
         <span className="ml-1.5 hidden 2xl:inline">Ctrl / ⌘ + S</span>
       </p>
     </footer>

@@ -39,11 +39,12 @@ async function readBrowserResponse(response: Response): Promise<Record<string, u
   return body;
 }
 
-export async function requestBrowser(agentId: string, provider: BrowserProvider, method: "GET" | "POST" | "PATCH", action?: "reconnect" | "close" | "reset" | "heartbeat", signal?: AbortSignal): Promise<BrowserSession> {
+export async function requestBrowser(agentId: string, provider: BrowserProvider, method: "GET" | "POST" | "PATCH", action?: "reconnect" | "close" | "reset" | "heartbeat", signal?: AbortSignal, sessionId?: string | null): Promise<BrowserSession> {
   const response = await fetch("/api/agent/browser" + (method === "GET" ? `?agentId=${encodeURIComponent(agentId)}&provider=${provider}` : ""), {
     method, cache: "no-store", credentials: "same-origin", signal,
     ...(method === "GET" ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId, provider,
-      ...(method === "PATCH" ? { action } : {}), ...(action === "reset" ? { confirmReset: true } : {}),
+      ...(method === "PATCH" ? { action } : {}), ...(action === "reset" ? { confirmReset: true, expectedSessionId: sessionId } : {}),
+      ...(action === "close" && sessionId ? { expectedSessionId: sessionId } : {}),
     }) }),
   });
   const body = await readBrowserResponse(response);
@@ -52,15 +53,15 @@ export async function requestBrowser(agentId: string, provider: BrowserProvider,
   return session;
 }
 
-export async function navigateBrowser(agentId: string, provider: BrowserProvider, url: string, signal?: AbortSignal): Promise<BrowserActionResult> {
+export async function navigateBrowser(agentId: string, provider: BrowserProvider, url: string, expectedSessionId: string, signal?: AbortSignal): Promise<BrowserActionResult> {
   const response = await fetch("/api/agent/browser/action", {
     method: "POST", cache: "no-store", credentials: "same-origin", signal,
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId, provider, action: { type: "open_url", url } }),
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId, provider, expectedSessionId, action: { type: "open_url", url } }),
   });
   const body = await readBrowserResponse(response);
   const result = (body.result ?? body) as BrowserActionResult;
   const session = parseBrowserSession(result.session);
-  if (result.type !== "open_url" || !session || session.provider !== provider || typeof result.message !== "string") {
+  if (result.type !== "open_url" || !session || session.provider !== provider || session.sessionId !== expectedSessionId || typeof result.message !== "string") {
     throw new Error("The navigation result could not be verified. Check the browser, then refresh its status.");
   }
   return { ...result, session };

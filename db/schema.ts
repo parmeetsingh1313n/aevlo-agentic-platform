@@ -9,6 +9,7 @@ import type { AgentContinuation } from "@/lib/agent-continuation-client";
 import type { RoutineBrowserCheckpoint } from "@/lib/routine-browser-checkpoint";
 import type { RoutineRunDetails } from "@/lib/routine-run-details";
 import type { MonitorConfig, MonitorSnapshot, MonitorCheckSummary } from "@/lib/website-monitor";
+import type { BrowserCloseReason, BrowserProvider } from "@/lib/browser-types";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
@@ -110,7 +111,7 @@ export const agentContinuations = pgTable("agentContinuations", {
   uniqueIndex("agent_continuations_owner_agent_unique").on(table.userEmail, table.agentId),
 ]);
 
-// One owner-scoped document; revisions survive clearing to reject stale tabs.
+// The active conversation is bounded. Archive entries carry no execution authority.
 export const agentChatHistory = pgTable("agentChatHistory", {
   agentId: varchar("agentId", { length: 36 }).primaryKey(),
   userEmail: text("userEmail").notNull(),
@@ -129,6 +130,51 @@ export const agentChatHistory = pgTable("agentChatHistory", {
 }, (table) => [
   index("agent_chat_history_updated_idx").on(table.updatedAt),
   foreignKey({ name: "agent_chat_history_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+export const agentChatArchive = pgTable("agentChatArchive", {
+  id: serial("id").primaryKey(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  role: text("role").$type<"user" | "assistant">().notNull(),
+  content: text("content").notNull(),
+  contextEligible: boolean("contextEligible").default(false).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
+  runId: varchar("runId", { length: 36 }),
+  routineName: text("routineName"),
+}, (table) => [
+  index("agent_chat_archive_page_idx").on(table.agentId, table.id),
+  uniqueIndex("agent_chat_archive_run_idx").on(table.agentId, table.runId),
+  foreignKey({ name: "agent_chat_archive_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+// A provider profile can outlive many sessions. Keep one bounded, redacted
+// account of each occurrence, independent of the reusable browser profile.
+export const browserSessionSummaries = pgTable("browserSessionSummaries", {
+  id: varchar("id", { length: 36 }).primaryKey(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  provider: varchar("provider", { length: 24 }).$type<BrowserProvider>().notNull(),
+  sessionId: varchar("sessionId", { length: 128 }).notNull(),
+  startedAt: timestamp("startedAt", { withTimezone: true }),
+  closedAt: timestamp("closedAt", { withTimezone: true }),
+  closeReason: varchar("closeReason", { length: 24 }).$type<BrowserCloseReason>(),
+  summary: text("summary").notNull(),
+  archiveId: integer("archiveId"),
+  archived: boolean("archived").default(false).notNull(),
+}, (table) => [
+  uniqueIndex("browser_summary_session_idx").on(table.agentId, table.provider, table.sessionId),
+  index("browser_summary_conversation_idx").on(table.agentId, table.archived, table.archiveId),
+  foreignKey({ name: "browser_summary_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+export const agentChatMemory = pgTable("agentChatMemory", {
+  agentId: varchar("agentId", { length: 36 }).primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  throughId: integer("throughId").notNull(),
+  summary: text("summary").notNull(),
+}, (table) => [
+  foreignKey({ name: "agent_chat_memory_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
 ]);
 
 export type User = typeof users.$inferSelect;

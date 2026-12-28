@@ -158,3 +158,58 @@
     cursor: not-allowed;
   }
 }
+
+/* Workspace tokens live on the body so the same theme reaches portalled
+   menus, sheets and browser controls without changing public pages. */
+body:has([data-aevlo-workspace]) {
+  --background: #fdfcf9;
+  --foreground: #272624;
+  --card: #fff;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --primary: #ed7953;
+  --primary-foreground: #2a160f;
+  --secondary: #f2eee8;
+  --secondary-foreground: var(--foreground);
+  --muted: #f4f2ee;
+  --muted-foreground: #69645f;
+  --accent: #eee9e2;
+  --accent-foreground: var(--foreground);
+  --border: #e7e3dc;
+  --input: #d5d0c8;
+  --ring: #a24021;
+  --success: #247153;
+  --sidebar: #f5f3ef;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-accent: #eae6df;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-ring: var(--ring);
+  --workspace-shadow: 0 12px 38px -14px #47261526, 0 2px 8px #4726150a;
+}
+.dark body:has([data-aevlo-workspace]) {
+  --background: #1b1c1d;
+  --foreground: #f5f1eb;
+  --card: #232425;
+  --popover: #29292a;
+  --primary: #ff9b75;
+  --primary-foreground: #351a10;
+  --secondary: #353332;
+  --muted: #2e2e2f;
+  --muted-foreground: #b7b3af;
+  --accent: #373634;
+  --border: #393939;
+  --input: #535150;
+  --ring: #ffab8c;
+  --success: #80d4b0;
+  --sidebar: #161718;
+  --sidebar-accent: #2b2b2c;
+  --workspace-shadow: 0 14px 36px -12px #09090966;
+}
+[data-slot="dialog-overlay"]:has(+ [data-browser-dialog]) {
+  background: rgb(25 22 20 / 34%);
+  backdrop-filter: blur(10px) saturate(.84);
+}
+@media (prefers-reduced-motion: reduce) {
+  body:has([data-aevlo-workspace]) [data-slot="dialog-overlay"] { animation: none; }
+}

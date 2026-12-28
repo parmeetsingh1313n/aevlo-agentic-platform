@@ -69,10 +69,13 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
           attempts++;
           if (pendingClose) {
             if (body.action !== "close") return route.fulfill({ status: 409, json: { error: "The earlier browser close is not confirmed. Retry Close." } });
-            assert.deepEqual(body, { agentId, provider: "steel", action: "close" });
             await new Promise(resolveRelease => { releases.push(resolveRelease); });
             currentStatus = "stopped";
             return route.fulfill({ json: { browser: session("steel", { status: "stopped", sessionId: null, viewerUrl: null, message: "The owned browser is closed." }) } });
+          }
+          if (body.action === "reset") {
+            currentStatus = "stopped";
+            return route.fulfill({json:{browser:session("steel",{status:"stopped",sessionId:null,message:"Profile reset."})}});
           }
           assert.deepEqual(body, { agentId, provider: "steel", action: "reconnect" });
           await new Promise(resolveRelease => { releases.push(resolveRelease); });
@@ -81,6 +84,7 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
         }
         const target = body?.provider ?? url.searchParams.get("provider");
         return route.fulfill({ json: { browser: session(target, { status: currentStatus, viewerUrl: target === "steel" ? viewerUrl : null,
+          ...(currentStatus === "stopped" || currentStatus === "expired" ? { sessionId: null } : {}),
           ...(pendingClose ? { sessionId: ownedSession && currentStatus === "error" ? cloudSessionId : null,
             message: currentStatus === "error" ? "The earlier browser close is not confirmed. Retry Close before more browser work." : "The owned browser is closed." } : {}) }) } });
       }
@@ -191,9 +195,21 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
     await f.page.waitForFunction(() => document.querySelector('[role="status"]').textContent.includes("The owned browser is closed"));
     assert.equal(await stop.isDisabled(), true);
     assert.equal(await reset.isEnabled(), true);
-    assert.deepEqual(f.requests.filter(request => request.method !== "GET").map(request => request.body), [{ agentId, provider: "steel", action: "close" }]);
+    assert.deepEqual(f.requests.filter(request => request.method !== "GET").map(request => request.body), [{ agentId, provider: "steel", action: "close", expectedSessionId:cloudSessionId }]);
     assert.deepEqual(f.errors, []);
     await f.page.close();
+  });
+  await t.test("reset confirms only the displayed browser or the absence of a running browser", async () => {
+    for (const status of ["running", "stopped"]) {
+      const f = await open({status});
+      await f.dialog.getByRole("button", { name: "Use fresh login profile", exact: true }).click();
+      await f.dialog.getByRole("button", { name: "Use fresh profile", exact: true }).click();
+      await f.dialog.getByText("Profile reset.", {exact:true}).waitFor();
+      assert.deepEqual(f.requests.filter(request => request.method !== "GET").map(request => request.body),
+        [{agentId, provider:"steel", action:"reset", confirmReset:true, expectedSessionId:status === "running" ? cloudSessionId : null}]);
+      assert.deepEqual(f.errors, []);
+      await f.page.close();
+    }
   });
   await t.test("an error without an owned session identity cannot dispatch Close", async () => {
     const f = await open({ status: "error", pendingClose: true, ownedSession: false });

@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Bot, Shuffle } from "lucide-react";
+import { ArrowRight, Bot, Shuffle } from "lucide-react";
 import { ScreenLoading } from "@/components/loading-layer";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,13 @@ import { agentSpacePath, buildCreateAgentRequest } from "@/lib/agent-space";
 import { getAgentAvatarUrl } from "@/lib/workspace-ui";
 import { isAgentId, MAX_AGENT_DESCRIPTION_LENGTH, MAX_AGENT_NAME_LENGTH, type AgentFieldErrors } from "@/lib/agent-validation";
 import { prepareAgentStarters } from "@/lib/agent-starters-client";
+import styles from "./create-agent-form.module.css";
+
+const suggestions = [
+  { label: "Research", name: "Research partner", description: "Research topics I give you, compare reliable sources, and link to the evidence behind each finding." },
+  { label: "Inbox", name: "Inbox assistant", description: "Review messages in my connected inbox. Flag deadlines, group related requests and draft replies for me to review." },
+  { label: "Web tasks", name: "Web assistant", description: "Visit websites I specify, check the information I request and report what changed. Ask before submitting a form." },
+];
 
 const motionQuery = "(prefers-reduced-motion: reduce)";
 function subscribeMotionPreference(callback: () => void) {
@@ -93,25 +100,26 @@ export function CreateAgentForm() {
   }
 
   return (
-    <section className="w-full px-5 py-6 sm:px-9 lg:px-14">
+    <section className={styles.create}>
       {saving && <ScreenLoading label="Creating your agent…" />}
       <header>
-        <h1 className="font-heading text-3xl font-semibold tracking-[-0.025em] sm:text-[34px]">Create new agent</h1>
-        <p className="mt-2 text-sm text-muted-foreground sm:text-base">Customize your agent and give it a clear purpose.</p>
+        <h1>Create new agent</h1>
+        <p>Choose an avatar and tell your agent how to help.</p>
       </header>
 
-      <form className="mx-auto mt-6 w-full max-w-xl" aria-label="New agent details" aria-busy={saving} onSubmit={onSubmit}>
-        <div className="mb-6 flex flex-col items-center gap-3">
-          <div className="flex size-28 items-center justify-center" aria-live="polite">
+      <form className={styles.details} aria-label="New agent details" aria-busy={saving} onSubmit={onSubmit}>
+        <div className={styles.profile}>
+          <div className={styles.avatar} aria-live="polite">
             {failedAvatarSeed === avatarSeed ? (
               <Bot className="size-16 text-primary" aria-label="Agent avatar unavailable" />
             ) : (
               <Image key={`${avatarSeed}-${reducedMotion}`} src={getAgentAvatarUrl(avatarSeed, !reducedMotion)}
                 alt="Selected agent avatar" width={112} height={112} unoptimized
-                className="size-28 object-contain" onError={() => setFailedAvatarSeed(avatarSeed)} />
+                className="size-full object-contain" onError={() => setFailedAvatarSeed(avatarSeed)} />
             )}
           </div>
-          <Button type="button" variant="outline" disabled={saving} className="h-9 gap-2 px-3 motion-reduce:transition-none"
+          <div className={styles.previewName} aria-hidden="true">{name.trim() || "Your agent"}</div>
+          <Button type="button" variant="outline" disabled={saving} className="h-10 gap-2 rounded-xl bg-card px-3 motion-reduce:transition-none"
             onClick={() => setAvatarSeed(crypto.randomUUID())}>
             <Shuffle size={15} aria-hidden="true" /> Shuffle avatar
           </Button>
@@ -119,12 +127,12 @@ export function CreateAgentForm() {
           {fieldErrors.agentImage && <p role="alert" className="text-xs text-destructive">{fieldErrors.agentImage}</p>}
         </div>
 
-        <div className="space-y-5">
+        <div className={styles.fields}>
           <div className="space-y-2">
             <Label htmlFor="agent-name">Agent name</Label>
             <Input id="agent-name" name="name" value={name} disabled={saving}
               onChange={(event) => { setName(event.target.value); setFieldErrors((fields) => ({ ...fields, name: undefined })); }}
-              placeholder="Enter agent name" maxLength={MAX_AGENT_NAME_LENGTH} required autoComplete="off"
+              placeholder="Daily briefer" maxLength={MAX_AGENT_NAME_LENGTH} required autoComplete="off"
               aria-invalid={Boolean(fieldErrors.name)} aria-describedby={fieldErrors.name ? "agent-name-error" : undefined} className="h-11 bg-card px-3" />
             {fieldErrors.name && <p id="agent-name-error" role="alert" className="text-xs text-destructive">{fieldErrors.name}</p>}
           </div>
@@ -136,22 +144,32 @@ export function CreateAgentForm() {
             <Textarea id="agent-description" name="description" value={description} disabled={saving}
               onChange={(event) => { setDescription(event.target.value); setFieldErrors((fields) => ({ ...fields, description: undefined })); }} maxLength={MAX_AGENT_DESCRIPTION_LENGTH}
               aria-invalid={Boolean(fieldErrors.description)} aria-describedby={fieldErrors.description ? "description-limit agent-description-error" : "description-limit"} className="min-h-28 resize-y bg-card px-3 py-3"
-              placeholder="Describe what this agent should do, its personality, goals, or special instructions…" />
-            <p id="description-limit" className="text-right text-xs text-muted-foreground tabular-nums">{description.length} / 1000</p>
+              placeholder="Summarize my calendar, highlight deadlines and suggest three priorities for the day." />
+            <div className={styles.assist}>
+              {!description && <div className={styles.suggestions} role="group" aria-label="Suggested agent instructions">
+                <span>Try</span>
+                {suggestions.map(item => <button type="button" key={item.label} disabled={saving} onClick={() => {
+                  if (!name.trim()) setName(item.name);
+                  setDescription(item.description);
+                  setFieldErrors({});
+                  document.getElementById("agent-description")?.focus();
+                }}>{item.label}</button>)}
+              </div>}
+              <p id="description-limit" className="ml-auto text-right text-xs text-muted-foreground tabular-nums">{description.length} / {MAX_AGENT_DESCRIPTION_LENGTH}</p>
+            </div>
             {fieldErrors.description && <p id="agent-description-error" role="alert" className="text-xs text-destructive">{fieldErrors.description}</p>}
           </div>
+          <div className={styles.actions}>
+            <Link href="/workspace" aria-disabled={saving} tabIndex={saving ? -1 : undefined}
+              onClick={(event) => { if (saving) event.preventDefault(); }}
+              className={cn(buttonVariants({ variant: "ghost", size: "lg" }), "h-11 rounded-xl px-4", saving && "pointer-events-none opacity-50")}>Cancel</Link>
+            <Button type="submit" size="lg" className="h-11 gap-2 rounded-xl px-5 font-semibold" disabled={saving || !name.trim()}>
+              {saving ? "Creating agent…" : "Create agent"}
+              <ArrowRight size={16} aria-hidden="true" />
+            </Button>
+          </div>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
-
-        <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
-          <Link href="/workspace" aria-disabled={saving} tabIndex={saving ? -1 : undefined}
-            onClick={(event) => { if (saving) event.preventDefault(); }}
-            className={cn(buttonVariants({ variant: "outline", size: "lg" }), saving && "pointer-events-none opacity-50")}>Cancel</Link>
-          <Button type="submit" size="lg" disabled={saving || !name.trim()}>
-            {saving ? "Creating agent…" : "Create agent"}
-          </Button>
-        </div>
-        {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
-        <p className="mt-4 text-right text-xs text-muted-foreground">Saved agents appear in your sidebar.</p>
       </form>
     </section>
   );

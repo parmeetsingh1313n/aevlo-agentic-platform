@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { omni, functionResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatSession } = loadModule("hooks/use-agent-chat.ts");
@@ -34,25 +35,22 @@ test("guided rename flows through the real chat SDK and update API without losin
   let updates = 0;
   const getSession = async () => ({ user: { email: "owner@example.test" } });
   const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-    getModelConfig: () => ({ model: "hy4", baseURL: "https://api.hcnsec.cn/v1", api: "chat_completions" }),
+    getModelConfig: () => omni,
     fetch: async (url, init) => {
-    assert.equal(new URL(url).href, "https://api.hcnsec.cn/v1/chat/completions");
-    modelRequests++;
-    const payload = await new Request(url, init).json();
-    assert.equal(payload.model, "hy4");
-    const system = payload.messages[0].content;
-    assert.ok(!JSON.stringify(payload).includes(recipient), "Private routing values stay out of model input.");
-    const alias = system.match(/AEVLO_EMAIL_\d+/)?.[0];
-    assert.ok(alias, "The saved recipient has server-owned routing authority in a new edit history.");
-    assert.match(JSON.stringify(payload.messages), /Name changed to Garvit/);
-    assert.deepEqual(payload.tools.map(({ function: item }) => item.name).sort(), ["propose_routine", "request_user_input", "suggest_tools"]);
-    const revised = { name: "Garvit", goal: original.goal, instructions: original.instructions.replace(recipient, alias),
-      schedule: original.schedule, tools: [{ slug: "gmail", reason: "Send the quotation request." }] };
-    return Response.json({ id: "chatcmpl-edit-fixture", object: "chat.completion", created: 1, model: "hy4",
-      choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: "rename", type: "function",
-        function: { name: "propose_routine", arguments: JSON.stringify(revised) } }] }, finish_reason: "tool_calls" }],
-      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } });
-  } });
+      const request = new Request(url, init);
+      assert.equal(request.url, omni.baseURL + "/responses");
+      modelRequests++;
+      const payload = await request.json();
+      assert.equal(payload.model, omni.model);
+      assert.ok(!JSON.stringify(payload).includes(recipient), "Private routing values stay out of model input.");
+      const alias = payload.instructions.match(/AEVLO_EMAIL_\d+/)?.[0];
+      assert.ok(alias, "The saved recipient has server-owned routing authority in a new edit history.");
+      assert.match(JSON.stringify(payload.input), /Name changed to Garvit/);
+      assert.deepEqual(payload.tools.map(item => item.name).sort(), ["propose_routine", "request_user_input", "suggest_tools"]);
+      const revised = { name: "Garvit", goal: original.goal, instructions: original.instructions.replace(recipient, alias),
+        schedule: original.schedule, tools: [{ slug: "gmail", reason: "Send the quotation request." }] };
+      return Response.json(functionResponse("propose_routine", revised, "rename"));
+    } });
   const chatHandler = createAgentChatHandler({ getSession, get: async () => agent, getRoutine: async () => stored,
     getCatalog: async () => catalog, getTools: async () => assert.fail("Editing must not load external executables."), execute });
   const routinesHandlers = createAgentRoutinesHandlers({ getSession, getAgent: async () => agent, catalog: async () => catalog,

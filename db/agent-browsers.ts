@@ -2,11 +2,12 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, isNotNull, lte, or, gt, notInArray, asc, desc, getTableColumns, notExists, sql } from "drizzle-orm";
 import { db, agentConfig, agentBrowsers, steelBrowserSessions } from "@/db";
+import { finalizeBrowserSessionSummary } from "@/db/browser-session-summaries";
 import type { BrowserRecord, BrowserRecordPatch, BrowserStore, SteelBrowserRecord, SteelBrowserRegistry } from "@/lib/browser-store";
 import { browserProviderSchema, type BrowserProvider } from "@/lib/browser-types";
 import { getBrowserTaskLeaseId } from "@/lib/browser-task-context";
 
-type BrowserDatabase = Pick<typeof db, "select" | "insert" | "update">;
+type BrowserDatabase = Pick<typeof db, "select" | "insert" | "update" | "transaction">;
 function assertProvider(provider: BrowserProvider): void {
   if (!browserProviderSchema.safeParse(provider).success) throw new Error("BROWSER_PROVIDER_INVALID");
 }
@@ -62,10 +63,38 @@ export function createAgentBrowserStore(database: BrowserDatabase = db, now = ()
     async save(email, agentId, provider, leaseId, patch: BrowserRecordPatch): Promise<BrowserRecord> {
       assertProvider(provider);
       const timestamp = now();
-      const [record] = await database.update(agentBrowsers).set({ ...patch, updatedAt: timestamp })
-        .where(and(scope(email, agentId, provider), eq(agentBrowsers.leaseId, leaseId), gt(agentBrowsers.leaseExpiresAt, timestamp))).returning(selection);
-      if (!record) throw new Error("BROWSER_LEASE_LOST");
-      return { ...record, provider };
+      const write = async (connection: Pick<BrowserDatabase, "update">): Promise<BrowserRecord> => {
+        const [record] = await connection.update(agentBrowsers).set({ ...patch, updatedAt: timestamp })
+          .where(and(scope(email, agentId, provider), eq(agentBrowsers.leaseId, leaseId), gt(agentBrowsers.leaseExpiresAt, timestamp))).returning(selection);
+        if (!record) throw new Error("BROWSER_LEASE_LOST");
+        return { ...record, provider };
+      };
+      if (!patch.closedSessionId) return write(database);
+      return database.transaction(async transaction => {
+        const record = await write(transaction);
+        await finalizeBrowserSessionSummary(record, timestamp, transaction);
+        return record;
+      });
+    },
+    async observeClosed(email, agentId, provider, sessionId) {
+      assertProvider(provider);
+      return database.transaction(async transaction => {
+        const where = and(scope(email, agentId, provider), eq(agentBrowsers.sessionId, sessionId));
+        const [record] = await transaction.select({ ...selection, leaseExpiresAt: agentBrowsers.leaseExpiresAt,
+          taskLeaseExpiresAt: agentBrowsers.taskLeaseExpiresAt }).from(agentBrowsers).where(where).limit(1).for("update");
+        if (!record || record.closedSessionId === sessionId) return true;
+        const timestamp = now();
+        if (record.leaseExpiresAt && record.leaseExpiresAt > timestamp ||
+            record.taskLeaseExpiresAt && record.taskLeaseExpiresAt > timestamp) return false;
+        // Steel still needs its normal paid-session release and registry cleanup.
+        // Preserve that identity until close/ready/reconciliation performs it.
+        const terminal = { closedSessionId: sessionId, closeReason: "unknown" as const };
+        await transaction.update(agentBrowsers).set({ ...terminal, updatedAt: timestamp,
+          ...(provider === "playwright" ? { sessionId: null, creationKey: null, status: "stopped" as const } : {}),
+        }).where(where);
+        await finalizeBrowserSessionSummary({ ...record, provider, ...terminal }, timestamp, transaction);
+        return true;
+      });
     },
     async release(email, agentId, provider, leaseId) {
       assertProvider(provider);

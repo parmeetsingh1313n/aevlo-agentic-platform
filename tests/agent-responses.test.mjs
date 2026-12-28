@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
+import { omni, envelope, functionCall as call, textResponse as text } from "./helpers/agent-responses.mjs";
 
 const require = createRequire(import.meta.url);
 const { tool } = require("@openai/agents");
@@ -11,20 +12,10 @@ const { AgentChatError } = loadModule("lib/agent-chat-validation.ts");
 const saved = { name: "Responses verifier", description: "Use only verified fixture data." };
 const history = [{ role: "user", content: "Read the fixture status." }];
 const signal = () => new AbortController().signal;
-function envelope(output, overrides = {}) {
-  return { id: "resp_fixture", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null,
-    model: "gpt-6.1-sol", output, usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 }, ...overrides };
-}
-function text(value = "Verified fixture reply.") {
-  return envelope([{ id: "msg_fixture", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: value, annotations: [] }] }]);
-}
-function call(name, args = {}, id = "call_fixture") {
-  return { id: `fc_${id}`, type: "function_call", call_id: id, name, arguments: JSON.stringify(args), status: "completed" };
-}
 function fixture(replies, overrides = {}) {
   const requests = [];
   const execute = createAgentExecutor({ getApiKey: () => "fixture-responses-key",
-    getModelConfig: () => ({ model: "gpt-6.1-sol", baseURL: "https://freegg.app/v1", api: "responses" }),
+    getModelConfig: () => omni,
     fetch: async (input, init) => {
       const request = new Request(input, init);
       requests.push({ url: request.url, headers: request.headers, body: JSON.parse(await request.text()), signal: init.signal });
@@ -37,14 +28,14 @@ function fixture(replies, overrides = {}) {
 
 test("Responses sends saved instructions and complete history to only the configured endpoint", async (t) => {
   t.mock.method(globalThis, "fetch", () => assert.fail("No default or tracing endpoint is authorized."));
-  const f = fixture([text()]);
+  const f = fixture([text("Verified fixture reply.")]);
   const messages = [{ role: "user", content: "First." }, { role: "assistant", content: "Previous." }, { role: "user", content: "Follow-up." }];
   assert.equal((await f.execute(saved, messages, signal())).response, "Verified fixture reply.");
   assert.equal(f.requests.length, 1);
   const { body, url, headers } = f.requests[0];
-  assert.equal(url, "https://freegg.app/v1/responses");
+  assert.equal(url, "https://sub.omniai.cc/v1/responses");
   assert.equal(headers.get("authorization"), "Bearer fixture-responses-key");
-  assert.equal(body.model, "gpt-6.1-sol");
+  assert.equal(body.model, "gpt-6.3-astra");
   assert.equal(body.store, false); assert.equal(body.parallel_tool_calls, false); assert.equal(body.stream, false);
   assert.match(body.instructions, /Use only verified fixture data/);
   assert.deepEqual(body.input.map(item => ({ role: item.role, text: item.content[0].text })), messages.map(item => ({ role: item.role, text: item.content })));
@@ -164,7 +155,7 @@ test("Responses auth and provider no-retry failures are sanitized with no endpoi
   for (const [status, expected] of [[401, 503], [403, 503], [429, 429], [500, 502]]) {
     const f = fixture([async () => Response.json({ error: { message: privateDetail } }, { status, headers: { "x-should-retry": "false" } })]);
     await assert.rejects(() => f.execute(saved, history, signal()), error => error instanceof AgentChatError && error.status === expected && !error.message.includes(privateDetail));
-    assert.equal(f.requests.length, 1); assert.equal(f.requests[0].url, "https://freegg.app/v1/responses");
+    assert.equal(f.requests.length, 1); assert.equal(f.requests[0].url, "https://sub.omniai.cc/v1/responses");
   }
   assert.ok(logs.every(line => !line.includes(privateDetail)));
 });

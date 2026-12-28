@@ -43,3 +43,55 @@
 @media (prefers-reduced-motion: reduce) {
   .withQuestions { transition: none; }
 }
+
+.wrap {
+  width: min(100%, 51rem);
+  margin-inline: auto;
+  padding: .625rem clamp(.875rem, 4cqi, 2rem) .875rem;
+}
+.wrap[data-live="true"] { padding: .5rem .875rem .875rem; }
+.wrap > div:first-child { border-radius: 1.25rem; box-shadow: var(--workspace-shadow); }
+.wrap textarea { display: block; padding: 1rem 1.15rem .35rem; }
+.controls { display:flex; align-items:center; flex-wrap: wrap; gap: .5rem; padding: .35rem .75rem .75rem 1.125rem; }
+.controls .send {
+  width: 2.75rem;
+  height: 2.75rem;
+  border: none;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-radius: 50%;
+  transition: background 180ms, transform 200ms cubic-bezier(.2,.8,.3,1);
+}
+.controls .send:disabled { background: var(--muted); color: var(--muted-foreground); opacity: 1; }
+.controls .send:not(:disabled):hover { transform: translateY(-2px); background: color-mix(in srgb,var(--primary) 88%,white); }
+.controls .send:not(:disabled):active { transform: scale(.94); }
+.hint {
+  text-align: center;
+  margin-top: .75rem;
+  line-height: 1.5;
+  font-size: .6875rem;
+  color: var(--muted-foreground);
+}
+.keys { display: none; }
+@container (min-width: 47rem) {
+  .hint { display: flex; align-items: center; justify-content: space-between; gap: .75rem; text-align: left; }
+  .keys { display: flex; flex: none; align-items: center; gap: .175rem; }
+}
+@container (max-width: 27rem) {
+  .controls { padding: .3rem .625rem .625rem; }
+  .controls button { min-height: 44px; min-width: 44px; }
+  .controls > span { font-size: .6875rem; }
+  .controls:has(button[aria-label="Stop and send"]) > span { position: absolute; clip-path: inset(50%); }
+  .wrap textarea { min-height: 3rem; max-height: 6rem; padding: .75rem .875rem 0; }
+}
+@media (max-width: 480px) {
+  .controls button { min-height: 44px; min-width: 44px; }
+}
+@media (max-height: 620px) {
+  .wrap { padding-block: .25rem .5rem; }
+  .hint { display: none; }
+  .wrap textarea { min-height: 2.5rem; height: 2.5rem; padding-top: .375rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .controls .send { transition: none; transform: none !important; }
+}

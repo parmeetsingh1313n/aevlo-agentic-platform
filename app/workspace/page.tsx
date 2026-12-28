@@ -1,14 +1,12 @@
 import { getServerSession } from "next-auth";
 import { Suspense } from "react";
-import Link from "next/link";
-import { Plus } from "lucide-react";
-import { WorkspaceEmptyState } from "@/components/custom/workspace/workspace-empty-state";
+import { WorkspaceEmptyState, WorkspaceHome } from "@/components/custom/workspace/workspace-empty-state";
 import { WorkspaceRoutines, WorkspaceRoutinesSkeleton, WorkspaceRoutineLoadError } from "@/components/custom/workspace/workspace-routines";
-import { buttonVariants } from "@/components/ui/button";
 import { listAgentsForUser } from "@/db/agents";
 import { listWorkspaceRoutinesForUser } from "@/db/workspace-routines";
 import { authOptions } from "@/lib/auth";
 import { toWorkspaceRoutineEntries, type WorkspaceRoutineEntry } from "@/lib/workspace-routines";
+import { toAgentListEntries } from "@/lib/workspace-ui";
 
 async function WorkspaceRoutineData({ email }: { email: string }) {
   let routines: WorkspaceRoutineEntry[] | null = null;
@@ -27,16 +25,7 @@ export default async function WorkspacePage() {
 
   if (!email || !agents.length) return <WorkspaceEmptyState agentCount={0} />;
 
-  return <section className="flex flex-1 flex-col px-5 py-7 sm:px-9 lg:px-14">
-    <div className="flex flex-wrap items-start justify-between gap-5">
-      <div>
-        <h1 className="font-heading text-3xl font-semibold tracking-[-0.025em] sm:text-[34px]">Your workspace</h1>
-        <p className="mt-3 text-sm leading-6 text-muted-foreground">{agents.length} {agents.length === 1 ? "agent" : "agents"}, with all your scheduled work in one place.</p>
-      </div>
-      <Link href="/workspace/create-agent" className={`${buttonVariants({ size: "lg" })} h-10 shrink-0 gap-2 px-4`}>
-        <Plus size={16} aria-hidden="true" /> Create new agent
-      </Link>
-    </div>
+  return <WorkspaceHome agents={toAgentListEntries(agents)}>
     <Suspense fallback={<WorkspaceRoutinesSkeleton />}><WorkspaceRoutineData email={email} /></Suspense>
-  </section>;
+  </WorkspaceHome>;
 }

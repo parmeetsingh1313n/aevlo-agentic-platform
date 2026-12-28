@@ -20,6 +20,7 @@ export type AgentDraft = {
   agentImage: string;
 };
 export type PreviewMessage = {
+  browserTarget?: import("./browser-types").BrowserTarget;
   id: number;
   role: "user" | "assistant";
   text: string;
@@ -50,7 +51,7 @@ export type AgentPreviewState = {
 };
 export type AgentPreviewAction =
   | { type: "toggle" | "clear" | "example" | "retry" }
-  | { type: "send"; text: string; automatic?: boolean; executionMode?: ExecutionMode; routineEditFeedback?: RoutineEditFeedback }
+  | { type: "send"; text: string; browserTarget?: PreviewMessage["browserTarget"]; automatic?: boolean; executionMode?: ExecutionMode; routineEditFeedback?: RoutineEditFeedback }
   | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; routineCapture?: BrowserRoutineCapture; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge }
   | { type: "fail"; error: string; retryable?: boolean };
 export const MAX_PREVIEW_MESSAGE_LENGTH = 4000;
@@ -119,6 +120,7 @@ export function createAgentPreview(): AgentPreviewState {
 export function agentPreviewReducer(
   state: AgentPreviewState,
   action: AgentPreviewAction,
+  persistHistory = false,
 ): AgentPreviewState {
   switch (action.type) {
     case "toggle":
@@ -138,7 +140,7 @@ export function agentPreviewReducer(
         error: "",
         retryable: true,
         capacityReached: false,
-        notice: "New conversation. Messages are saved for three days.",
+        notice: "New conversation.",
       };
     case "example":
       if (state.pending) return state;
@@ -158,9 +160,9 @@ export function agentPreviewReducer(
       const messages = state.example ? [] : state.messages;
       const chatMessages = messages.filter((message) => !message.source);
       if (chatMessages.at(-1)?.role === "user" && !state.error) return state;
-      // Reserve space for the assistant response so a completed turn remains bounded.
-      if (chatMessages.length > MAX_PREVIEW_MESSAGES - 2 ||
-        chatMessages.reduce((total, message) => total + getPreviewMessageContent(message).length, 0) + text.length + MAX_ASSISTANT_MESSAGE_LENGTH > MAX_CHAT_HISTORY_LENGTH)
+      // Only saved sessions can archive prior turns before sending.
+      if (!persistHistory && (chatMessages.length > MAX_PREVIEW_MESSAGES - 2 ||
+        chatMessages.reduce((total, message) => total + getPreviewMessageContent(message).length, 0) + text.length + MAX_ASSISTANT_MESSAGE_LENGTH > MAX_CHAT_HISTORY_LENGTH))
         return {
           ...state,
           capacityReached: true,
@@ -180,6 +182,7 @@ export function agentPreviewReducer(
             text,
             example: false,
             ...(action.automatic ? { automatic: true } : {}),
+            ...(action.browserTarget ? { browserTarget: action.browserTarget } : {}),
             ...(action.routineEditFeedback ? { routineEditFeedback: action.routineEditFeedback } : {}),
           },
         ],

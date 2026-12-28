@@ -83,7 +83,7 @@ function fixture(initial = {}) {
       const row = Object.fromEntries(fields.map((field, index) => {
         const value = values[index];
         const column = columns[name].find(column => column.name === field);
-        const supplied = value === "default" ? typeof column.default === "object" ? new Date() : column.default ?? null : parameters[Number(value.slice(1)) - 1];
+        const supplied = value === "default" ? Array.isArray(column.default) ? [...column.default] : typeof column.default === "object" ? new Date() : column.default ?? null : parameters[Number(value.slice(1)) - 1];
         return [field, convert(name, field, supplied)];
       }));
       const identity = columns[name].find(column => column.primary)?.name;

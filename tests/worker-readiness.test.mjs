@@ -101,16 +101,34 @@ test("readiness is a pure sanitized configuration report with optional provider 
   assert.equal(readiness.registration, "not-checked");
   assert.deepEqual(JSON.parse(JSON.stringify(readiness.issues)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(readiness.advisories)), [
-    { code: "PROVIDER_NOT_CONFIGURED", variables: ["AGENT_API_KEY", "NEW_API_KEY"] },
+    { code: "PROVIDER_NOT_CONFIGURED", variables: ["OMNI_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["STEEL_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["COMPOSIO_API_KEY"] },
   ]);
-  const configured = workerConfiguration({ ...production, AGENT_API_KEY: "agent-private-marker", STEEL_API_KEY: "steel-private-marker", COMPOSIO_API_KEY: "composio-private-marker" }).readiness;
+  const configured = workerConfiguration({ ...production, OMNI_API_KEY: "agent-private-marker", STEEL_API_KEY: "steel-private-marker", COMPOSIO_API_KEY: "composio-private-marker" }).readiness;
   assert.deepEqual(JSON.parse(JSON.stringify(configured.advisories)), []);
-  const legacy = workerConfiguration({ ...production, AGENT_API_KEY: " ", NEW_API_KEY: "legacy-private-marker" }).readiness;
-  assert.equal(legacy.advisories.some((item) => item.variables.includes("AGENT_API_KEY")), false);
   for (const value of [production.INNGEST_SIGNING_KEY, production.INNGEST_EVENT_KEY, production.DATABASE_URL]) assert.ok(!JSON.stringify(readiness).includes(value));
   for (const marker of ["agent-private-marker", "steel-private-marker", "composio-private-marker"]) assert.ok(!JSON.stringify(configured).includes(marker));
+});
+
+test("model readiness checks the Omni key and Responses mode without disclosing values", () => {
+  const { workerReadiness } = loadModule("worker/readiness.ts");
+  const required = { ...production, STEEL_API_KEY: "steel", COMPOSIO_API_KEY: "composio" };
+  for (const [values, expected] of [
+    [{ OMNI_API_KEY: " secret-model-key " }, []],
+    [{ OMNI_API_KEY: " " }, ["OMNI_API_KEY"]],
+    [{ AGENT_API_KEY: "secret-model-key", NEW_API_KEY: "secret-model-key" }, ["OMNI_API_KEY"]],
+  ]) {
+    const report = workerReadiness({ ...required, ...values });
+    assert.equal(report.status, "ready");
+    assert.deepEqual(JSON.parse(JSON.stringify(report.advisories)), expected.length ? [{ code: "PROVIDER_NOT_CONFIGURED", variables: expected }] : []);
+    assert.doesNotMatch(JSON.stringify(report), /secret-model-key/);
+  }
+  const invalid = workerReadiness({ ...required, OMNI_API_KEY: "private-invalid", AGENT_MODEL_API: "chat_completions" });
+  assert.deepEqual(JSON.parse(JSON.stringify(invalid.advisories)), [
+    { code: "PROVIDER_CONFIGURATION_INVALID", variables: ["AGENT_MODEL_API"] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(invalid), /private-invalid|chat_completions/);
 });
 
 async function fixture(t, options = {}) {

@@ -22,6 +22,7 @@ const choice = { id: randomUUID(), summary: "Check the supplied portal.", option
 // Keep the real history transaction logic, substituting only its PostgreSQL
 // storage boundary. No configured database, environment file or service runs.
 function storage(changes = {}) {
+  const archive = [];
   let row = { agentId, userEmail: email, revision: randomUUID(), messages: [], pendingRequestId: null, pendingStartedAt: null,
     lastRequestId: null, lastReply: null, lastReplyAt: null, editRoutineId: null, waitingForTools: null,
     error: "", retryable: true, updatedAt: now, ...changes };
@@ -31,16 +32,83 @@ function storage(changes = {}) {
     return result;
   };
   const database = {
-    select: () => ({ from: table => query(() => table === schema.agentConfig ? [{ agentId }] : [structuredClone(row)]) }),
-    insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
+    select: () => ({ from: table => query(() => table === schema.agentConfig ? [{ agentId }] : table === schema.agentChatArchive ? [] : [structuredClone(row)]) }),
+    insert: table => ({ values: values => {
+      if (table === schema.agentChatArchive) { archive.push(...structuredClone(values)); return; }
+      return { onConflictDoNothing: async () => undefined };
+    } }),
     update: table => ({ set: patch => ({ where: () => ({ returning: async () => {
       assert.equal(table, schema.agentChatHistory); row = { ...row, ...structuredClone(patch) }; return [structuredClone(row)];
     } }) }) }),
     delete: () => ({ where: async () => undefined }),
     transaction: async run => run(database),
   };
-  return { database, get row() { return structuredClone(row); } };
+  return { database, archive, get row() { return structuredClone(row); } };
 }
+
+test("older conversations and completed request receipts survive years without reissuing work", async () => {
+  const requestId = randomUUID(), reply = { response: "Finished." }, messages = [message(1, "user"), message(2, "assistant")];
+  const fixture = storage({ messages, lastRequestId: requestId, lastReplyAt: now, lastReply: reply });
+  const later = new Date("2050-01-10T12:00:00Z");
+  const current = await history.getAgentChatHistory(email, agentId, later, fixture.database);
+  assert.equal(current.revision, fixture.row.revision);
+  assert.deepEqual(plain(current.messages), messages);
+  const duplicate = await history.reserveAgentChatTurn(email, { agentId, requestId, historyRevision: randomUUID() }, later, fixture.database);
+  assert.deepEqual(plain(duplicate.replay), reply);
+  assert.deepEqual(fixture.archive, []);
+});
+
+test("safe retries preserve the exact browser target, including an untargeted main chat", async () => {
+  const local = { provider: "playwright", sessionId: "original" };
+  const text = "Read the report on this page.";
+  for (const saved of [local, undefined]) {
+    const messages = [message(1, "user", text, saved ? { browserTarget: saved } : {}), message(2, "assistant", "Routine result", { source })];
+    const fixture = storage({ messages, error: "Failed before dispatch." });
+    const before = fixture.row;
+    const reserve = browserTarget => history.reserveAgentChatTurn(email, { agentId, messages: [{ role: "user", content: text }],
+      historyRevision: before.revision, requestId: randomUUID(), browserTarget }, now, fixture.database);
+    for (const changed of saved ? [undefined, { ...local, provider: "steel" }, { ...local, sessionId: "replacement" }] : [local]) {
+      await assert.rejects(reserve(changed), error => error instanceof history.ChatHistoryConflict);
+      assert.deepEqual(fixture.row, before);
+    }
+    const result = await reserve(saved);
+    assert.equal(result.history.pending, true);
+    assert.deepEqual(plain(result.history.messages), messages);
+  }
+});
+
+test("saved chat archives complete displaced turns, rejects edits, and archives the remainder on reset", async () => {
+  const messages = Array.from({ length: 50 }, (_, index) => [message(2 * index + 1, "user", `Question ${index}`), message(2 * index + 2, "assistant", `Reply ${index}`)]).flat();
+  const fixture = storage({ messages });
+  const requestId = randomUUID(), historyRevision = fixture.row.revision;
+  const remaining = messages.slice(2).map(({ role, text }) => ({ role, content: text }));
+  const input = { agentId, requestId, historyRevision, messages: [...remaining, { role: "user", content: "One more question" }] };
+  await assert.rejects(history.reserveAgentChatTurn(email, { ...input, messages: input.messages.slice(2) }, now, fixture.database), e => e.status === 409);
+  assert.equal(fixture.archive.length, 0);
+  const reserved = await history.reserveAgentChatTurn(email, input, now, fixture.database);
+  assert.equal(reserved.history.messages.length, 99);
+  assert.deepEqual(fixture.archive.map(m => m.content), ["Question 0", "Reply 0"]);
+  const saved = await history.finishAgentChatTurn(email, agentId, requestId, { response: "Final answer" }, now, fixture.database);
+  await assert.rejects(history.clearAgentChatHistory(email, agentId, historyRevision, now, fixture.database), e => e.status === 409);
+  assert.equal(fixture.archive.length, 2);
+  const cleared = await history.clearAgentChatHistory(email, agentId, saved.revision, now, fixture.database);
+  assert.equal(cleared.messages.length, 0);
+  assert.deepEqual(fixture.archive.map(m => m.content), [...messages.map(m => m.text), "One more question", "Final answer"]);
+  assert.ok(fixture.archive.every(m => m.agentId === agentId && m.userEmail === email && m.contextEligible));
+  assert.equal(fixture.row.lastReply, null);
+});
+
+test("archived login prompts, automatic selections and routine results carry no execution authority", async () => {
+  const browserLogin = { id: randomUUID(), origin: "https://example.org", siteLabel: "Portal", provider: "steel" };
+  const messages = [message(1, "user", "Check the portal", { executionContext: task }), message(2, "assistant", "Select a method", { executionChoice: choice }),
+    message(3, "user", "Local Playwright", { automatic: true }), message(4, "assistant", "Sign in", { browserLogin }), message(5, "assistant", "Routine result", { source })];
+  const fixture = storage({ messages });
+  await history.clearAgentChatHistory(email, agentId, fixture.row.revision, now, fixture.database);
+  assert.deepEqual(fixture.archive.map(m => m.contextEligible), [true, false, false, false, false]);
+  assert.ok(fixture.archive.every(m => !m.executionContext && !m.browserLogin && !m.executionChoice));
+  assert.ok(!JSON.stringify(fixture.archive).includes(browserLogin.id));
+  assert.equal(fixture.archive.at(-1).runId, source.runId);
+});
 
 for (const provider of ["firecrawl", "browserbase"]) test(`retired ${provider} choices cannot dispatch any of their old options`, async () => {
   const legacyChoice = { ...choice, options: choice.options.map(option => option.id === "steel" ? { ...option, id: provider, label: provider === "firecrawl" ? "Cloud Firecrawl" : "Cloud Browserbase" } : option) };

@@ -10,10 +10,12 @@ import {
   AgentConfigProvider,
   useAgentConfig,
 } from "@/context/agent-config-context";
-import type { PreviewAgent, PreviewMessage } from "@/lib/agent-preview";
+import type { PreviewAgent } from "@/lib/agent-preview";
 import type { RoutineProposal } from "@/lib/agent-routine";
-import { createManualRoutineDraft } from "@/lib/routine-draft";
-import { isBrowserResumeAcknowledgement } from "@/lib/agent-browser-resume";
+import { createManualRoutineDraft, routineSeed } from "@/lib/routine-draft";
+import { liveBrowserMessages, sameBrowser } from "@/lib/browser-conversation";
+import type { BrowserTarget } from "@/lib/browser-types";
+import { useBrowserSummaries } from "@/hooks/use-browser-summaries";
 import { useAgentChat } from "@/hooks/use-agent-chat";
 import { AgentConfiguration } from "./agent-configuration";
 import { ChatHeader } from "./chat-header";
@@ -24,15 +26,6 @@ import { BrowserOverlay } from "./browser-panel";
 import { AgentRoutineComposerDialog } from "./agent-routine-composer-dialog";
 import type { BrowserRoutineCapture } from "@/lib/routine-capture";
 
-function routineSeed(messages: PreviewMessage[], composer: string) {
-  const real = messages.filter((message) => !message.example && !message.source && !message.automatic);
-  const selected = [...real].reverse().find((message) => message.executionPreference || message.executionContext || message.executionTask || message.browserLogin);
-  const mode = selected?.executionPreference ?? selected?.executionContext?.mode ?? selected?.executionTask?.mode ?? selected?.browserLogin?.provider;
-  const task = [...real].reverse().find((message) => message.role === "user" && !isBrowserResumeAcknowledgement(message.text) && !/^(?:retry|ready|use (?:cloud steel|local playwright|act automatically) for my previous task)[.!\s]*$/i.test(message.text));
-  return { text: composer.trim() || task?.text || selected?.executionContext?.summary || selected?.executionTask?.summary || "",
-    provider: mode === "steel" || mode === "playwright" ? mode : undefined };
-}
-
 function AgentSpaceContent() {
   const config = useAgentConfig();
   const chat = useAgentChat(config.agentId);
@@ -40,6 +33,19 @@ function AgentSpaceContent() {
   const { conversation } = chat;
   const editRoutine = chat.editRoutine;
   const exitRoutineEdit = chat.exitRoutineEdit;
+  const working = conversation.pending || conversation.stopping;
+  const saved = useBrowserSummaries(config.agentId, conversation.historyLoading, working);
+  const [activity, setActivity] = useState<BrowserTarget & { turnId: number }>();
+  const session = browser?.browser;
+  const target = session?.status === "running" && session.sessionId
+    ? { provider: session.provider, sessionId: session.sessionId } : undefined;
+  const lastUser = conversation.messages.findLast(message => message.role === "user" && !message.example);
+  const observed = session && sameBrowser(activity, session) && conversation.messages.some(item => item.id === activity?.turnId)
+    ? activity?.turnId : undefined;
+  const sessionWorking = Boolean(working && target && lastUser &&
+    (lastUser.browserTarget ? sameBrowser(lastUser.browserTarget, target) : observed === lastUser.id));
+  const [browserDrafts, setBrowserDrafts] = useState<Record<string, string>>({});
+  const [wideChat, setWideChat] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [messageDraft, setMessageDraft] = useState("");
   const [routineDraft, setRoutineDraft] = useState<RoutineProposal | null>(null);
@@ -63,7 +69,9 @@ function AgentSpaceContent() {
   useEffect(() => () => { if (editFocusTimer.current !== null) window.clearTimeout(editFocusTimer.current); }, []);
   useEffect(() => {
     const reveal = () => {
-      if (window.location.hash === "#routines" && !window.matchMedia("(min-width: 1280px)").matches) setConfigOpen(true);
+      if (window.location.hash !== "#routines") return;
+      setWideChat(false);
+      if (!window.matchMedia("(min-width: 1280px)").matches) setConfigOpen(true);
     };
     reveal();
     window.addEventListener("hashchange", reveal);
@@ -72,8 +80,8 @@ function AgentSpaceContent() {
   const displayedAgent = { ...config.draft, name: config.draft.name.trim() || config.state.saved.name };
   useEffect(() => {
     const reveal = () => {
-      if (!window.matchMedia("(min-width: 1280px)").matches)
-        setConfigOpen(true);
+      setWideChat(false);
+      if (!window.matchMedia("(min-width: 1280px)").matches) setConfigOpen(true);
     };
     window.addEventListener("aevlo:config-invalid", reveal);
     return () => window.removeEventListener("aevlo:config-invalid", reveal);
@@ -99,9 +107,66 @@ function AgentSpaceContent() {
     window.addEventListener("aevlo:routine-updated", updated);
     return () => window.removeEventListener("aevlo:routine-updated", updated);
   }, [config.agentId, conversation.editRoutineId, exitRoutineEdit]);
+  const panel = (live?: BrowserTarget) => {
+    const draftKey = live ? `${live.provider}:${live.sessionId}` : "";
+    const otherTask = Boolean(live && working && !sessionWorking);
+    const messages = live && session ? liveBrowserMessages(conversation.messages, session, observed) : conversation.messages;
+    const showError = !live || messages.at(-1)?.id === conversation.messages.at(-1)?.id;
+    return (
+      <ChatPanel
+        key={draftKey}
+        agentId={config.agentId}
+        agent={displayedAgent}
+        active={conversation.active}
+        messages={messages}
+        summaries={live ? undefined : saved.summaries}
+        browserSession={Boolean(live)}
+        example={conversation.example}
+        pending={conversation.pending || conversation.browserLoginPending}
+        stopping={conversation.stopping}
+        correctionAllowed={!conversation.browserLoginPending && !otherTask}
+        onStop={() => { void chat.stop(); }}
+        error={showError ? conversation.error : ""}
+        errorReason={conversation.errorReason}
+        retryable={conversation.retryable}
+        historyLoading={conversation.historyLoading}
+        historyError={conversation.historyError}
+        syncNotice={otherTask ? "Another task is running. You can draft a command here and send it when that task finishes." : conversation.syncNotice}
+        onReloadHistory={() => { void chat.loadHistory(); }}
+        dirty={config.dirty}
+        capacityReached={conversation.capacityReached}
+        draft={live ? browserDrafts[draftKey] || conversation.recoveredBrowserDrafts[draftKey] || "" : composerDraft}
+        editRoutineId={conversation.editRoutineId}
+        onExitRoutineEdit={exitRoutineEdit}
+        waitingForTools={live ? undefined : conversation.waitingForTools}
+        onCancelWaiting={chat.cancelWaiting}
+        onDraft={live ? value => {
+          setBrowserDrafts(drafts => ({ ...drafts, [draftKey]: value }));
+          chat.consumeRecoveredDraft(live);
+        } : updateMessageDraft}
+        onSend={text => !otherTask && chat.send(text, live)}
+        onChooseExecution={chat.chooseExecution}
+        onSubmitBrowserLogin={chat.submitBrowserLogin}
+        getBrowserLoginResult={chat.getBrowserLoginResult}
+        onContinueBrowserLogin={chat.continueBrowserLogin}
+        onCaptureRoutine={live ? undefined : (sourceMessageId) => { void captureRoutine(sourceMessageId); }}
+        capturePendingId={capturePendingId}
+        captureError={captureError}
+        onRetry={chat.retry}
+        onExample={chat.example}
+        onNewConversation={() => {
+          if (live) browser?.setOpen(false);
+          chat.clear();
+          setBrowserDrafts({});
+          setMessageDraft("");
+        }}
+      />
+    );
+  };
   return (
-    <section className={styles.workspace} aria-label="Agent space">
+    <section className={styles.workspace} data-wide-chat={wideChat} aria-label="Agent space">
       <BrowserChatLifecycleRefresh messages={conversation.messages} pending={conversation.pending || conversation.stopping || conversation.browserLoginPending}
+        onActivity={setActivity}
         error={conversation.error} disabled={conversation.example || conversation.historyLoading || Boolean(conversation.editRoutineId)} />
       <div className="flex min-h-0 min-w-0 flex-col">
         <ChatHeader
@@ -113,54 +178,25 @@ function AgentSpaceContent() {
           onSchedule={() => {
             const seed = routineSeed(conversation.messages, composerDraft);
             const provider = seed.provider ?? (browser?.browser?.status === "running" ? browser.provider : undefined);
-            setRoutineCapture(null); setRoutineDraft(createManualRoutineDraft({ text: seed.text, provider }));
+            setRoutineCapture(null); setRoutineDraft(createManualRoutineDraft({ ...seed, provider }));
           }}
           onClear={() => {
             chat.clear();
+            setBrowserDrafts({});
+            setActivity(undefined);
             setMessageDraft("");
           }}
-          onConfigure={() => setConfigOpen(true)}
-        />
-        <ChatPanel
-          agentId={config.agentId}
-          agent={displayedAgent}
-          active={conversation.active}
-          messages={conversation.messages}
-          example={conversation.example}
-          pending={conversation.pending || conversation.browserLoginPending}
-          stopping={conversation.stopping}
-          correctionAllowed={!conversation.browserLoginPending}
-          onStop={() => { void chat.stop(); }}
-          error={conversation.error}
-          errorReason={conversation.errorReason}
-          retryable={conversation.retryable}
-          historyLoading={conversation.historyLoading}
-          historyError={conversation.historyError}
-          syncNotice={conversation.syncNotice}
-          onReloadHistory={() => { void chat.loadHistory(); }}
-          dirty={config.dirty}
-          capacityReached={conversation.capacityReached}
-          draft={composerDraft}
-          editRoutineId={conversation.editRoutineId}
-          onExitRoutineEdit={exitRoutineEdit}
-          waitingForTools={conversation.waitingForTools}
-          onCancelWaiting={chat.cancelWaiting}
-          onDraft={updateMessageDraft}
-          onSend={chat.send}
-          onChooseExecution={chat.chooseExecution}
-          onSubmitBrowserLogin={chat.submitBrowserLogin}
-          getBrowserLoginResult={chat.getBrowserLoginResult}
-          onContinueBrowserLogin={chat.continueBrowserLogin}
-          onCaptureRoutine={(sourceMessageId) => { void captureRoutine(sourceMessageId); }}
-          capturePendingId={capturePendingId}
-          captureError={captureError}
-          onRetry={chat.retry}
-          onExample={chat.example}
-          onNewConversation={() => {
-            chat.clear();
-            setMessageDraft("");
+          wideChat={wideChat}
+          onConfigure={() => {
+            if (window.matchMedia("(min-width: 1280px)").matches) setWideChat(value => !value);
+            else setConfigOpen(true);
           }}
         />
+        {saved.failed && <div role="alert" className="flex items-center justify-center gap-2 p-2 text-xs">
+          Browser summaries are unavailable. <button type="button" onClick={saved.reload} className="underline">Try again</button>
+        </div>}
+        {saved.saving && !saved.failed && <p role="status" className="p-2 text-center text-xs text-muted-foreground">Saving browser summary…</p>}
+        {panel()}
         <p role="status" aria-live="polite" className="sr-only">
           {conversation.notice}
         </p>
@@ -195,7 +231,15 @@ function AgentSpaceContent() {
           />
         </SheetContent>
       </Sheet>
-      <BrowserOverlay />
+      <BrowserOverlay
+        key={`${browser?.provider}:${session?.sessionId ?? ""}`}
+        working={sessionWorking}
+        signingIn={conversation.browserLoginPending}
+        onStop={chat.stop}
+      >
+        {browser?.open && target &&
+          (conversation.editRoutineId ? <p className="p-5">Exit routine editing to send browser commands.</p> : panel(target))}
+      </BrowserOverlay>
       <AgentRoutineComposerDialog agentId={config.agentId} draft={routineDraft} capture={routineCapture} onDraftChange={setRoutineDraft}
         onOpenChange={(open) => { if (!open) { setRoutineDraft(null); setRoutineCapture(null); } }} />
     </section>

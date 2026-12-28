@@ -1,14 +1,16 @@
 import type { Session } from "next-auth";
+import type { BrowserSessionSummary } from "./browser-session-summary";
 import { isAgentId } from "./agent-validation";
-import { browserProviderSchema, BrowserRuntimeError, type BrowserProvider, type BrowserSession, type BrowserActionResult } from "./browser-types";
+import { browserProviderSchema, browserTargetSchema, BrowserRuntimeError, type BrowserProvider, type BrowserSession, type BrowserActionResult } from "./browser-types";
 
-type Operation = (email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal) => Promise<BrowserSession>;
+type Operation<Expected extends string | null = string> = (email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal, expectedSessionId?: Expected) => Promise<BrowserSession>;
 export type BrowserApiDependencies = {
+  summaries: (email: string, agentId: string) => Promise<BrowserSessionSummary[]>;
   getSession: () => Promise<Session | null>;
   getAgent: (email: string, agentId: string) => Promise<{ agentId: string } | null>;
-  inspect: Operation; start: Operation; reconnect: Operation; close: Operation; reset: Operation; heartbeat: Operation;
+  inspect: Operation; start: Operation; reconnect: Operation; close: Operation; reset: Operation<string | null>; heartbeat: Operation;
   preview: (email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal) => Promise<Uint8Array | null>;
-  navigate: (email: string, agentId: string, provider: BrowserProvider, url: string, signal?: AbortSignal) => Promise<BrowserActionResult>;
+  navigate: (email: string, agentId: string, provider: BrowserProvider, url: string, signal?: AbortSignal, expectedSessionId?: string) => Promise<BrowserActionResult>;
 };
 const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" };
 class BrowserRequestError extends Error {
@@ -69,18 +71,33 @@ export function createBrowserHandlers(deps: BrowserApiDependencies) {
   async function handle(request: Request, method: "GET" | "POST" | "PATCH") {
     try {
       const email = await owner();
-      const input: Record<string, unknown> = method === "GET" ? query(request) : await body(request, method === "PATCH" ? ["agentId", "provider", "action", "confirmReset"] : ["agentId", "provider"]);
+      const input: Record<string, unknown> = method === "GET" ? query(request) : await body(request, method === "PATCH" ? ["agentId", "provider", "action", "confirmReset", "expectedSessionId"] : ["agentId", "provider"]);
       const { agentId, provider } = checkedIdentity(input);
-      if (method === "PATCH" && (typeof input.action !== "string" || !["reconnect", "close", "reset", "heartbeat"].includes(input.action) || input.action === "reset" && input.confirmReset !== true || input.action !== "reset" && input.confirmReset !== undefined)) invalid();
-      await verify(email, agentId, request);
       const action = input.action;
-      const op = method === "GET" ? deps.inspect : method === "POST" ? deps.start : action === "close" ? deps.close : action === "reset" ? deps.reset : action === "heartbeat" ? deps.heartbeat : deps.reconnect;
-      const browser = await op(email, agentId, provider, AbortSignal.any([request.signal, AbortSignal.timeout(55_000)]));
+      if (method === "PATCH" && (typeof action !== "string" || !["reconnect", "close", "reset", "heartbeat"].includes(action) || action === "reset" && input.confirmReset !== true || action !== "reset" && input.confirmReset !== undefined)) invalid();
+      const expected = browserTargetSchema.shape.sessionId.nullish().safeParse(input.expectedSessionId);
+      if (!expected.success || expected.data !== undefined && action !== "reset" && (action !== "close" || expected.data === null)) return invalid();
+      await verify(email, agentId, request);
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(55_000)]);
+      const op = method === "GET" ? deps.inspect : method === "POST" ? deps.start : action === "close" ? deps.close : action === "heartbeat" ? deps.heartbeat : deps.reconnect;
+      const browser = action === "reset"
+        ? await deps.reset(email, agentId, provider, signal, expected.data)
+        : await op(email, agentId, provider, signal, expected.data ?? undefined);
       return Response.json({ browser }, { headers });
     } catch (error) { return failure(error); }
   }
   return {
     GET: (request: Request) => handle(request, "GET"), POST: (request: Request) => handle(request, "POST"), PATCH: (request: Request) => handle(request, "PATCH"),
+    async SUMMARIES(request: Request) {
+      try {
+        const email = await owner();
+        const params = new URL(request.url).searchParams;
+        const agentId = params.get("agentId")?.trim().toLowerCase();
+        if (params.size !== 1 || !isAgentId(agentId)) return invalid();
+        await verify(email, agentId, request);
+        return Response.json({ summaries: await deps.summaries(email, agentId) }, { headers });
+      } catch (error) { return failure(error); }
+    },
     async PREVIEW(request: Request) {
       try {
         const email = await owner(); const { agentId, provider } = query(request, true); await verify(email, agentId, request);
@@ -92,12 +109,14 @@ export function createBrowserHandlers(deps: BrowserApiDependencies) {
     },
     async ACTION(request: Request) {
       try {
-        const email = await owner(); const input = await body(request, ["agentId", "provider", "action"]);
+        const email = await owner(); const input = await body(request, ["agentId", "provider", "action", "expectedSessionId"]);
         const { agentId, provider } = checkedIdentity(input);
+        const target = browserTargetSchema.shape.sessionId.optional().safeParse(input.expectedSessionId);
+        if (!target.success) return invalid();
         const action = input.action as Record<string, unknown> | null;
         if (!action || Array.isArray(action) || Object.keys(action).some(key => !["type", "url"].includes(key)) || action.type !== "open_url" || typeof action.url !== "string" || action.url.length > 2048) return invalid();
         await verify(email, agentId, request);
-        const result = await deps.navigate(email, agentId, provider, action.url, AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]));
+        const result = await deps.navigate(email, agentId, provider, action.url, AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]), target.data);
         return Response.json({ result }, { headers });
       } catch (error) { return failure(error); }
     },

@@ -12,6 +12,7 @@ export default defineConfig([
     rules: { "react-hooks/set-state-in-effect": "off" },
   },
   globalIgnores([
+    ".claude/**",
     ".next/**",
     "out/**",
     "build/**",

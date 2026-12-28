@@ -1,6 +1,7 @@
 import "server-only";
 
 export const MODEL_REQUEST_MAX_ATTEMPTS = 8;
+export const MODEL_REQUEST_RATE_LIMIT_MAX_ATTEMPTS = 10;
 export const MODEL_REQUEST_RETRY_BUDGET_MS = 300_000;
 type RetryEvent = { attempt: number; maxAttempts: number; status: number | null; delayMs: number; reason: "authentication" | "rate_limit" | "temporary_http" | "transport" };
 type Options = {
@@ -50,7 +51,7 @@ export function createModelRetryFetch(transport: typeof fetch = globalThis.fetch
     request.signal.throwIfAborted();
     const endpoint = new URL(request.url);
     const eligible = request.method === "POST" && /^https?:$/.test(endpoint.protocol) &&
-      /\/(?:responses|chat\/completions)\/?$/.test(endpoint.pathname) &&
+      /\/responses\/?$/.test(endpoint.pathname) &&
       request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "application/json";
     if (!eligible) return transport(input, init);
     // SDK JSON bodies are immutable strings. Preserve their call shape for
@@ -73,13 +74,14 @@ export function createModelRetryFetch(transport: typeof fetch = globalThis.fetch
         failure = error;
       }
       const finish = () => { if (response) return response; throw failure; };
-      if (attempt >= MODEL_REQUEST_MAX_ATTEMPTS) return finish();
+      const maxAttempts = response?.status === 429 ? MODEL_REQUEST_RATE_LIMIT_MAX_ATTEMPTS : MODEL_REQUEST_MAX_ATTEMPTS;
+      if (attempt >= maxAttempts) return finish();
       const backoff = Math.round(Math.min(20_000, 2000 * 2 ** (attempt - 1)) * (0.75 + Math.max(0, Math.min(1, random())) * 0.5));
       const delayMs = Math.max(backoff, response ? providerDelay(response.headers, now()) ?? 0 : 0);
       // Do not shorten a provider cooldown when it cannot fit. The SDK's
       // request timeout and outer task cancellation remain authoritative.
       if (now() - startedAt + delayMs >= MODEL_REQUEST_RETRY_BUDGET_MS) return finish();
-      onRetry({ attempt: attempt + 1, maxAttempts: MODEL_REQUEST_MAX_ATTEMPTS, status: response?.status ?? null,
+      onRetry({ attempt: attempt + 1, maxAttempts, status: response?.status ?? null,
         delayMs, reason: !response ? "transport" : response.status === 401 ? "authentication" : response.status === 429 ? "rate_limit" : "temporary_http" });
       await sleep(delayMs, request.signal);
       request.signal.throwIfAborted();

@@ -31,28 +31,6 @@
   z-index: 1;
 }
 
-.dismiss {
-  position: fixed;
-  z-index: 61;
-  inset-inline: 0;
-  bottom: max(1.5rem, env(safe-area-inset-bottom));
-  margin-inline: auto;
-  min-height: 44px;
-  width: fit-content;
-  padding-inline: 1rem;
-  border-radius: var(--radius);
-  font-size: 0.875rem;
-  color: var(--foreground);
-  background: var(--card);
-  border: 1px solid var(--border);
-  animation: reveal 0s 5s backwards;
-}
-
-.dismiss:hover,
-.dismiss:focus-visible {
-  border-color: var(--ring);
-}
-
 .mark {
   --cycle: 2s;
   display: block;
@@ -134,7 +112,7 @@ button .mark {
 }
 
 @media (scripting: none) {
-  .screen, .dismiss { display: none; }
+  .screen { display: none; }
 }
 
 @keyframes reveal {

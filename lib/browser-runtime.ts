@@ -37,6 +37,7 @@ export type BrowserProviderHandle = {
   observeMonitor?(config: MonitorConfig, signal: AbortSignal): Promise<unknown>;
   action(action: Exclude<BrowserAction, { type: "screenshot" } | { type: "heartbeat" } | { type: "read_page" }>): Promise<void>;
   observeActivity?(callback: () => void): Promise<void>;
+  observeClose?(callback: () => void): void;
   loginForm?(): Promise<BrowserLoginForm | null>;
   revealLogin?(signal?: AbortSignal): Promise<boolean>;
   loginCaptcha?(form: BrowserLoginForm): Promise<Uint8Array>;
@@ -124,6 +125,7 @@ export function createBrowserRuntime(options: RuntimeOptions) {
   const viewers = new Map<string, string | null>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const closeDeadlines = new Map<string, Date>();
+  const pendingClosures = new Set<string>();
   const key = (email: string, agentId: string, provider: BrowserProvider) => `${browserOwnerKey(email, agentId)}:${provider}`;
   const metadata = (email: string, agentId: string, creation?: string) => ({ app: "aevlo-browser", owner: browserOwnerKey(email, agentId), userEmail: email.trim().toLowerCase(), agentId, ...(creation ? { creation } : {}) });
   const own = (info: BrowserProviderInfo, email: string, agentId: string) => {
@@ -237,6 +239,13 @@ export function createBrowserRuntime(options: RuntimeOptions) {
   }
   async function attach(handle: BrowserProviderHandle, email: string, agentId: string, provider: BrowserProvider) {
     const id = key(email, agentId, provider); handles.set(id, handle); viewers.set(id, await handle.viewer());
+    // A local window can be closed directly while the workspace is minimized
+    // or gone. A Steel transport disconnect alone does not mean its session ended.
+    if (provider === "playwright" && store.observeClosed) handle.observeClose?.(() => runOutsideBrowserTaskContext(() => {
+      if (handles.get(id) !== handle) return;
+      void observedClosed({ userEmail: email, agentId, provider, sessionId: handle.sessionId })
+        .catch(() => console.warn("[browser-summary] Could not save the closed session."));
+    }));
     let lastManualActivity = 0;
     await handle.observeActivity?.(() => runOutsideBrowserTaskContext(() => {
       const time = now().getTime(); if (time - lastManualActivity < 2000) return; lastManualActivity = time;
@@ -245,6 +254,30 @@ export function createBrowserRuntime(options: RuntimeOptions) {
         const record = await save({ lastActivityAt: now() }); arm(email, agentId, provider, record.lastActivityAt!);
       }).catch(() => { /* The task's own dispatched action records activity while its fence is held. */ });
     }));
+  }
+  // A user can close the native Playwright window or the provider can end the
+  // session while a task is still writing its last receipt. Do not compete for
+  // that task's action lease. The store rechecks the occurrence on every retry.
+  async function observedClosed(record: Pick<BrowserRecord, "userEmail" | "agentId" | "provider" | "sessionId" | "closedSessionId">) {
+    const { userEmail, agentId, provider, sessionId } = record;
+    if (!sessionId) return;
+    forget(userEmail, agentId, provider, sessionId);
+    const id = `${key(userEmail, agentId, provider)}:${sessionId}`;
+    if (!store.observeClosed || record.closedSessionId === sessionId || pendingClosures.has(id)) return;
+    pendingClosures.add(id);
+    const persist = async () => {
+      try {
+        if (await store.observeClosed!(userEmail, agentId, provider, sessionId)) {
+          pendingClosures.delete(id);
+          return;
+        }
+        const retry = schedule(() => runOutsideBrowserTaskContext(() => {
+          void persist().catch(() => console.warn("[browser-summary] Could not save the closed session."));
+        }), 1500);
+        retry.unref?.();
+      } catch (error) { pendingClosures.delete(id); throw error; }
+    };
+    await persist();
   }
   async function getBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal): Promise<BrowserSession> {
     checkInput(email, agentId, provider, signal);
@@ -261,7 +294,7 @@ export function createBrowserRuntime(options: RuntimeOptions) {
       // Read its current durable status without claiming the worker's action lease.
       if (current?.sessionId !== record.sessionId) return getBrowserSession(email, agentId, provider, signal);
       record = current;
-      if (info.state === "stopped") forget(email, agentId, provider, info.sessionId);
+      if (info.state === "stopped" && info.sessionId === record.sessionId) await observedClosed(record);
       return session(record, provider, info.state, info.state === "running" ? (provider === "playwright" ? `The browser window is open on the computer running this app. It closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes.` : `Your cloud browser is running. It closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes or at its fixed session deadline. Routine cleanup can close it earlier, except during a secure sign-in handoff.`) : "The browser is closed. Reopen it to reuse its saved login profile.", info.viewerUrl);
     } catch (error) {
       const failure = safeError(error);
@@ -275,23 +308,30 @@ export function createBrowserRuntime(options: RuntimeOptions) {
         const current = await store.read(email, agentId, provider);
         checkInput(email, agentId, provider, signal);
         if (current?.sessionId !== record?.sessionId) return getBrowserSession(email, agentId, provider, signal);
-        if (record?.sessionId) forget(email, agentId, provider, record.sessionId);
+        if (record?.sessionId) await observedClosed(record);
         return session(current, provider, "stopped", failure.message);
       }
       throw failure;
     }
   }
-  async function ready(email: string, agentId: string, provider: BrowserProvider, lease: BrowserLease, save: (patch: BrowserRecordPatch) => Promise<BrowserRecord>, signal?: AbortSignal, reconnect = false) {
+  async function ready(email: string, agentId: string, provider: BrowserProvider, lease: BrowserLease, save: (patch: BrowserRecordPatch) => Promise<BrowserRecord>, signal?: AbortSignal, reconnect = false, expectedSessionId?: string) {
     const adapter = providers[provider]; let record = lease.record; let handle: BrowserProviderHandle | undefined;
+    if (expectedSessionId && record.sessionId !== expectedSessionId)
+      throw new BrowserRuntimeError("The browser session changed. Check the current page first.", 409, "BROWSER_SESSION_CHANGED");
     if (record.sessionId) {
       let info: BrowserProviderInfo;
       try { info = await adapter.inspect(record.sessionId); }
       catch (error) { if (safeError(error).code !== "BROWSER_EXPIRED") throw error; info = { sessionId: record.sessionId, state: "stopped", metadata: metadata(email, agentId), startedAt: record.startedAt ?? now() }; }
       own(info, email, agentId);
       if (info.closeAt) closeDeadlines.set(key(email, agentId, provider), info.closeAt);
-      if (info.state === "running") handle = reconnect ? await adapter.connect(record.sessionId) : handles.get(key(email, agentId, provider)) ?? await adapter.connect(record.sessionId);
+      if (info.state === "running") {
+        const cached = handles.get(key(email, agentId, provider));
+        handle = !reconnect && cached?.sessionId === record.sessionId ? cached : await adapter.connect(record.sessionId);
+      }
       else { if (provider === "steel") await closeOwnedSession(email, agentId, provider, record.sessionId); forget(email, agentId, provider); record = await save({ sessionId: null, creationKey: null, status: "stopped", closedSessionId: record.sessionId, closeReason: "unknown" }); }
     }
+    if (expectedSessionId && handle?.sessionId !== expectedSessionId)
+      throw new BrowserRuntimeError("The selected browser session ended.", 409, "BROWSER_SESSION_CHANGED");
     if (!handle) {
       if (!record.profileId) record = await save({ profileId: await adapter.createProfile(browserOwnerKey(email, agentId)) });
       if (record.creationKey) {
@@ -323,8 +363,8 @@ export function createBrowserRuntime(options: RuntimeOptions) {
     record = await save({ status: "running", creationKey: null, ...(handle.profileId ? { profileId: handle.profileId } : {}), lastActivityAt: now(), closedSessionId: null, closeReason: null }); arm(email, agentId, provider, record.lastActivityAt!);
     return record;
   }
-  async function startBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal) {
-    return withLease(email, agentId, provider, signal, async (lease, save) => session(await ready(email, agentId, provider, lease, save, signal), provider, "running", provider === "playwright" ? "The browser is open in a separate window on the app server computer. Website logins are saved for this agent." : "Your cloud browser is ready. Website logins are saved for this agent."));
+  async function startBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal, expectedSessionId?: string) {
+    return withLease(email, agentId, provider, signal, async (lease, save) => session(await ready(email, agentId, provider, lease, save, signal, false, expectedSessionId), provider, "running", provider === "playwright" ? "The browser is open in a separate window on the app server computer. Website logins are saved for this agent." : "Your cloud browser is ready. Website logins are saved for this agent."));
   }
   async function reconnectBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal) {
     if (provider === "steel") {
@@ -343,8 +383,10 @@ export function createBrowserRuntime(options: RuntimeOptions) {
       return session(await ready(email, agentId, provider, lease, save, signal, true), provider, "running", "The browser connection is ready with this agent's saved profile.");
     });
   }
-  async function closeBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal) {
+  async function closeBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal, expectedSessionId?: string) {
     return withLease(email, agentId, provider, signal, async (lease, save) => {
+      if (expectedSessionId && lease.record.sessionId !== expectedSessionId)
+        throw new BrowserRuntimeError("The browser session changed. Refresh before closing it.", 409, "BROWSER_SESSION_CHANGED");
       if (lease.record.creationKey && !lease.record.sessionId) {
         const found = await providers[provider].find(metadata(email, agentId, lease.record.creationKey), "close", signal);
         if (found.length !== 1) throw new BrowserRuntimeError("The earlier creation is unconfirmed. Refresh before closing or replacing it.", 409, "BROWSER_CREATE_UNCERTAIN");
@@ -358,8 +400,14 @@ export function createBrowserRuntime(options: RuntimeOptions) {
         : provider === "steel" && !profileSaved ? "The browser is closed. Steel did not confirm saving its latest login changes." : "The browser is closed and its login profile is saved.");
     });
   }
-  async function resetBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal) {
+  async function resetBrowserSession(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal, expectedSessionId?: string | null) {
     return withLease(email, agentId, provider, signal, async (lease, save) => {
+      // A reset confirmed from an idle panel must not recover and close a new
+      // browser that started before this request acquired the lease.
+      const { sessionId, creationKey, status } = lease.record;
+      if (expectedSessionId !== undefined && (sessionId !== expectedSessionId ||
+          expectedSessionId === null && (creationKey || status === "starting" || status === "running")))
+        throw new BrowserRuntimeError("The browser session changed. Refresh before resetting its profile.", 409, "BROWSER_SESSION_CHANGED");
       if (lease.record.creationKey && !lease.record.sessionId) {
         const found = await providers[provider].find(metadata(email, agentId, lease.record.creationKey), "close", signal);
         if (found.length !== 1) throw new BrowserRuntimeError("The earlier creation is unconfirmed. Refresh before replacing it.", 409, "BROWSER_CREATE_UNCERTAIN");
@@ -373,12 +421,14 @@ export function createBrowserRuntime(options: RuntimeOptions) {
       return session(record, provider, "stopped", "The saved browser profile was reset. Reopen the browser and sign in again.");
     });
   }
-  async function performBrowserAction(email: string, agentId: string, provider: BrowserProvider, input: BrowserAction, signal?: AbortSignal, binding?: ResolvedRoutineBrowserBinding): Promise<BrowserActionResult & { confirmationVerified?: boolean }> {
+  async function performBrowserAction(email: string, agentId: string, provider: BrowserProvider, input: BrowserAction, signal?: AbortSignal, binding?: ResolvedRoutineBrowserBinding, expectedSessionId?: string): Promise<BrowserActionResult & { confirmationVerified?: boolean }> {
     const parsed = browserActionSchema.safeParse(input);
     if (!parsed.success) throw new BrowserRuntimeError("This browser action is invalid.", 400, "BROWSER_INVALID_ACTION");
     const action = parsed.data;
     if (action.type === "open_url") action.url = await validateBrowserUrl(action.url, options.resolveHost);
     return withLease(email, agentId, provider, signal, async (lease, save) => {
+      if (expectedSessionId && lease.record.sessionId !== expectedSessionId)
+        throw new BrowserRuntimeError("The browser session changed. Refresh before opening the page.", 409, "BROWSER_SESSION_CHANGED");
       if (!lease.record.sessionId) throw new BrowserRuntimeError("Open this agent's browser first.", 409, "BROWSER_NOT_STARTED");
       const info = await providers[provider].inspect(lease.record.sessionId, signal); own(info, email, agentId);
       if (info.state !== "running") throw new BrowserRuntimeError("The browser is closed. Reopen it before continuing.", 409, "BROWSER_STOPPED");
@@ -408,10 +458,17 @@ export function createBrowserRuntime(options: RuntimeOptions) {
     checkInput(email, agentId, provider, signal);
     if (!providers[provider].configured()) return null;
     try {
-      const record = await store.read(email, agentId, provider); if (!record?.sessionId) return null;
-      const info = await providers[provider].inspect(record.sessionId); own(info, email, agentId);
-      const handle = handles.get(key(email, agentId, provider)); if (info.state !== "running" || !handle) return null;
-      checkInput(email, agentId, provider, signal); const jpeg = await compress(await handle.screenshot()); checkInput(email, agentId, provider, signal); return jpeg;
+      const record = await store.read(email, agentId, provider);
+      if (!record?.sessionId || record.status !== "running") return null;
+      const info = await providers[provider].inspect(record.sessionId, signal); own(info, email, agentId);
+      const id = key(email, agentId, provider), handle = handles.get(id);
+      if (info.state !== "running" || info.sessionId !== record.sessionId || handle?.sessionId !== record.sessionId) return null;
+      checkInput(email, agentId, provider, signal);
+      const jpeg = await compress(await handle.screenshot());
+      checkInput(email, agentId, provider, signal);
+      const current = await store.read(email, agentId, provider);
+      checkInput(email, agentId, provider, signal);
+      return current?.sessionId === record.sessionId && current.status === "running" && handles.get(id) === handle ? jpeg : null;
     } catch (error) { if (safeError(error).code === "BROWSER_EXPIRED") return null; throw safeError(error); }
   }
   async function observeCurrentBrowserPage(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal): Promise<BrowserLoginPage | null> {
@@ -489,7 +546,7 @@ export function createBrowserRuntime(options: RuntimeOptions) {
 }
 
 const KEY_MAP: Record<string, string> = { Return: "Enter", BackSpace: "Backspace", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Page_Up: "PageUp", Page_Down: "PageDown", "ctrl+a": "Control+A", "ctrl+c": "Control+C", "ctrl+v": "Control+V", "ctrl+l": "Control+L", "ctrl+t": "Control+T", "ctrl+w": "Control+W" };
-type Connected = { context: BrowserContext; browser?: Browser; profileId?: string; metadata: Record<string, string>; startedAt: Date; activity?: () => void; activityInstalled?: boolean };
+type Connected = { context: BrowserContext; browser?: Browser; profileId?: string; metadata: Record<string, string>; startedAt: Date; activity?: () => void; activityInstalled?: boolean; closeListener?: () => void };
 // Runtime versions can change while local Chromium still owns its profile.
 // Reconnect to those same contexts after a module reload instead of launching
 // a second browser against an already locked profile.
@@ -629,6 +686,12 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
           await page.keyboard.press(KEY_MAP[action.key] ?? action.key); break;
         case "scroll": await page.mouse.wheel(0, (action.direction === "down" ? 1 : -1) * action.amount * 300); break;
       }
+    },
+    observeClose(callback) {
+      if (entry.closeListener) entry.context.off("close", entry.closeListener);
+      entry.closeListener = callback;
+      if (entry.context.isClosed()) callback();
+      else entry.context.once("close", callback);
     },
     async observeActivity(callback) {
       entry.activity = callback;
@@ -810,7 +873,7 @@ type Runtime = ReturnType<typeof createBrowserRuntime>;
 // credential handoff was added must never supply undefined login exports.
 // Bump this for runtime behavior or changes to imported login dependencies;
 // the login fingerprint covers that module's own functions and policies.
-const RUNTIME_VERSION = 26;
+const RUNTIME_VERSION = 29;
 const loginImplementation = [browserLoginImplementationFingerprint, createBrowserLoginManager, inspectBrowserLoginForm, revealBrowserLoginModal, captureBrowserCaptchaImage, fillBrowserLoginForm] as const;
 const processRuntime = globalThis as typeof globalThis & {
   aevloBrowserRuntime?: Runtime;

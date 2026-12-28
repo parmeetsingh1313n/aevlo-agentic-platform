@@ -104,9 +104,11 @@ test("the secure sign-in response includes the observed page and private cache h
   assert.deepEqual((await response.json()).page, page);
 });
 
+const modalLogin = imageLogin().replace('<form id="student-login">', '<a href="#!" data-toggle="modal" data-target="#modal1">Log In</a><div id="modal1" class="modal" hidden><form id="student-login">').replace('</form><script>', '</form></div><script>').replace('window.loginAttempts = 0;', 'window.loginAttempts = 0; window.openerAttempts = 0; document.querySelector("[data-toggle]").addEventListener("click", () => { window.openerAttempts++; document.querySelector("#modal1").hidden = false; });');
+const coveredLogin = modalLogin.replace('<body>', '<body><div id="MyLoader" style="position:fixed;inset:0;z-index:2">Loading</div>');
+
 test("a GLA-style hidden login modal opens without model planning, credentials or submission", async () => {
-  const html = imageLogin().replace('<form id="student-login">', '<a href="#!" data-toggle="modal" data-target="#modal1">Log In</a><div id="modal1" class="modal" hidden><form id="student-login">').replace('</form><script>', '</form></div><script>').replace('window.loginAttempts = 0;', 'window.loginAttempts = 0; window.openerAttempts = 0; document.querySelector("[data-toggle]").addEventListener("click", () => { window.openerAttempts++; document.querySelector("#modal1").hidden = false; });');
-  await withPage(html, async (page, requests) => {
+  await withPage(modalLogin, async (page, requests) => {
     assert.equal(await inspectBrowserLoginForm(page), null);
     assert.equal(await revealBrowserLoginModal(page), true);
     const form = await inspectBrowserLoginForm(page);
@@ -118,6 +120,35 @@ test("a GLA-style hidden login modal opens without model planning, credentials o
     assert.equal(await page.evaluate(() => window.openerAttempts), 1);
     assert.equal(await revealBrowserLoginModal(page), false, 'An already visible modal is never reopened.');
     assert.ok(requests.every(request => request.method === 'GET'));
+  });
+});
+
+test("the login opener waits for a slow overlay to finish before a single normal click", async () => {
+  await withPage(coveredLogin, async (page, requests) => {
+    await page.evaluate(() => {
+      window.coveredClicks = 0;
+      document.addEventListener("click", () => { if (document.querySelector("#MyLoader")) window.coveredClicks++; });
+      // The portal may stay covered after DOMContentLoaded and the old five-second click timeout.
+      setTimeout(() => document.querySelector("#MyLoader").remove(), 5500);
+    });
+    assert.equal(await revealBrowserLoginModal(page), true);
+    assert.deepEqual(await page.evaluate(() => [window.coveredClicks, window.openerAttempts, window.loginAttempts]), [0, 1, 0]);
+    assert.ok((await inspectBrowserLoginForm(page))?.captcha);
+    assert.ok(requests.every(request => request.method === "GET"));
+  });
+});
+
+test("stopping while the login opener is covered cancels the pending action", async () => {
+  await withPage(coveredLogin, async page => {
+    const controller = new AbortController();
+    const opening = revealBrowserLoginModal(page, controller.signal);
+    const stop = setTimeout(() => controller.abort(), 200);
+    try {
+      await assert.rejects(opening, error => /abort/i.test(error.name + error.message));
+    } finally { clearTimeout(stop); }
+    await page.locator("#MyLoader").evaluate(element => element.remove());
+    assert.deepEqual(await page.evaluate(() => [window.openerAttempts, window.loginAttempts]), [0, 0]);
+    assert.equal(await page.locator("#modal1").isVisible(), false);
   });
 });
 

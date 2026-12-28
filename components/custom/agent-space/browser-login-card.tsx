@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import { ArrowLeft, ArrowRight, ArrowUp, Check, LockKeyhole, X } from "lucide-react";
 import { LoadingMark } from "@/components/brand-loader";
@@ -36,6 +36,8 @@ export function BrowserLoginCard(props: BrowserLoginCardProps) {
 }
 
 function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = false, docked = false, signInOnly = false, onDismiss, onSubmit, onContinue, savedResult }: Omit<BrowserLoginCardProps, "challenge"> & { challenge: BrowserLoginChallenge }) {
+  // The workspace and live dialog can display the same challenge together.
+  const formId = useId();
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const captcha = useRef<HTMLInputElement>(null);
@@ -121,8 +123,8 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
     }
   }
   const providerLabel = executionLabels[challenge.provider];
-  const descriptionId = `browser-login-description-${challenge.id}`;
-  const captchaDescriptionId = `browser-login-captcha-description-${challenge.id}`;
+  const descriptionId = `browser-login-description-${formId}`;
+  const captchaDescriptionId = `browser-login-captcha-description-${formId}`;
   const imageUrl = browser ? `/api/agent/browser/login/captcha?${new URLSearchParams({ agentId: browser.agentId, provider: challenge.provider, id: challenge.id })}` : null;
   return (
     <form ref={form} className={`${questionStyles.form} ${styles.form}${docked ? ` ${questionStyles.docked}` : ""}`} onSubmit={submit} onKeyDown={event => {
@@ -170,22 +172,22 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
         </nav>
         <fieldset className={`${questionStyles.questions} ${styles.fields}`} disabled={disabled || submitting || !onSubmit} aria-describedby={descriptionId}>
           <div className={styles.field} hidden={fieldStep !== 0}>
-            <label htmlFor={`browser-login-user-${challenge.id}`}>Student ID or username</label>
-            <input className={questionStyles.textInput} ref={username} id={`browser-login-user-${challenge.id}`} type="text" required maxLength={320} autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={event => updateValidity(0, event.currentTarget)} />
+            <label htmlFor={`browser-login-user-${formId}`}>Student ID or username</label>
+            <input className={questionStyles.textInput} ref={username} id={`browser-login-user-${formId}`} type="text" required maxLength={320} autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={event => updateValidity(0, event.currentTarget)} />
           </div>
           <div className={styles.field} hidden={fieldStep !== 1}>
-            <label htmlFor={`browser-login-password-${challenge.id}`}>Password</label>
-            <input className={questionStyles.textInput} ref={password} id={`browser-login-password-${challenge.id}`} type="password" required maxLength={1024} autoComplete="off" onChange={event => updateValidity(1, event.currentTarget)} />
+            <label htmlFor={`browser-login-password-${formId}`}>Password</label>
+            <input className={questionStyles.textInput} ref={password} id={`browser-login-password-${formId}`} type="password" required maxLength={1024} autoComplete="off" onChange={event => updateValidity(1, event.currentTarget)} />
           </div>
           {challenge.captcha && <div className={styles.field} hidden={fieldStep !== 2}>
-            <label htmlFor={`browser-login-captcha-${challenge.id}`}>CAPTCHA text</label>
+            <label htmlFor={`browser-login-captcha-${formId}`}>CAPTCHA text</label>
             <div className={styles.captchaImage} aria-busy={imageState === "loading"}>
               {imageUrl && imageState !== "error" && <Image key={imageAttempt} src={imageUrl} alt="Website CAPTCHA. Enter the characters shown below." width={240} height={80} unoptimized loading="eager" className={styles.captchaRaster} onLoad={() => setImageState("ready")} onError={() => setImageState("error")} />}
               {imageState === "loading" && imageUrl && <p role="status" className={styles.imageHint}><LoadingMark /> Loading website CAPTCHA…</p>}
               {(imageState === "error" || !imageUrl) && <p role="alert" className={styles.imageHint}>The CAPTCHA image could not be loaded. Retry it or open the browser.</p>}
             </div>
             <p id={captchaDescriptionId} className={questionStyles.hint}>Enter the characters in the image. The app will fill them into the portal.</p>
-            <input className={questionStyles.textInput} ref={captcha} id={`browser-login-captcha-${challenge.id}`} type="text" required maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={imageState !== "ready"} aria-describedby={captchaDescriptionId} onChange={event => updateValidity(2, event.currentTarget)} />
+            <input className={questionStyles.textInput} ref={captcha} id={`browser-login-captcha-${formId}`} type="text" required maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={imageState !== "ready"} aria-describedby={captchaDescriptionId} onChange={event => updateValidity(2, event.currentTarget)} />
           </div>}
         </fieldset>
         <div className={`${questionStyles.footer} ${styles.footer}`}>

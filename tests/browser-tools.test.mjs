@@ -7,13 +7,15 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
-const AGENT_MODEL = "legacy-browser-model";
-const legacyConfig = () => ({ model: AGENT_MODEL, baseURL: "https://model.example.test/v1", api: "chat_completions" });
-const responsesConfig = () => ({ model: "gpt-6.1-sol", baseURL: "https://responses.example.test/v1", api: "responses" });
+const AGENT_MODEL = "gpt-6.3-astra";
+const responsesConfig = () => ({ model: AGENT_MODEL, baseURL: "https://sub.omniai.cc/v1", api: "responses" });
+const browserEnv = {};
 const filename = resolve("lib/browser-tools.ts"); const nativeRequire = createRequire(filename); const { RunContext } = nativeRequire("@openai/agents"); const target = { exports: {} };
 const compiled = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename });
-runInNewContext(compiled.outputText, { module: target, exports: target.exports, process, console, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout, structuredClone,
-  require(name) { if (name === "server-only") return {}; if (name === "./agent-model-config") return { getAgentModelConfig: legacyConfig };
+runInNewContext(compiled.outputText, { module: target, exports: target.exports, process: { env: browserEnv }, console, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout, structuredClone,
+  require(name) { if (name === "server-only") return {};
+    if (name === "./agent-model-config") return { normalizeResponsesBaseURL: loadModule("lib/agent-model-config.ts").normalizeResponsesBaseURL,
+      getAgentModelConfig: responsesConfig, getAgentApiKey: () => "fixture-agent-key" };
     if (name === "./browser-runtime") return { getBrowserSession() { throw new Error("Inject session"); }, startBrowserSession() { throw new Error("Inject start"); }, performBrowserAction() { throw new Error("Inject action"); } };
     if (name.startsWith("./")) return loadModule(`lib/${name.slice(2)}.ts`); return nativeRequire(name); } }, { filename });
 const { createBrowserActionPlanner, createBrowserTaskExecutor, createManagedBrowserTaskExecutor, loadBrowserTools, BROWSER_TASK_MAX_STEPS,
@@ -38,6 +40,41 @@ function fixture(plans = [complete()], overrides = {}) {
   return { calls, dependencies, execute: createBrowserTaskExecutor(dependencies) };
 }
 const controls = calls => calls.filter(([name, action]) => name === "act" && !["read_page", "screenshot"].includes(action.type));
+
+test("browser task results are journaled under the actual session before the lease is released", async () => {
+  const f = fixture(), order = [], receipts = [];
+  const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, journal: async (owner, id, occurrence, task, result) => {
+    order.push("journal");
+    receipts.push([owner, id, occurrence, task, result.resultType]);
+  } }, async (options, run) => {
+    order.push("claim"); await run(options.signal); order.push("release");
+  });
+  assert.equal((await execute("Read availability", context())).resultType, "completed");
+  assert.deepEqual(order, ["claim", "journal", "release"]);
+  assert.deepEqual(receipts, [[email, agentId, session.sessionId, "Read availability", "completed"]]);
+  assert.equal((await execute("Read availability", context({ expectedSessionId: "stale" }))).resultType, "blocked");
+  assert.deepEqual(order.slice(3), ["claim", "release"]);
+});
+
+test("session summaries preserve evidence and uncertainty without retaining credentials or provider payloads", () => {
+  const { browserTaskNote } = loadModule("lib/browser-session-journal.ts");
+  const result = {
+    actions: 2, resultType: "completed", response: "The October total was 18. Passcode was 456789.",
+    browserLogin: { id: "private-challenge" }, image: "private-image",
+    evidence: [{ url: "https://delivery.example.com/hidden-path?access_token=secret-data", detail: "18 deliveries for owner@example.org" }],
+  };
+  const task = "Read October totals at https://delivery.example.com/hidden-path?token=private-link. Password is 'my private password'.";
+  const note = browserTaskNote(task, result);
+  assert.match(note, /Read October totals[\s\S]+Completed[\s\S]+18 deliveries/);
+  assert.match(note, /delivery\.example\.com/);
+  assert.doesNotMatch(note, /456789|private-|my private|owner@|hidden-path|secret-data/);
+  const uncertain = browserTaskNote(task, { ...result, resultType: "uncertain", response: "Check whether it was sent." });
+  assert.match(uncertain, /Outcome unconfirmed/);
+  assert.doesNotMatch(uncertain, /18 deliveries|Completed/);
+  const blocked = browserTaskNote(task, { ...result, resultType: "blocked", needsLogin: true, response: "private-login" });
+  assert.match(blocked, /required sign-in/);
+  assert.doesNotMatch(blocked, /private-login/);
+});
 
 test("a busy interactive browser reports its observed page without starting another task", async () => {
   for (const provider of ["playwright", "steel"]) {
@@ -552,6 +589,25 @@ const responseEnvelope = (content = JSON.stringify(complete())) => ({ id: "resp-
   output: [{ type: "reasoning", summary: [{ type: "summary_text", text: "fixture-private-reasoning" }] },
     { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: content, annotations: [] }] }] });
 
+test("interactive browser tools carry the request timezone and answer guidance without changing authorized scope", async () => {
+  const requests = [];
+  const next = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async (input, init) => {
+    requests.push(JSON.parse(await new Request(input, init).text()));
+    return Response.json(responseEnvelope());
+  } });
+  const f = fixture([], { next });
+  const [browser] = await loadBrowserTools(email, agentId, context({ timezone: "Asia/Kolkata" }), { getSession: f.dependencies.getSession, execute: f.execute });
+  browser.setAuthorizedScope("Read only.");
+  await invoke(browser, "Read the page.");
+  const prompt = requests[0].input[0].content[0].text;
+  assert.match(prompt, /current local clock \(Asia\/Kolkata\)/);
+  assert.match(prompt, /small Markdown table/);
+  assert.match(requests[0].input[1].content[0].text, /authorizedScope\): "Read only\."/);
+  await next(plannerInput({ scheduled: true, timezone: "Asia/Kolkata" }));
+  await next(plannerInput({ timezone: "Invalid/Zone" }));
+  for (const request of requests.slice(1)) assert.doesNotMatch(request.input[0].content[0].text, /current local clock|Invalid\/Zone/);
+});
+
 test("scheduled browser planning receives occurrence authorization without removing task approval gates", async () => {
   const requests = [];
   const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async (input, init) => {
@@ -670,8 +726,8 @@ test("Responses browser planner sends current page links and uses image input on
     assert.deepEqual(clone(await planner(plannerInput({ visual }))), complete());
     assert.equal(requests.length, 1);
     const { url, body } = requests[0];
-    assert.equal(url, "https://responses.example.test/v1/responses");
-    assert.equal(body.model, "gpt-6.1-sol");
+    assert.equal(url, "https://sub.omniai.cc/v1/responses");
+    assert.equal(body.model, AGENT_MODEL);
     assert.equal(body.store, false);
     assert.equal(body.max_output_tokens, BROWSER_ACTION_MAX_TOKENS);
     assert.deepEqual(body.text, { format: { type: "json_object" } });
@@ -684,24 +740,29 @@ test("Responses browser planner sends current page links and uses image input on
   }
 });
 
-test("browser model overrides switch to the Responses endpoint copied from provider instructions", async () => {
-  const names = ["BROWSER_MODEL", "BROWSER_BASE_URL", "BROWSER_MODEL_API"];
-  const saved = new Map(names.map(name => [name, process.env[name]]));
-  try {
-    process.env.BROWSER_MODEL = " custom-browser-model "; process.env.BROWSER_BASE_URL = " https://vision.example.test/v1/responses "; process.env.BROWSER_MODEL_API = " responses ";
-    const requests = [];
-    const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: legacyConfig, fetch: async (input, init) => {
-      const request = new Request(input, init); requests.push({ url: request.url, body: JSON.parse(await request.text()) }); return Response.json(responseEnvelope());
-    } });
-    assert.deepEqual(clone(await planner(plannerInput({ visual: false }))), complete());
-    assert.equal(requests[0].url, "https://vision.example.test/v1/responses");
-    assert.equal(requests[0].body.model, "custom-browser-model");
-    for (const [name, value] of [["BROWSER_MODEL_API", "wrong-api"], ["BROWSER_BASE_URL", "https://private-user:private-password@vision.example.test/v1"], ["BROWSER_BASE_URL", "https://vision.example.test/v1?private-key=private-value"]]) {
-      process.env.BROWSER_MODEL_API = "responses"; process.env.BROWSER_BASE_URL = "https://vision.example.test/v1"; process.env[name] = value;
-      await assert.rejects(() => planner(plannerInput()), error => error.status === 503 && !/private/.test(error.message));
-    }
-    assert.equal(requests.length, 1, "Invalid settings must fail locally before any provider request.");
-  } finally { for (const name of names) { if (saved.get(name) === undefined) delete process.env[name]; else process.env[name] = saved.get(name); } }
+test("browser overrides normalize Responses and reject Chat Completions or unsafe settings before any request", async t => {
+  t.after(() => { for (const name of Object.keys(browserEnv)) delete browserEnv[name]; });
+  browserEnv.BROWSER_MODEL = " custom-browser-model ";
+  browserEnv.BROWSER_BASE_URL = " https://vision.example.test/v1/responses ";
+  browserEnv.BROWSER_MODEL_API = " responses ";
+  const requests = [];
+  const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", getModelConfig: responsesConfig, fetch: async (input, init) => {
+    const request = new Request(input, init); requests.push({ url: request.url, body: JSON.parse(await request.text()) }); return Response.json(responseEnvelope());
+  } });
+  assert.deepEqual(clone(await planner(plannerInput({ visual: false }))), complete());
+  assert.equal(requests[0].url, "https://vision.example.test/v1/responses");
+  assert.equal(requests[0].body.model, "custom-browser-model");
+  for (const [name, value] of [
+    ["BROWSER_MODEL_API", "wrong-api"],
+    ["BROWSER_MODEL_API", "chat_completions"],
+    ["BROWSER_BASE_URL", "https://vision.example.test/v1/chat/completions/"],
+    ["BROWSER_BASE_URL", "https://private-user:private-password@vision.example.test/v1"],
+    ["BROWSER_BASE_URL", "https://vision.example.test/v1?private-key=private-value"],
+  ]) {
+    browserEnv.BROWSER_MODEL_API = "responses"; browserEnv.BROWSER_BASE_URL = "https://vision.example.test/v1"; browserEnv[name] = value;
+    await assert.rejects(() => planner(plannerInput()), error => error.status === 503 && !/private/.test(error.message));
+  }
+  assert.equal(requests.length, 1, "Invalid settings must fail locally before any provider request.");
 });
 
 test("Responses browser failures preserve the page, never dispatch controls and allow continuation", async (t) => {
@@ -739,40 +800,42 @@ test("Responses browser planner cancellation wins before settings lookup and aft
   assert.equal(requests, 1);
 });
 
-test("browser planner uses the configured default and honors an explicit vision model override", async () => {
-  const names = ["BROWSER_MODEL", "BROWSER_BASE_URL"];
-  const saved = new Map(names.map(name => [name, process.env[name]]));
-  try {
-    for (const override of [false, true]) {
-      if (override) {
-        process.env.BROWSER_MODEL = "  explicit-vision-model  ";
-        process.env.BROWSER_BASE_URL = " https://vision.example.test/v1 ";
-      } else {
-        delete process.env.BROWSER_MODEL; delete process.env.BROWSER_BASE_URL;
-      }
-      const requests = [];
-      const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", fetch: async (input, init) => {
-        const request = new Request(input, init);
-        requests.push({ url: request.url, body: JSON.parse(await request.text()) });
-        return Response.json({ id: "chatcmpl-browser-planner", object: "chat.completion", created: 1, model: AGENT_MODEL,
-          choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(complete()), reasoning_content: "fixture-private-planning-reasoning" }, finish_reason: "stop" }] });
-      } });
-      assert.deepEqual(clone(await planner({ task: "Read the page", authorizedScope: "Read only", provider: "playwright", screenshot: image.data,
-        screenshotWidth: image.width, screenshotHeight: image.height, page: { url: "https://example.com/", title: "Example", text: "Available" },
-        previousActions: [], signal: new AbortController().signal })), complete());
-      assert.equal(requests.length, 1);
-      assert.equal(requests[0].body.model, override ? "explicit-vision-model" : AGENT_MODEL);
-      assert.equal(BROWSER_ACTION_MAX_TOKENS, 8192);
-      assert.equal(requests[0].body.max_tokens, BROWSER_ACTION_MAX_TOKENS);
-      assert.equal(requests[0].url, override ? "https://vision.example.test/v1/chat/completions" : "https://model.example.test/v1/chat/completions");
-      assert.equal(requests[0].body.tools, undefined);
-      const screenshot = requests[0].body.messages[1].content.find(item => item.type === "image_url");
-      assert.equal(screenshot.image_url.detail, "high");
-      assert.equal(screenshot.image_url.url, `data:image/jpeg;base64,${image.data}`);
-      assert.doesNotMatch(JSON.stringify(requests), /fixture-private-planning-reasoning/);
-    }
-  } finally {
-    for (const name of names) { if (saved.get(name) === undefined) delete process.env[name]; else process.env[name] = saved.get(name); }
+test("custom browser endpoints require a separate key and never receive the inherited provider key", async t => {
+  t.after(() => { for (const name of Object.keys(browserEnv)) delete browserEnv[name]; });
+  const requests = [];
+  const planner = createBrowserActionPlanner({ fetch: async (input, init) => {
+    const request = new Request(input, init);
+    requests.push({ url: request.url, auth: request.headers.get("authorization"), body: await request.json() });
+    return Response.json(responseEnvelope());
+  } });
+  browserEnv.BROWSER_API_KEY = " fixture-browser-key ";
+  assert.deepEqual(clone(await planner(plannerInput())), complete());
+  assert.equal(requests[0].url, "https://sub.omniai.cc/v1/responses");
+  assert.equal(requests[0].body.model, AGENT_MODEL);
+  assert.equal(requests[0].auth, "Bearer fixture-agent-key");
+
+  browserEnv.BROWSER_MODEL = "  explicit-vision-model  ";
+  browserEnv.BROWSER_BASE_URL = " https://vision.example.test/v1 ";
+  for (const missing of [undefined, "", "  "]) {
+    browserEnv.BROWSER_API_KEY = missing;
+    await assert.rejects(() => planner(plannerInput()), error => error.status === 503 && /BROWSER_API_KEY/.test(error.message));
+    assert.equal(requests.length, 1);
+  }
+  browserEnv.BROWSER_API_KEY = " fixture-browser-key ";
+  assert.deepEqual(clone(await planner(plannerInput())), complete());
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, "https://vision.example.test/v1/responses");
+  assert.equal(requests[1].body.model, "explicit-vision-model");
+  assert.equal(requests[1].auth, "Bearer fixture-browser-key");
+  assert.equal(BROWSER_ACTION_MAX_TOKENS, 8192);
+  for (const { body } of requests) {
+    assert.equal(body.max_output_tokens, BROWSER_ACTION_MAX_TOKENS);
+    assert.equal(body.store, false);
+    assert.equal(body.tools, undefined);
+    const screenshot = body.input[1].content.find(item => item.type === "input_image");
+    assert.equal(screenshot.detail, "high");
+    assert.equal(screenshot.image_url, "data:image/jpeg;base64," + image.data);
+    assert.doesNotMatch(JSON.stringify(body), /fixture-private-reasoning|fixture-(agent|browser)-key/);
   }
 });
 
@@ -787,8 +850,7 @@ test("browser planning accepts replies after the former 25-second cutoff, bounds
     const planner = createBrowserActionPlanner({ getApiKey: () => "fixture-browser-key", fetch: async (_input, init) => {
       requests.push({ signal: init.signal });
       return new Promise((resolve, reject) => {
-        release = () => resolve(Response.json({ id: "chatcmpl-browser-fixture", object: "chat.completion", created: 1, model: AGENT_MODEL,
-          choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(complete()) }, finish_reason: "stop" }] }));
+        release = () => resolve(Response.json(responseEnvelope()));
         init.signal.addEventListener("abort", () => reject(new DOMException("Stopped", "AbortError")), { once: true });
         started();
       });
@@ -1118,13 +1180,12 @@ test("text-only coordinate clicks are discarded and replanned with a current scr
 test("planner output and provider failures preserve either browser without replaying actions", async (t) => {
   const logs = [];
   t.mock.method(console, "error", (...args) => logs.push(args));
-  const envelope = (content, finish_reason = "stop") => ({ choices: [{ index: 0, message: { role: "assistant", content, reasoning_content: "fixture-private-planner-reasoning" }, finish_reason }] });
   const failures = [
-    { category: "provider_output_limit", body: envelope("fixture-private-cutoff", "length") },
-    { category: "provider_incomplete", body: envelope("fixture-private-filtered", "content_filter") },
-    { category: "provider_envelope", body: { choices: [] } },
-    { category: "provider_json", body: envelope("fixture-private-invalid-json") },
-    { category: "provider_action", body: envelope(JSON.stringify({ type: "shell", command: "fixture-private-command" })) },
+    { category: "provider_output_limit", body: { ...responseEnvelope("fixture-private-cutoff"), status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } },
+    { category: "provider_incomplete", body: { ...responseEnvelope("fixture-private-filtered"), status: "incomplete", incomplete_details: { reason: "content_filter" } } },
+    { category: "provider_incomplete", body: { ...responseEnvelope(), output: [] } },
+    { category: "provider_json", body: responseEnvelope("fixture-private-invalid-json") },
+    { category: "provider_action", body: responseEnvelope(JSON.stringify({ type: "shell", command: "fixture-private-command" })) },
     { category: "provider_http", status: 401, body: { error: { message: "fixture-private-provider-key" } } },
     { category: "provider_http", status: 413, body: { error: { message: "fixture-private-provider-size" } } },
   ];

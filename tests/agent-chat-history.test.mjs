@@ -3,14 +3,15 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { getTableConfig } from "drizzle-orm/pg-core";
+import { omni, functionResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
-const { parseChatHistorySnapshot, retainChatMessages, HISTORY_RETENTION_MS } = loadModule("lib/agent-chat-history.ts");
+const { parseChatHistorySnapshot, splitChatMessages } = loadModule("lib/agent-chat-history.ts");
 const { createAgentChatHistoryHandlers } = loadModule("lib/agent-chat-history-api.ts");
 const { createAgentChatHandler } = loadModule("lib/agent-chat-api.ts");
 const { AgentChatError, validateAgentChatInput } = loadModule("lib/agent-chat-validation.ts");
 const { createAgentExecutor } = loadModule("lib/agent-sdk.ts");
-const { agentChatHistory } = loadModule("db/schema.ts");
+const { agentChatHistory, agentChatArchive, agentChatMemory } = loadModule("db/schema.ts");
 const require = createRequire(import.meta.url);
 const { tool } = require("@openai/agents");
 const { z } = require("zod");
@@ -30,6 +31,11 @@ test("history schema has exactly one document per agent, an owner-composite casc
   assert.equal(agentChatHistory.pendingStartedAt.getSQLType(), "timestamp with time zone");
   assert.deepEqual(Array.from(config.foreignKeys[0].reference().columns, (c) => c.name), ["agentId", "userEmail"]);
   assert.equal(config.foreignKeys[0].onDelete, "cascade");
+  for (const table of [agentChatArchive, agentChatMemory]) {
+    const [owner] = getTableConfig(table).foreignKeys;
+    assert.deepEqual(Array.from(owner.reference().columns, c => c.name), ["agentId", "userEmail"]);
+    assert.equal(owner.onDelete, "cascade");
+  }
 });
 
 test("restoration preserves safe question metadata and standalone routine output without breaking turn ordering", () => {
@@ -67,13 +73,41 @@ test("routine result restoration accepts current login cards without granting ex
   }
 });
 
-test("three-day retention removes complete old turns and retains an active turn plus recent routine results", () => {
-  const old = new Date(now.getTime() - HISTORY_RETENTION_MS - 1).toISOString();
+test("chat age never removes a turn or its routine result", () => {
+  const old = "2000-01-01T00:00:00.000Z";
   const source = { type: "routine", runId: randomUUID(), name: "Brief" };
-  const messages = [user(1, "Old", old), assistant(2, "Old reply", old), user(3, "Recent"), { ...assistant(4, "Routine result"), source }, assistant(5), user(6)];
-  assert.deepEqual(plain(retainChatMessages(messages, now)).map((m) => m.id), [3, 4, 5, 6]);
-  const crossing = [user(1, "Started before cutoff", old), assistant(2)];
-  assert.equal(retainChatMessages(crossing, now).length, 2, "A retained reply must keep its matching user message.");
+  const messages = [user(1, "Old", old), assistant(2, "Old reply", old), { ...assistant(3, "Routine result", old), source }, user(4), assistant(5), user(6)];
+  assert.deepEqual(plain(splitChatMessages(messages)), { active: messages, archived: [] });
+});
+
+test("context rollover moves complete older turns and keeps the latest task despite background results", () => {
+  const turns = Array.from({ length: 50 }, (_, i) => [user(i * 2 + 1), assistant(i * 2 + 2)]).flat();
+  const messages = [...turns, user(101)];
+  const { active, archived } = splitChatMessages(messages, true);
+  assert.deepEqual(plain(archived), messages.slice(0, 2));
+  assert.deepEqual(plain(active), messages.slice(2));
+  const results = Array.from({ length: 100 }, (_, i) => ({ ...assistant(i + 3), source: { type: "routine", runId: randomUUID(), name: "Brief" } }));
+  const background = splitChatMessages([...turns.slice(0, 2), ...results]);
+  assert.deepEqual(plain(background.archived), results.slice(0, 2));
+  assert.deepEqual(plain(background.active.slice(0, 2)), turns.slice(0, 2));
+  assert.equal(parseChatHistorySnapshot(snapshot({ messages: background.active })).messages.length, 100);
+});
+
+test("archive requests validate the cursor and owner without returning any execution metadata", async () => {
+  const calls = [];
+  const archive = { messages: [{ id: 12, role: "assistant", content: "Saved reply", createdAt: now.toISOString(), routineName: null }], nextCursor: null };
+  const dependencies = { getSession: async () => ({ user: { email: " Owner@Example.test " } }), get: async () => ({ agentId }),
+    archive: async (...args) => { calls.push(args); return archive; }, load: () => assert.fail("Archive must not load active chat") };
+  const request = before => new Request(incoming("GET").url + "&archive=1&before=" + before);
+  const handlers = createAgentChatHistoryHandlers(dependencies);
+  for (const before of ["0", "-1", "v", "2147483648", "1.5"]) assert.equal((await handlers.GET(request(before))).status, 400);
+  const denied = createAgentChatHistoryHandlers({ ...dependencies, get: async () => null });
+  assert.equal((await denied.GET(request("13"))).status, 404);
+  const response = await handlers.GET(request("13"));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await response.json(), { archive });
+  assert.deepEqual(calls, [["owner@example.test", agentId, 13]]);
 });
 
 test("request identities validate UUIDs and are required whenever a history revision is supplied", () => {
@@ -140,28 +174,20 @@ test("server reserves first, persists display metadata and replays a completed r
 
 test("persistent model failures allow retry only before a connected action has actually run", async t => {
   t.mock.method(console, "warn", () => {});
-  // Each combination owns its executor, handler and history fixture. Exercise
-  // real backoff concurrently instead of serializing four exhaustion windows.
-  await Promise.all(["chat_completions", "responses"].flatMap(api => [false, true].map(async runAction => {
+  // Each case owns its executor, handler and history fixture. Exercise
+  // real backoff concurrently instead of serializing both exhaustion windows.
+  await Promise.all([false, true].map(async runAction => {
     let actions = 0, providerCalls = 0, finalized;
     const action = tool({ name: "external_fixture_action", description: "Run a fixture action.", parameters: z.object({}),
       execute: async () => { actions++; return "Fixture action completed."; } });
     const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-      getModelConfig: () => ({ model: "fixture-model", baseURL: "https://provider.example.test/v1", api }), fetch: async (input) => {
-      assert.equal(new URL(input instanceof Request ? input.url : input).pathname,
-        api === "responses" ? "/v1/responses" : "/v1/chat/completions");
+      getModelConfig: () => omni, fetch: async (input, init) => {
+      const request = new Request(input, init);
+      assert.equal(request.url, omni.baseURL + "/responses");
+      assert.equal((await request.json()).model, omni.model);
       providerCalls++;
-      if (api === "responses" && runAction && providerCalls === 1) return Response.json({
-        id: "resp-fixture", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null,
-        model: "fixture-model", output: [{ id: "fc-fixture", type: "function_call", call_id: "call-fixture",
-          name: action.name, arguments: "{}", status: "completed" }],
-        usage: { input_tokens: 20, output_tokens: 7, total_tokens: 27 },
-      });
-      if (runAction && providerCalls === 1) return Response.json({ id: "chatcmpl-fixture", object: "chat.completion", created: 1,
-        model: "hy4", choices: [{ index: 0, message: { role: "assistant", content: null,
-          tool_calls: [{ id: "call-fixture", type: "function", function: { name: action.name, arguments: "{}" } }] }, finish_reason: "tool_calls" }],
-        usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 } });
-      return Response.json({ error: { message: "private upstream details" } }, { status: 502 });
+      if (runAction && providerCalls === 1) return Response.json(functionResponse(action.name, {}));
+      return Response.json({ error: { message: "private upstream details" } }, { status: 502, headers: { "retry-after": "0" } });
     } });
     // This case tests action-result persistence, so request an immediate action.
     // A routine draft correctly withholds executable tools and cannot exercise it.
@@ -182,7 +208,7 @@ test("persistent model failures allow retry only before a connected action has a
     assert.equal(body.retryable, runAction ? false : undefined);
     assert.match(body.error, runAction ? /connected tool may have run/ : /model provider/);
     assert.ok(!JSON.stringify(body).includes("private upstream"));
-  })));
+  }));
 });
 
 test("persistent unknown executor failures stay nonretryable without claiming a draft was created", async () => {

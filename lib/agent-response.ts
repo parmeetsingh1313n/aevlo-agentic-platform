@@ -7,11 +7,12 @@ import type { ToolCatalogItem } from "./tool-catalog";
 import type { ExecutionChoice, ExecutionTask, ExecutionMode } from "./agent-execution-choice";
 import type { BrowserLoginChallenge } from "./browser-login-types";
 import type { BrowserRoutineCapture } from "./routine-capture";
+import { applyRoutineDefaults, type RoutinePlanningDefaults } from "./agent-routine-planning";
 
 export type AgentReply = { response: string; interaction?: AgentInteraction; browserLogin?: BrowserLoginChallenge; routine?: RoutineProposal; routineCapture?: BrowserRoutineCapture; suggestedTools?: ToolSuggestion[]; continuation?: AgentContinuation; resumeAfterConnection?: true; executionChoice?: ExecutionChoice; executionTask?: ExecutionTask; executionPreference?: ExecutionMode };
 
 /** Text remains text; only validated clarification envelopes become UI controls. */
-export function parseAgentReply(text: string, catalog: ToolCatalogItem[] = []): AgentReply {
+export function parseAgentReply(text: string, catalog: ToolCatalogItem[] = [], defaults?: RoutinePlanningDefaults): AgentReply {
   let candidate: unknown;
   const source = text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, "$1");
   try { candidate = JSON.parse(source); } catch { /* Ordinary readable text. */ }
@@ -25,7 +26,7 @@ export function parseAgentReply(text: string, catalog: ToolCatalogItem[] = []): 
     let routine: RoutineProposal | undefined;
     let suggestedTools: ToolSuggestion[] | undefined;
     if ("routine" in envelope) {
-      const parsed = routineToolInputSchema.safeParse({ response, routine: envelope.routine });
+      const parsed = routineToolInputSchema.safeParse({ response, routine: defaults ? applyRoutineDefaults(envelope.routine, defaults) : envelope.routine });
       if (!parsed.success) throw invalid();
       const tools = resolveToolSuggestions(parsed.data.routine.tools, catalog);
       if (!tools) throw invalid();

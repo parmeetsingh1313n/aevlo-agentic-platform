@@ -78,6 +78,39 @@ test("raw model HTML and unsafe link protocols cannot become executable markup",
   assert.match(html, /rel="noopener noreferrer"/);
 });
 
+test("GitHub callouts preserve formatted bodies, links and ordinary quoted text", () => {
+  for (const type of ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"]) {
+    const text = `> [!${type}]\n> **Read** the [guide](https://example.com).\n>\n> - Check progress\n\n> Another quote.`;
+    for (const animate of [false, true]) {
+      const html = render(text, animate);
+      assert.match(html, new RegExp(`role="note"[^>]*data-callout="${type.toLowerCase()}"`));
+      assert.match(html, /<strong>/);
+      assert.match(html, /href="https:\/\/example.com"/);
+      assert.match(html, /<blockquote[ >]/);
+      assert.doesNotMatch(html, /\[!/);
+      assert.match(textContent(html), /Read the guide\./);
+      assert.match(textContent(html), /Check progress/);
+      if (animate) assert.match(html, /data-callout="\w+" data-reveal-start="0"/);
+    }
+  }
+  const literals = render("> [!UNKNOWN]\n> Unrecognized.\n\n`[!TIP]`\n\n```md\n> [!TIP]\n```");
+  assert.doesNotMatch(literals, /role="note"/);
+  assert.match(literals, /\[!UNKNOWN\]/);
+  assert.equal((literals.match(/\[!TIP\]/g) ?? []).length, 2);
+});
+
+test("reply copy is opt-in and fenced code and tables reveal as complete scrollable units", () => {
+  const text = "First\n\n```ts\nconst mood = '🌞';\n```\n\n| Date |\n| --- |\n| Today |";
+  const html = renderToStaticMarkup(React.createElement(AgentMarkdown, { text, animate: true, copyable: true }));
+  assert.match(html, /aria-label="Copy reply"/);
+  assert.match(html, /aria-label="Copy code"/);
+  assert.match(html, /class="codeBlock" data-reveal-word="1"/);
+  assert.match(html, /aria-label="Table" tabindex="0" data-reveal-word="2"/i);
+  assert.match(html, /aria-label="Code snippet" class="codeScroll" tabindex="0"/i);
+  assert.match(html, /Show all/);
+  assert.doesNotMatch(render(text), /aria-label="Copy reply"|Show all/);
+});
+
 test("model image URLs display their description without requesting an image", () => {
   for (const animate of [false, true]) {
     const html = render("![Campaign reference](https://third-party.example.invalid/private.png)", animate);

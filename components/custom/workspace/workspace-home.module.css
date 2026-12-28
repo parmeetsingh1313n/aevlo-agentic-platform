@@ -1,0 +1,124 @@
+.home {
+  width: min(100%, 77rem);
+  margin-inline: auto;
+  padding: clamp(1.25rem, 2.6vw, 2.25rem) clamp(1rem, 3.8vw, 3.5rem) 4rem;
+  container: workspace / inline-size;
+}
+.welcome {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(1.45rem, 3.6cqi, 2.5rem);
+  border-radius: 16px;
+  background: var(--muted);
+}
+.landscape {
+  position: absolute;
+  inset: 0 0 0 30%;
+  z-index: -1;
+  background: center 53% / cover no-repeat;
+  background-image: image-set("/auth/sunrise-small.webp" 1x, "/auth/sunrise.webp" 2x);
+  mask-image: linear-gradient(to right, transparent 0%, black 48%);
+}
+[class~="dark"] .landscape {
+  background-image: image-set("/auth/moonrise-small.webp" 1x, "/auth/moonrise.webp" 2x);
+}
+.welcome h1 {
+  max-width: 13ch;
+  font-weight: 620;
+  font-size: clamp(2.1rem, 4.5cqi, 3rem);
+  letter-spacing: -0.038em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+.welcome p {
+  margin-top: 0.75rem;
+  max-width: min(36ch, 45%);
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+  text-wrap: pretty;
+}
+.empty {
+  margin-block: auto;
+  max-width: 74rem;
+}
+.empty .welcome { padding-block: clamp(4rem, 12cqi, 9rem); }
+.empty .welcome h1 { font-size: clamp(2.35rem, 5.2cqi, 3.75rem); }
+.empty .welcome p { max-width: min(41ch, 45%); }
+.primaryAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1.3rem;
+  min-height: 2.75rem;
+  padding-inline: 1rem;
+  background: var(--foreground);
+  color: var(--background);
+  border-radius: 12px;
+  font-size: 0.875rem;
+  font-weight: 660;
+}
+.primaryAction:hover { background: color-mix(in srgb, var(--foreground) 85%, var(--ring)); }
+.home h2 {
+  font-size: 1.375rem;
+  font-weight: 615;
+  line-height: 1.25;
+  letter-spacing: -0.022em;
+}
+.shortcuts { margin-top: 2rem; }
+.shortcuts ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-top: 0.9rem;
+}
+.shortcuts a {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.9rem 0.8rem;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 0.875rem;
+  font-weight: 640;
+}
+.shortcuts a > svg { color: var(--muted-foreground); flex: none; }
+.shortcuts a:hover { border-color: color-mix(in srgb, var(--ring) 50%, var(--border)); }
+.shortcuts a:hover svg { color: var(--ring); }
+@container workspace (max-width: 54rem) {
+  .shortcuts ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container workspace (max-width: 42rem) {
+  .welcome, .empty .welcome { padding: 1.5rem 1.25rem 10rem; }
+  .landscape {
+    inset: auto 0 0;
+    height: 11rem;
+    mask-image: linear-gradient(to bottom, transparent, black 42%);
+  }
+  .welcome p, .empty .welcome p { max-width: 45ch; }
+}
+@container workspace (max-width: 31rem) {
+  .shortcuts ul { grid-template-columns: 100%; gap: 0.5rem; }
+  .shortcuts a { padding: 0.65rem 0.8rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .landscape { animation: lake-appear 1.2s cubic-bezier(0.16, 1, 0.3, 1); }
+  .welcome > :is(p, h1, a), .shortcuts { animation: appear 480ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+  .welcome p { animation-delay: 50ms; }
+  .welcome a { animation-delay: 100ms; }
+  .shortcuts { animation-delay: 150ms; }
+  .shortcuts a, .shortcuts svg, .primaryAction, .primaryAction svg {
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease-out, border-color 180ms ease-out;
+  }
+  .shortcuts a:hover { transform: translateY(-2px); }
+  .shortcuts a:hover svg { transform: translate(1px, -1px); }
+  .primaryAction:hover svg { transform: rotate(90deg); }
+}
+@keyframes appear {
+  from { opacity: 0.2; transform: translateY(9px); }
+}
+@keyframes lake-appear {
+  from { opacity: 0.55; transform: scale(1.04); }
+}

@@ -3,7 +3,7 @@ type ConfigurationVariable = "AEVLO_INNGEST_OWNER" | "INNGEST_SIGNING_KEY" | "IN
 type ReadinessIssue = { code: "JOBS_DISABLED" | "WORKER_SHUTTING_DOWN" } | {
   code: "CONFIGURATION_MISSING" | "CONFIGURATION_INVALID"; variable: ConfigurationVariable;
 };
-type ProviderVariable = "AGENT_API_KEY" | "NEW_API_KEY" | "STEEL_API_KEY" | "COMPOSIO_API_KEY";
+type ProviderVariable = "OMNI_API_KEY" | "STEEL_API_KEY" | "COMPOSIO_API_KEY";
 export type WorkerReadinessReport = {
   status: "ready" | "not-ready";
   service: "aevlo-worker";
@@ -12,7 +12,8 @@ export type WorkerReadinessReport = {
   registration: "not-checked";
   jobsEnabled: boolean;
   issues: ReadinessIssue[];
-  advisories: { code: "PROVIDER_NOT_CONFIGURED"; variables: ProviderVariable[] }[];
+  advisories: ({ code: "PROVIDER_NOT_CONFIGURED"; variables: ProviderVariable[] } |
+    { code: "PROVIDER_CONFIGURATION_INVALID"; variables: "AGENT_MODEL_API"[] })[];
 };
 
 // Recognize setup examples without echoing arbitrary configuration or parser errors.
@@ -76,9 +77,11 @@ export function workerReadiness(env: WorkerEnvironment, { shuttingDown = false }
     required("INNGEST_EVENT_KEY", eventKey);
   }
 
-  // These providers are chosen by saved routines. No process flag describes
-  // their workload, and absent optional providers must not disable other jobs.
-  for (const variables of [["AGENT_API_KEY", "NEW_API_KEY"], ["STEEL_API_KEY"], ["COMPOSIO_API_KEY"]] as ProviderVariable[][]) {
+  // Only advise about optional services so unrelated jobs can still run.
+  const api = env.AGENT_MODEL_API?.trim();
+  const groups: ProviderVariable[][] = [["OMNI_API_KEY"], ["STEEL_API_KEY"], ["COMPOSIO_API_KEY"]];
+  if (api && api !== "responses") report.advisories.push({ code: "PROVIDER_CONFIGURATION_INVALID", variables: ["AGENT_MODEL_API"] });
+  for (const variables of groups) {
     if (!variables.some((variable) => env[variable]?.trim())) report.advisories.push({ code: "PROVIDER_NOT_CONFIGURED", variables });
   }
   report.status = report.issues.length ? "not-ready" : "ready";

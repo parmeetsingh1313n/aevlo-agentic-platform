@@ -3,6 +3,12 @@ import { z } from "zod";
 export const BROWSER_PROVIDERS = ["playwright", "steel"] as const;
 export const browserProviderSchema = z.enum(BROWSER_PROVIDERS);
 export type BrowserProvider = z.infer<typeof browserProviderSchema>;
+/** Commands from the live view belong to one specific browser, even on retry. */
+export const browserTargetSchema = z.object({
+  provider: browserProviderSchema,
+  sessionId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9._:-]+$/),
+}).strict();
+export type BrowserTarget = z.infer<typeof browserTargetSchema>;
 export const BROWSER_IDLE_SECONDS = 600;
 export const BROWSER_WIDTH = 1280;
 export const BROWSER_HEIGHT = 800;

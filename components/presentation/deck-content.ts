@@ -95,7 +95,7 @@ export const slides: DeckSlide[] = [
       "The schema persists identity, ownership, saved configuration, submitted conversation, routines, occurrences and browser state. Record counts depend on use and do not define a fixed research corpus.",
       "Tests construct synthetic fixtures, mock providers or intercept local browser pages to exercise known contracts and failure conditions.",
       "The reviewed repository has no model-training pipeline, training split, fine-tuning run or externally collected labeled dataset.",
-      "Recent submitted conversation and history use three-day retention bounds. Profiles are private to an agent/provider and supplemental cookies are encrypted.",
+      "Chats stay until you delete their agent. Completed run details expire after three days. Profiles are private to an agent/provider and supplemental cookies are encrypted.",
       "Future evaluation should define a fixed authorized task set, reset conditions, success criteria and repetition counts.",
     ], ["db/schema.ts", "tests"]),
   slide("methodology", "System", "Proposed Methodology", "Design, integrate and verify",

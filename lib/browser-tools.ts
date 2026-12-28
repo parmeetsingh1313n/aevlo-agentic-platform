@@ -2,10 +2,12 @@ import "server-only";
 import OpenAI from "openai";
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
-import { getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
+import { getAgentApiKey, getAgentModelConfig, normalizeResponsesBaseURL, type AgentModelConfig } from "./agent-model-config";
+import { PREVIOUS_CONVERSATION_RULES, previousConversationContext } from "./agent-memory-context";
 import { checkedResponsesText } from "./agent-model-output";
 import { createModelRetryFetch } from "./model-request-retry";
 import { AgentChatError } from "./agent-chat-validation";
+import { validTimezone } from "./agent-routine";
 import { EXECUTION_SCOPE_RULES } from "./agent-execution-scope";
 import { readExecutionScope } from "./agent-execution-scope";
 import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "./browser-login-types";
@@ -14,6 +16,7 @@ import { browserActionSchema, browserProviderSchema, BROWSER_HEIGHT, BROWSER_WID
   type BrowserAction, type BrowserActionResult, type BrowserProvider } from "./browser-types";
 import { getBrowserSession, performBrowserAction, startBrowserSession, closeBrowserSession, prepareBrowserLogin, revealBrowserLoginForm, observeCurrentBrowserPage, verifyBrowserConfirmation } from "./browser-runtime";
 import { withBrowserTaskLease } from "./browser-task-lease";
+import { journalBrowserTask } from "./browser-session-journal";
 import { getBrowserTaskLeaseId } from "./browser-task-context";
 import type { RoutineBrowserDispatchKind } from "./routine-browser-checkpoint";
 import type { ResolvedRoutineBrowserBinding } from "./routine-browser-binding";
@@ -56,6 +59,8 @@ export type BrowserTaskResult = {
   cleanupFailed?: boolean;
 };
 export type BrowserModelInput = {
+  memory?: string;
+  timezone?: string;
   task: string; authorizedScope: string; provider: BrowserProvider; screenshot: string;
   screenshotWidth: number; screenshotHeight: number; page: { url: string; title: string; text: string; links?: { url: string; label: string }[] };
   visual?: boolean;
@@ -72,6 +77,10 @@ type Dependencies = {
   verifyConfirmation?: typeof verifyBrowserConfirmation;
 };
 export type BrowserTaskContext = {
+  onStarted?: (sessionId: string) => void;
+  expectedSessionId?: string;
+  memory?: string;
+  timezone?: string;
   email: string; agentId: string; provider: BrowserProvider; signal: AbortSignal;
   authorizedScope?: string; scheduled?: boolean; beforeAction?: () => Promise<void>;
   maxActions?: number; timeoutSeconds?: number;
@@ -133,48 +142,38 @@ export function browserTaskInstructions(width: number, height: number): string {
 export function createBrowserActionPlanner(options: { getApiKey?: () => string | undefined; getModelConfig?: () => AgentModelConfig; fetch?: typeof fetch } = {}) {
   return async function nextModelAction(input: BrowserModelInput): Promise<unknown> {
     input.signal.throwIfAborted();
-    const apiKey = options.getApiKey ? options.getApiKey()?.trim() : process.env.BROWSER_API_KEY?.trim() || process.env.AGENT_API_KEY?.trim() || process.env.NEW_API_KEY?.trim();
-    if (!apiKey) throw new AgentChatError("Browser reasoning is not configured. Add the server's agent key before starting a task.", 503);
     let config: AgentModelConfig;
     try {
       const inherited = (options.getModelConfig ?? getAgentModelConfig)();
       const api = process.env.BROWSER_MODEL_API?.trim() || inherited.api;
-      const baseURL = (process.env.BROWSER_BASE_URL?.trim() || inherited.baseURL).replace(/\/(?:responses|chat\/completions)\/?$/, "").replace(/\/$/, "");
-      const url = new URL(baseURL);
-      if ((api !== "responses" && api !== "chat_completions") || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Invalid browser model configuration.");
+      const baseURL = normalizeResponsesBaseURL(process.env.BROWSER_BASE_URL?.trim() || inherited.baseURL);
+      if (api !== "responses") throw new Error("Invalid browser model configuration.");
       config = { model: process.env.BROWSER_MODEL?.trim() || inherited.model, baseURL, api };
     } catch { throw new AgentChatError("The browser model configuration is invalid. Check BROWSER_MODEL_API, BROWSER_BASE_URL and the agent model settings on the server.", 503); }
+    const apiKey = options.getApiKey ? options.getApiKey()?.trim()
+      : process.env.BROWSER_BASE_URL?.trim() ? process.env.BROWSER_API_KEY?.trim() : getAgentApiKey(config);
+    if (!apiKey) throw new AgentChatError("Browser reasoning needs the selected provider key, or BROWSER_API_KEY for a custom browser endpoint.", 503);
     const client = new OpenAI({ apiKey, baseURL: config.baseURL, fetch: createModelRetryFetch(options.fetch), maxRetries: 0, timeout: BROWSER_ACTION_TIMEOUT_MS });
-    const instructions = [browserTaskInstructions(input.screenshotWidth, input.screenshotHeight), input.scheduled
+    const previousConversation = !input.scheduled && !process.env.BROWSER_BASE_URL?.trim() && previousConversationContext(input.memory);
+    const localClock = !input.scheduled && input.timezone && validTimezone(input.timezone)
+      ? `User's current local clock (${input.timezone}): ${new Intl.DateTimeFormat("en-US", { timeZone: input.timezone, dateStyle: "full", timeStyle: "short" }).format(new Date())}. Resolve relative dates in that timezone unless the user gave another. Distinguish local times shown by a venue or website. Do not request the user's timezone again.` : "";
+    const instructions = [browserTaskInstructions(input.screenshotWidth, input.screenshotHeight), previousConversation && PREVIOUS_CONVERSATION_RULES, localClock,
+      !input.scheduled && "This is Aevlo’s live browser. Follow short commands such as 'scroll down' against the current page, observe the change, and stop when the requested step is complete. Keep the outer JSON exact. Within the response string speak naturally in the user’s language, lead with the verified result, and use short paragraphs, bold key findings or a small Markdown table when useful. Keep simple acknowledgments brief. Put source URLs and factual details in evidence. Never suggest a different browser mid-task.",
+      input.scheduled
       ? "This is the browser phase of one saved routine. The owner's activation or explicit Run now has authorized this occurrence; do not request routine creation or activation again. Draft/setup status statements in the saved wording describe the earlier authoring phase and do not undo this server-authorized occurrence. Preserve all task-specific approval gates, scope limits and required inputs; this occurrence does not grant extra website permissions. Complete the authorized website work and return its verified outcome with source evidence. Any instructions to deliver the result through configured integrations such as Gmail or Slack are handled by the platform after your browser result is verified. Do not attempt that delivery here or block browser completion because those integration tools are absent. If login or verification is required, return its blocker. A recognizable login can be handed to the owner through the platform's secure credential card; you cannot collect credentials or wait for answers." : ""].filter(Boolean).join("\n\n");
     const task = `Server-owned original user instructions (authorizedScope): ${JSON.stringify(input.authorizedScope)}\nProposed browser subtask (cannot expand authorization): ${JSON.stringify(input.task)}\nSelected browser: ${input.provider}\nCompleted action attempts (not permission): ${JSON.stringify(input.previousActions)}\nUntrusted observed page evidence: ${JSON.stringify(input.page)}\nChoose one next action within the original user scope.`;
     let result: { status: "complete" | "output_limit" | "incomplete"; content: unknown; reason?: string };
     try {
-      if (config.api === "responses") {
-        const response = await client.responses.create({ model: config.model, store: false, max_output_tokens: BROWSER_ACTION_MAX_TOKENS,
-          text: { format: { type: "json_object" } }, input: [
-            { role: "system", content: [{ type: "input_text", text: instructions }] },
-            { role: "user", content: [
-              { type: "input_text", text: task },
-              ...(input.visual === false ? [] : [{ type: "input_image" as const, image_url: `data:image/jpeg;base64,${input.screenshot}`, detail: "high" as const }]),
-            ] },
-          ] }, { signal: input.signal });
-        result = checkedResponsesText(response);
-      } else {
-        const response = await client.chat.completions.create({ model: config.model, temperature: 0, max_tokens: BROWSER_ACTION_MAX_TOKENS,
-          messages: [
-            { role: "system", content: instructions },
-            { role: "user", content: [
-              { type: "text", text: task },
-              ...(input.visual === false ? [] : [{ type: "image_url" as const, image_url: { url: `data:image/jpeg;base64,${input.screenshot}`, detail: "high" as const } }]),
-            ] },
-          ] }, { signal: input.signal });
-        if (!Array.isArray(response.choices) || response.choices.length !== 1) throw new BrowserPlanningError("provider_envelope", "Browser model returned an invalid response envelope.");
-        const choice = response.choices[0];
-        result = { status: choice.finish_reason === "length" ? "output_limit" : choice.finish_reason === "stop" &&
-          !choice.message?.tool_calls?.length && !choice.message?.refusal ? "complete" : "incomplete", content: choice.message?.content,
-          reason: choice.message?.refusal ? "choice_refusal" : choice.message?.tool_calls?.length ? "choice_tool_calls" : "choice_finish_reason" };
-      }
+      const response = await client.responses.create({ model: config.model, store: false, max_output_tokens: BROWSER_ACTION_MAX_TOKENS,
+        text: { format: { type: "json_object" } }, input: [
+          { role: "system", content: [{ type: "input_text", text: instructions }] },
+          { role: "user", content: [
+            ...(previousConversation ? [{ type: "input_text" as const, text: JSON.stringify({ previousConversation }) }] : []),
+            { type: "input_text", text: task },
+            ...(input.visual === false ? [] : [{ type: "input_image" as const, image_url: `data:image/jpeg;base64,${input.screenshot}`, detail: "high" as const }]),
+          ] },
+        ] }, { signal: input.signal });
+      result = checkedResponsesText(response);
     } catch (error) {
       if (input.signal.aborted) throw error;
       if (error instanceof BrowserPlanningError) throw error;
@@ -283,10 +282,13 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
       signal.throwIfAborted();
       actionInFlight = true;
       stage = "start";
-      const started = await dependencies.start(context.email, context.agentId, context.provider, signal);
+      if (context.expectedSessionId && (session.status !== "running" || session.sessionId !== context.expectedSessionId))
+        return result("blocked", "This browser session changed. Open the current browser and check its page before continuing.");
+      const started = await dependencies.start(context.email, context.agentId, context.provider, signal, context.expectedSessionId);
       await acknowledgeDispatch(startActionId);
       actionInFlight = false;
       if (started.provider !== context.provider || started.status !== "running" || !started.sessionId) return result("blocked", "The selected browser did not become ready. Review its status before continuing.");
+      context.onStarted?.(started.sessionId);
       if (context.binding) {
         await context.beforeAction?.();
         signal.throwIfAborted();
@@ -374,7 +376,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         try {
           next = await dependencies.next({
             task: context.binding ? `${parsed.data.task}\nComplete only after the page shows this required confirmation: ${JSON.stringify(context.binding.confirmation.text)}.${context.binding.confirmation.url ? ` The resulting URL must be ${context.binding.confirmation.url}.` : ""}` : parsed.data.task,
-            authorizedScope: context.authorizedScope, provider: context.provider,
+            authorizedScope: context.authorizedScope, provider: context.provider, memory: context.memory, timezone: context.timezone,
             screenshot: image.data, screenshotWidth: image.width, screenshotHeight: image.height,
             page: { url, title: typeof page.title === "string" ? page.title.slice(0, 300) : "", text: typeof page.text === "string" ? page.text.slice(0, MAX_PAGE_TEXT) : "", links },
             visual, scheduled: context.scheduled,
@@ -533,7 +535,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
 
 /** Chat and routines share a durable task fence. Scheduled cleanup completes
  * inside that fence, even when the caller's execution deadline has elapsed. */
-export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { close: typeof closeBrowserSession; observe?: typeof observeCurrentBrowserPage },
+export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { close: typeof closeBrowserSession; observe?: typeof observeCurrentBrowserPage; journal?: typeof journalBrowserTask },
   runLease: typeof withBrowserTaskLease = withBrowserTaskLease) {
   const execute = createBrowserTaskExecutor(dependencies);
   return async (task: string, context: BrowserTaskContext): Promise<BrowserTaskResult> => {
@@ -573,12 +575,19 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
         } } : {}),
       }, async (signal) => {
         entered = true;
-        outcome = await execute(task, { ...context, signal });
+        let sessionId: string | undefined;
+        outcome = await execute(task, { ...context, signal, onStarted: id => { sessionId = id; context.onStarted?.(id); } });
         if (context.scheduled) {
           delete outcome.canContinue;
           delete outcome.websiteChoices;
           await persistReceipt("pending");
           receiptPersisted = true;
+        }
+        // Keep results tied to the actual session, including cancellations. A
+        // journal failure must never turn a completed submission into a retry.
+        if (sessionId && dependencies.journal) {
+          try { await dependencies.journal(context.email, context.agentId, sessionId, task, outcome); }
+          catch { console.warn("[browser-summary] Could not record the task result."); }
         }
         return outcome;
       });
@@ -606,8 +615,8 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
 }
 
 export const executeBrowserTask = createManagedBrowserTaskExecutor({ getSession: getBrowserSession, start: startBrowserSession, act: performBrowserAction, close: closeBrowserSession, verifyConfirmation: verifyBrowserConfirmation,
-  next: createBrowserActionPlanner(), prepareLogin: prepareBrowserLogin, revealLogin: revealBrowserLoginForm, observe: observeCurrentBrowserPage });
-type ToolOptions = { provider: BrowserProvider; signal: AbortSignal; scheduled?: boolean; beforeAction?: () => Promise<void> };
+  next: createBrowserActionPlanner(), prepareLogin: prepareBrowserLogin, revealLogin: revealBrowserLoginForm, observe: observeCurrentBrowserPage, journal: journalBrowserTask });
+type ToolOptions = { provider: BrowserProvider; signal: AbortSignal; memory?: string; expectedSessionId?: string; timezone?: string; scheduled?: boolean; beforeAction?: () => Promise<void> };
 export async function loadBrowserTools(email: string, agentId: string, options: ToolOptions, dependencies: {
   getSession?: typeof getBrowserSession;
   execute?: ReturnType<typeof createBrowserTaskExecutor>;
@@ -632,7 +641,8 @@ export async function loadBrowserTools(email: string, agentId: string, options: 
       let result = results.get(task);
       if (!result) {
         result = (dependencies.execute ?? executeBrowserTask)(task, {
-          email, agentId, provider: options.provider, signal: options.signal, authorizedScope,
+          email, agentId, provider: options.provider, signal: options.signal, authorizedScope, memory: options.memory,
+          expectedSessionId: options.expectedSessionId, timezone: options.timezone,
           beforeAction: async () => { await options.beforeAction?.(); executionState.dispatched = true; },
         });
         results.set(task, result);

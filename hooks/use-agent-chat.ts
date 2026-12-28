@@ -11,15 +11,17 @@ import {
   type PreviewMessage,
 } from "@/lib/agent-preview";
 import { parseAgentInteraction } from "@/lib/agent-interaction";
-import { parseRoutineProposal, parseDisplaySuggestions, validTimezone } from "@/lib/agent-routine";
+import { parseRoutineProposal, parseDisplaySuggestions } from "@/lib/agent-routine";
+import { browserTimezone } from "@/lib/routine-timezone";
 import { continuationToolsReady, parseAgentContinuation, type AgentContinuation } from "@/lib/agent-continuation-client";
 import type { ToolsSnapshot } from "@/lib/agent-tools-client";
 import { parseRoutineFeedbackEvent, routineFeedbackDraft, ROUTINE_EDIT_FEEDBACK_EVENT, type RoutineFeedbackEvent } from "@/lib/agent-routine-feedback-client";
 import { useAgentTools } from "./use-agent-tools";
-import { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, getFailedExecutionSelection, isExecutionChoiceExpired, parseChatHistorySnapshot, type ChatHistorySnapshot } from "@/lib/agent-chat-history";
+import { EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, getFailedExecutionSelection, isExecutionChoiceExpired, parseChatHistorySnapshot, splitChatMessages, type ChatHistorySnapshot } from "@/lib/agent-chat-history";
 import { parseExecutionChoice, executionSelectionText, isRetiredExecutionMode, type ExecutionMode } from "@/lib/agent-execution-choice";
 import { parseBrowserLoginChallenge, parseBrowserLoginPage, type BrowserLoginPage, type HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
 import { parseBrowserSession } from "@/lib/browser-client";
+import type { BrowserTarget } from "@/lib/browser-types";
 import { useBrowser } from "@/components/custom/agent-space/browser-provider";
 import { browserRoutineCaptureProposal, parseBrowserRoutineCapture } from "@/lib/routine-capture";
 
@@ -39,13 +41,15 @@ export function getCurrentBrowserLoginMessage(messages: PreviewMessage[]) {
 
 const replyError = "We couldn’t get a reply. Retry or send a new message.";
 const unconfirmedResult = "We couldn’t confirm the result. Check any connected service for completed actions before repeating this task. You can send a new message.";
+const browserDraftKey = (target: BrowserTarget) => `${target.provider}:${target.sessionId}`;
 
 /** An immediate request lock also protects two sends before React has rendered pending state. */
 export function createAgentChatSession(agentId: string, fetcher: typeof fetch = (...args) => fetch(...args), persistHistory = false) {
   let state: ReturnType<typeof createAgentPreview> & { editRoutineId?: string; waitingForTools?: AgentContinuation;
-    historyLoading: boolean; historyError: string; recoveredDraft: string; syncNotice: string; browserLoginPending: boolean; stopping: boolean; errorReason?: "execution-choice-unavailable" } = {
+    historyLoading: boolean; historyError: string; recoveredDraft: string; recoveredBrowserDrafts: Record<string, string>;
+    syncNotice: string; browserLoginPending: boolean; stopping: boolean; errorReason?: "execution-choice-unavailable" } = {
       ...createAgentPreview(), ...(persistHistory ? { messages: [], example: false } : {}),
-      historyLoading: persistHistory, historyError: "", recoveredDraft: "", syncNotice: "", browserLoginPending: false, stopping: false,
+      historyLoading: persistHistory, historyError: "", recoveredDraft: "", recoveredBrowserDrafts: {}, syncNotice: "", browserLoginPending: false, stopping: false,
     };
   let historyRevision: string | undefined;
   let historyRead: Promise<boolean> | null = null;
@@ -73,6 +77,24 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   let queuedRoutineFeedback: RoutineFeedbackEvent | undefined;
   const listeners = new Set<() => void>();
   const publish = () => listeners.forEach((listener) => listener());
+  function recoverDraft(text: string, target?: BrowserTarget) {
+    state = target
+      ? { ...state, recoveredBrowserDrafts: { ...state.recoveredBrowserDrafts, [browserDraftKey(target)]: text } }
+      : { ...state, recoveredDraft: text };
+  }
+  function consumeRecoveredDraft(target?: BrowserTarget) {
+    if (target) {
+      const key = browserDraftKey(target);
+      if (!state.recoveredBrowserDrafts[key]) return;
+      const recoveredBrowserDrafts = { ...state.recoveredBrowserDrafts };
+      delete recoveredBrowserDrafts[key];
+      state = { ...state, recoveredBrowserDrafts };
+    } else {
+      if (!state.recoveredDraft) return;
+      state = { ...state, recoveredDraft: "" };
+    }
+    publish();
+  }
   function currentExecutionChoice(messages: typeof state.messages) {
     const turns = messages.filter(message => !message.source && !message.example);
     const latest = turns.at(-1), previous = turns.at(-2);
@@ -136,7 +158,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   async function changeHistory(method: "DELETE" | "PATCH") {
     if (!persistHistory || request || loginRequest || state.historyLoading || !historyRevision) return false;
     historyGeneration++;
-    state = { ...state, historyLoading: true, historyError: "", recoveredDraft: "" }; publish();
+    state = { ...state, historyLoading: true, historyError: "" }; publish();
     try {
       const response = await fetcher("/api/agent/chat/history", { method, cache: "no-store",
         headers: { "Content-Type": "application/json" },
@@ -144,8 +166,12 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       const body = await response.json();
       const history = parseChatHistorySnapshot(body?.history);
       if (!history) throw new Error("History is unavailable.");
-      const notice = response.ok ? method === "DELETE" ? "New conversation. Messages are saved for three days." : "Routine editing ended." : "The saved conversation changed. Review the latest messages before continuing.";
-      if (response.ok && method === "DELETE") { unavailableChoiceId = undefined; loginResults.clear(); }
+      const notice = response.ok ? method === "DELETE" ? "New conversation. Earlier chats stay available as context and in History." : "Routine editing ended." : "The saved conversation changed. Review the latest messages before continuing.";
+      if (response.ok && method === "DELETE") {
+        unavailableChoiceId = undefined;
+        loginResults.clear();
+        state = { ...state, recoveredDraft: "", recoveredBrowserDrafts: {} };
+      }
       restore(history, notice, response.ok ? "" : notice);
       if (response.ok && method === "DELETE") { queuedRoutineFeedback = undefined; reportedRoutineIssues.clear(); }
       return response.ok;
@@ -155,7 +181,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     }
   }
   function update(action: AgentPreviewAction, continuation?: AgentContinuation) {
-    const next = agentPreviewReducer(state, action);
+    const next = agentPreviewReducer(state, action, persistHistory);
     if (next === state) return false;
     if (action.type === "clear" || action.type === "example") { unavailableChoiceId = undefined; loginResults.clear(); }
     state = { ...state, ...next, errorReason: action.type === "toggle" ? state.errorReason : undefined,
@@ -173,15 +199,17 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       error: editingRoutineId ? "We couldn’t read the routine edit reply. Retry to continue editing." : unconfirmedResult,
       retryable: Boolean(editingRoutineId) });
     // Example text is display-only and never forms part of the actual prompt.
-    const messages = state.messages.filter((message) => !message.example && !message.source)
+    const context = persistHistory ? splitChatMessages(state.messages, true).active : state.messages;
+    const messages = context.filter((message) => !message.example && !message.source)
       .map((message) => ({ role: message.role, content: getPreviewMessageContent(message) }));
     try {
-      let timezone = "UTC";
-      try { const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (validTimezone(browserZone)) timezone = browserZone; } catch { /* UTC is an explicit fallback. */ }
+      const timezone = browserTimezone();
+      const browserTarget = context.findLast(message => !message.source)?.browserTarget;
       const response = await fetcher("/api/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(selection ? { agentId, executionChoiceId: selection.choiceId, executionMode: selection.mode } : continuationId ? { agentId, continuationId } : { agentId, messages, timezone,
+          ...(browserTarget ? { browserTarget } : {}),
           ...(state.editRoutineId ? { editRoutineId: state.editRoutineId } : {}), ...(steeringRequestId && !state.editRoutineId ? { steeringRequestId } : {}),
           ...(state.messages.at(-1)?.routineEditFeedback ? { routineEditFeedback: state.messages.at(-1)?.routineEditFeedback } : {}) }),
           requestId, ...(persistHistory ? { historyRevision } : {}) }),
@@ -209,13 +237,13 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       if (persistHistory && result.code === "CHAT_HISTORY_CONFLICT" && history) {
         const last = state.messages.findLast(message => !message.source && !message.example);
         const rejected = !selection && !continuationId && last?.role === "user" && !last.automatic ? last.text : "";
-        state = { ...state, recoveredDraft: rejected };
+        if (rejected) recoverDraft(rejected, last?.browserTarget);
         const notice = rejected ? "The saved conversation changed. Your message was not sent. Review the latest messages and resend your draft." : "The saved conversation changed. This request was not started. Review the latest messages before continuing.";
         restore(history, notice, notice);
         return;
       }
       if (persistHistory && history && result.code !== "CONNECTION_PENDING") {
-        restore(history, response.ok ? "Reply saved. History is kept for three days." : typeof result.error === "string" ? result.error : "Your saved request needs review.", "");
+        restore(history, response.ok ? "Reply saved with this agent." : typeof result.error === "string" ? result.error : "Your saved request needs review.", "");
         return;
       }
       if (persistHistory && response.ok && !history) { failUnconfirmed(); state = { ...state, historyError: "The reply's saved history could not be verified. Reload history before continuing." }; publish(); return; }
@@ -261,7 +289,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   }
   function begin(action: Extract<AgentPreviewAction, { type: "send" }> | { type: "retry" }, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }, steeringRequestId?: string) {
     if (request || loginRequest || stopRequest || state.stopping || state.pending || persistHistory && (state.historyLoading || state.historyError || !historyRevision)) return false;
-    const next = agentPreviewReducer(state, action);
+    const next = agentPreviewReducer(state, action, persistHistory);
     if (!next.pending) {
       if (next !== state) update(action);
       return false;
@@ -431,12 +459,13 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   }
   function continueBrowserLogin(id: string) {
     const message = currentLogin(id);
-    if (!message?.browserLogin || loginResults.get(id)?.browserClosed) return false;
+    if (!message?.browserLogin || message.browserLogin.retired || loginResults.get(id)?.browserClosed) return false;
     const challenge = message.browserLogin;
+    const browserTarget = challenge.sessionId ? { provider: challenge.provider, sessionId: challenge.sessionId } : undefined;
     const text = message.source
       ? `Use ${challenge.provider === "steel" ? "Cloud Steel" : "Local Playwright"} to verify sign-in at ${challenge.origin}. This is sign-in only. If necessary, show a fresh secure sign-in card. Do not resume the routine, perform routine work or website submissions beyond sign-in, or send reports. Keep the selected browser open and report the actual current page and any remaining sign-in requirement.`
       : BROWSER_LOGIN_CONTINUE_TEXT;
-    return begin({ type: "send", automatic: true, text });
+    return begin({ type: "send", automatic: true, text, browserTarget });
   }
   const submitBrowserLogin: SubmitBrowserLogin = async (rawChallenge, username, password, clearCredentials, captcha) => {
     if (isRetiredExecutionMode(rawChallenge.provider) || rawChallenge.retired) {
@@ -532,12 +561,13 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       captureRead = { sourceId: sourceMessageId, revision, promise };
       return promise;
     },
-    consumeRecoveredDraft: () => { if (state.recoveredDraft) { state = { ...state, recoveredDraft: "" }; publish(); } },
+    consumeRecoveredDraft,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    send: (text: string) => {
+    send: (text: string, browserTarget?: BrowserTarget) => {
+      if (browserTarget && state.editRoutineId) return false;
       const trimmed = text.trim();
       if (!trimmed || trimmed.length > 4000 || !state.active || state.capacityReached || state.historyLoading || state.historyError || loginRequest || state.browserLoginPending || stopRequest || state.stopping) return false;
       if (state.pending && !activeRequestId) return false;
@@ -545,13 +575,14 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         // Accept one correction and preserve it if shutdown or history sync fails.
         const steeringRequestId = activeRequestId;
         void stop().then(stopped => {
-          if (!stopped || !begin({ type: "send", text }, undefined, undefined, steeringRequestId)) {
-            state = { ...state, recoveredDraft: text, syncNotice: "Your correction was not sent. Review the current request and resend your draft." }; publish();
+          if (!stopped || !begin({ type: "send", text, browserTarget }, undefined, undefined, steeringRequestId)) {
+            recoverDraft(text, browserTarget);
+            state = { ...state, syncNotice: "Your correction was not sent. Review the current request and resend your draft." }; publish();
           } else { reportedRoutineIssues.clear(); queuedRoutineFeedback = undefined; }
         });
         return true;
       }
-      const started = begin({ type: "send", text });
+      const started = begin({ type: "send", text, browserTarget });
       if (started) { reportedRoutineIssues.clear(); queuedRoutineFeedback = undefined; }
       return started;
     },
