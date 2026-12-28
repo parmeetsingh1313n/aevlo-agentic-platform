@@ -103,6 +103,12 @@ function interruptedOutcome(run: RoutineRunRecord, message: string): RoutineRunO
       recovery: { status: "interrupted", reason: "The execution lease expired without a terminal browser receipt. No action was repeated." } } };
 }
 
+export function expiredRoutineRunFilter(now: Date) {
+  const cutoff = new Date(now.getTime() - STALE_ROUTINE_RUN_MS);
+  return and(eq(routineRuns.status, "running"), or(lte(routineRuns.executionLeaseExpiresAt, now),
+    and(isNull(routineRuns.executionLeaseExpiresAt), lte(routineRuns.startedAt, cutoff))));
+}
+
 async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
   // JSONB ignores key order. Persisted schedule weekdays are normalized by the
   // routine API; omitted and explicit every-one intervals share one identity.
@@ -115,9 +121,8 @@ async function reconcileRoutineRuns(now: Date, database: RunDatabase) {
       and ${routines.mode} = 'routine' and (${routineRuns.trigger} = 'manual' or ${routines.isActive} = true) and ${sameSavedSchedule(routines.schedule, routineRuns.schedule)})`)).returning();
     for (const run of cancelled) await recordTerminalRunChat(run, "cancelled", null, run.error, now, transaction);
   });
-  const cutoff = new Date(now.getTime() - STALE_ROUTINE_RUN_MS);
   const interrupted = await database.select({ runId: routineRuns.runId }).from(routineRuns)
-    .where(and(eq(routineRuns.status, "running"), or(lte(routineRuns.executionLeaseExpiresAt, now), and(isNull(routineRuns.executionLeaseExpiresAt), lte(routineRuns.startedAt, cutoff)))))
+    .where(expiredRoutineRunFilter(now))
     .orderBy(asc(routineRuns.startedAt), asc(routineRuns.runId)).limit(MAX_SCHEDULED_ROUTINE_BATCH);
   for (const candidate of interrupted) await database.transaction(async (transaction) => {
     const { run } = await lockRoutineAndRun(candidate.runId, transaction);

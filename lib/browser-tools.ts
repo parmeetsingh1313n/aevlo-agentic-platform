@@ -255,14 +255,24 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
     };
     const outsideWebsite = () => result(possibleSubmission ? "uncertain" : "blocked",
       "The browser left the routine's authorized website. No further action was dispatched. Review any submitted work before running again.");
+    const separateWorker = context.scheduled && process.env.AEVLO_INNGEST_OWNER === "worker";
+    const workerLoginRequired = (site = "the saved website") => {
+      const recovery = context.provider === "steel"
+        ? "In this agent's chat, choose Cloud Steel and ask to open the site for sign-in only. Sign in directly on the website, verify access and select Stop browser to save the profile."
+        : "Local Playwright uses the worker's own browser profile. Sign in there if you have access. Otherwise, review the routine's browser settings and choose a provider you can sign in to.";
+      return result("blocked", `This run stopped because ${site} requires sign-in. ${recovery} Review any completed actions before choosing Run now.`, { needsLogin: true });
+    };
     const loginCard = async () => {
       // A new handoff cannot reconcile a submitted action. Keep reading and
       // planning for confirmation without preparing another credential card.
       if (!dependencies.prepareLogin || context.binding && possibleSubmission) return null;
       stage = "prepare_login";
       try {
-        const browserLogin = await dependencies.prepareLogin(context.email, context.agentId, context.provider, signal);
+        const browserLogin = await dependencies.prepareLogin(context.email, context.agentId, context.provider, signal, separateWorker ? "inspect" : "challenge");
         signal.throwIfAborted();
+        // A worker-owned form ID would be unusable in the app. Stop before
+        // checkpointing a card and let the normal scheduled cleanup run.
+        if (separateWorker || !("id" in browserLogin)) return workerLoginRequired(browserLogin.siteLabel);
         return result("blocked", `Sign in to ${browserLogin.siteLabel} using the form below. Your details will be filled directly in the selected browser.${context.scheduled ? " This card is available for up to five minutes while the browser remains open. The routine is blocked; verify sign-in before starting a new run." : ""}`, { needsLogin: true, browserLogin });
       } catch (error) {
         if (!signal.aborted && error instanceof BrowserRuntimeError && error.code === "BROWSER_LOGIN_FORM_REQUIRED") return null;
@@ -444,6 +454,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
             continue;
           }
         }
+        if (separateWorker && plan.type === "needs_login") return workerLoginRequired();
         if (plan.type === "needs_login" || plan.type === "needs_verification") return result("blocked",
           `${plan.response} Open this agent's Browser and complete the ${plan.type === "needs_login" ? "website login" : "verification"} there. ${context.scheduled ? "Its saved profile will be reused on the next run. Review any completed actions before running again." : "Then ask to continue the original task. Its saved browser profile will be reused."} Enter sensitive information on the website only.`,
           plan.type === "needs_login" ? { needsLogin: true } : { needsVerification: true });

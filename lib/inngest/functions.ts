@@ -5,6 +5,7 @@ import { recoverStaleAgentChatRequests } from "@/db/agent-chat-history";
 import { executeScheduledRoutine } from "@/lib/routine-execution";
 import { createRoutineWorkflows } from "./routine-workflows";
 import { createMonitorWorkflows } from "./monitor-workflows";
+import { scanTrigger } from "./scan-schedule";
 import { enqueueDueMonitorChecks, listQueuedMonitorChecks, claimMonitorCheck, finishMonitorCheck, recoverInterruptedMonitorCheck,
   listPendingMonitorDeliveries, claimMonitorDelivery, finishMonitorDelivery, recoverInterruptedMonitorDelivery, pruneMonitorHistory } from "@/db/website-monitors";
 import { executeMonitorCheck, deliverMonitorEvent } from "@/lib/website-monitor-execution";
@@ -33,7 +34,7 @@ export const cleanupAgentHistory = inngest.createFunction(
 
 export const cleanupSteelBrowsers = inngest.createFunction(
   { id: "cleanup-steel-browsers", name: "Reconcile Steel Browser Sessions", retries: 2, concurrency: 1 },
-  { cron: "* * * * *" },
+  scanTrigger("steel"),
   async ({ step }) => {
     const outcome = { checked: 0, closed: 0, uncertain: 0, failed: 0 };
     // Give each potentially slow release its own durable invocation budget.
@@ -51,7 +52,7 @@ export const cleanupSteelBrowsers = inngest.createFunction(
 
 export const scheduleRoutineRuns = inngest.createFunction(
   { id: "schedule-routine-runs", name: "Discover Due Routines", retries: 3, concurrency: 1 },
-  { cron: "* * * * *" },
+  scanTrigger("routines"),
   async ({ step }) => workflows.scan(step),
 );
 
@@ -77,7 +78,7 @@ export const executeRoutineRun = inngest.createFunction(
 
 export const scheduleWebsiteMonitors = inngest.createFunction(
   { id: "schedule-website-monitors", name: "Discover Website Monitor Checks", retries: 3, concurrency: 1 },
-  { cron: "* * * * *" }, async ({ step }) => monitorWorkflows.scan(step),
+  scanTrigger("monitors"), async ({ step }) => monitorWorkflows.scan(step),
 );
 export const executeWebsiteMonitorCheck = inngest.createFunction(
   { id: "execute-website-monitor-check", name: "Check Website Monitor", retries: 3,

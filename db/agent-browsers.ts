@@ -112,6 +112,20 @@ export function createAgentBrowserStore(database: BrowserDatabase = db, now = ()
 }
 export const agentBrowserStore = createAgentBrowserStore();
 
+// The worker's cheap EXISTS probe and the actual cleanup must see the same
+// candidates, including sessions left behind by deleted agents.
+export function steelCleanupCandidates(timestamp: Date) {
+  const orphaned = sql<boolean>`${notExists(sql`(select 1 from ${agentConfig} where ${agentConfig.agentId} = ${steelBrowserSessions.agentId} and ${agentConfig.userEmail} = ${steelBrowserSessions.userEmail})`)}`;
+  const filter = and(
+    notInArray(steelBrowserSessions.state, ["closed", "rejected"]),
+    or(eq(steelBrowserSessions.state, "closing"), orphaned, lte(steelBrowserSessions.expiresAt, timestamp),
+      and(isNotNull(steelBrowserSessions.sessionId), or(
+        lte(steelBrowserSessions.expiresAt, new Date(timestamp.getTime() + 180_000)),
+        lte(steelBrowserSessions.lastActivityAt, new Date(timestamp.getTime() - 600_000))))),
+  );
+  return { orphaned, filter };
+}
+
 export function createSteelBrowserRegistry(database: BrowserDatabase = db): SteelBrowserRegistry {
   return {
     async begin(record) {
@@ -139,11 +153,9 @@ export function createSteelBrowserRegistry(database: BrowserDatabase = db): Stee
       return record;
     },
     async pendingCleanup(timestamp, limit) {
-      const orphaned = sql<boolean>`${notExists(sql`(select 1 from ${agentConfig} where ${agentConfig.agentId} = ${steelBrowserSessions.agentId} and ${agentConfig.userEmail} = ${steelBrowserSessions.userEmail})`)}`;
-      return database.select({ ...getTableColumns(steelBrowserSessions), orphaned }).from(steelBrowserSessions).where(and(
-        notInArray(steelBrowserSessions.state, ["closed", "rejected"]),
-        or(eq(steelBrowserSessions.state, "closing"), orphaned, lte(steelBrowserSessions.expiresAt, timestamp), and(isNotNull(steelBrowserSessions.sessionId), or(lte(steelBrowserSessions.expiresAt, new Date(timestamp.getTime() + 180_000)), lte(steelBrowserSessions.lastActivityAt, new Date(timestamp.getTime() - 600_000))))),
-      )).orderBy(asc(steelBrowserSessions.updatedAt)).limit(Math.min(20, Math.max(1, limit)));
+      const { orphaned, filter } = steelCleanupCandidates(timestamp);
+      return database.select({ ...getTableColumns(steelBrowserSessions), orphaned }).from(steelBrowserSessions)
+        .where(filter).orderBy(asc(steelBrowserSessions.updatedAt)).limit(Math.min(20, Math.max(1, limit)));
     },
   };
 }

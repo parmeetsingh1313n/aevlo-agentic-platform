@@ -15,8 +15,12 @@ on:
       - 'db/**'
       - 'drizzle/**'
       - 'scripts/build-worker.mjs'
+      - 'scripts/deploy-worker-cloud-run.ps1'
       - 'scripts/smoke-worker-container.mjs'
       - 'tests/worker-*.test.mjs'
+      - 'tests/browser-tools.test.mjs'
+      - 'tests/routine-workflows.test.mjs'
+      - 'tests/steel-cleanup-workflow.test.mjs'
       - 'tests/migration-chain.test.mjs'
       - 'tests/routines-database.test.mjs'
       - 'tests/website-monitor*.test.mjs'
@@ -34,8 +38,12 @@ on:
       - 'db/**'
       - 'drizzle/**'
       - 'scripts/build-worker.mjs'
+      - 'scripts/deploy-worker-cloud-run.ps1'
       - 'scripts/smoke-worker-container.mjs'
       - 'tests/worker-*.test.mjs'
+      - 'tests/browser-tools.test.mjs'
+      - 'tests/routine-workflows.test.mjs'
+      - 'tests/steel-cleanup-workflow.test.mjs'
       - 'tests/migration-chain.test.mjs'
       - 'tests/routines-database.test.mjs'
       - 'tests/website-monitor*.test.mjs'
@@ -78,7 +86,10 @@ jobs:
       - name: Install Chromium for isolated monitoring UI fixtures
         run: npx playwright install --with-deps chromium
       - name: Worker and monitoring regressions with complete migration manifest
-        run: node --test --test-concurrency=4 tests/worker-*.test.mjs tests/website-monitor*.test.mjs tests/migration-chain.test.mjs
+        run: >-
+          node --test --test-concurrency=4 tests/worker-*.test.mjs tests/website-monitor*.test.mjs
+          tests/migration-chain.test.mjs tests/browser-tools.test.mjs
+          tests/routine-workflows.test.mjs tests/steel-cleanup-workflow.test.mjs
       - name: Apply complete migration chain in a rolled-back fixture namespace
         env:
           AEVLO_ROUTINE_DATABASE_TEST: '1'
@@ -91,3 +102,9 @@ jobs:
         run: node --test --test-name-pattern='fresh PostgreSQL migrations' tests/website-monitors-persistence.test.mjs
       - name: Build and run the credential-free worker container
         run: npm run smoke:worker-container
+      - name: Verify the final Steel image with synthetic signed requests and no external network
+        run: |
+          docker build --target cloud --tag aevlo-worker:cloud-test .
+          docker run --rm --network none \
+            --mount type=bind,source="$PWD/tests/worker-build.test.mjs",target=/app/tests/worker-build.test.mjs,readonly \
+            --env AEVLO_TEST_CLOUD_IMAGE=1 aevlo-worker:cloud-test node --test tests/worker-build.test.mjs

@@ -1,5 +1,5 @@
 export type WorkerEnvironment = Record<string, string | undefined>;
-type ConfigurationVariable = "AEVLO_INNGEST_OWNER" | "INNGEST_SIGNING_KEY" | "INNGEST_DEV" | "DATABASE_URL" | "INNGEST_EVENT_KEY";
+type ConfigurationVariable = "AEVLO_INNGEST_OWNER" | "AEVLO_WORKER_SCHEDULE" | "INNGEST_SIGNING_KEY" | "INNGEST_DEV" | "DATABASE_URL" | "INNGEST_EVENT_KEY";
 type ReadinessIssue = { code: "JOBS_DISABLED" | "WORKER_SHUTTING_DOWN" } | {
   code: "CONFIGURATION_MISSING" | "CONFIGURATION_INVALID"; variable: ConfigurationVariable;
 };
@@ -70,6 +70,9 @@ export function workerReadiness(env: WorkerEnvironment, { shuttingDown = false }
     else if (!valid(value)) report.issues.push({ code: "CONFIGURATION_INVALID", variable });
   }
   required("AEVLO_INNGEST_OWNER", () => env.AEVLO_INNGEST_OWNER === "worker");
+  if (env.AEVLO_WORKER_SCHEDULE !== undefined && !["standard", "compact"].includes(env.AEVLO_WORKER_SCHEDULE)) {
+    report.issues.push({ code: "CONFIGURATION_INVALID", variable: "AEVLO_WORKER_SCHEDULE" });
+  }
   if (env.NODE_ENV !== "development") {
     required("INNGEST_SIGNING_KEY", (value) => !scaffold(value.trim()));
     if (env.INNGEST_DEV && !["0", "false"].includes(env.INNGEST_DEV)) report.issues.push({ code: "CONFIGURATION_INVALID", variable: "INNGEST_DEV" });

@@ -71,6 +71,7 @@ test("the worker registers routine and monitor job IDs on its sole signed Innges
       if (name === "inngest") return { NonRetriableError: Error };
       if (name === "./routine-workflows") return loadModule("lib/inngest/routine-workflows.ts");
       if (name === "./monitor-workflows") return loadModule("lib/inngest/monitor-workflows.ts");
+      if (name === "./scan-schedule") return loadModule("lib/inngest/scan-schedule.ts");
       if (name === "@/db/routine-runs" || name === "@/db/agent-chat-history") return new Proxy({}, { get: () => noExecution });
       if (name === "@/lib/routine-execution") return { executeScheduledRoutine: noExecution };
       if (name === "@/db/website-monitors" || name === "@/lib/website-monitor-execution") return new Proxy({}, { get: () => noExecution });
@@ -85,6 +86,7 @@ test("the worker registers routine and monitor job IDs on its sole signed Innges
     require: (name) => {
       if (name === "@/lib/inngest/client") return { inngest: client };
       if (name === "@/lib/inngest/functions") return functions.exports;
+      if (name === "@/lib/inngest/scan-schedule") return loadModule("lib/inngest/scan-schedule.ts");
       if (name === "@/db") return { db: { $client: { end: noExecution } } };
       throw new Error(`Unexpected import ${name}`);
     },

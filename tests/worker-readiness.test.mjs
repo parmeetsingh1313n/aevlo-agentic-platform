@@ -28,6 +28,12 @@ test("production startup fails closed for missing, malformed, or scaffold core j
     assert.throws(() => workerConfiguration({ ...production, INNGEST_SIGNING_KEY: value }), /INNGEST_SIGNING_KEY/);
   }
   assert.equal(workerConfiguration(production).jobsEnabled, true);
+  for (const schedule of ["", "Compact", "unknown"]) {
+    assert.throws(() => workerConfiguration({ ...production, AEVLO_WORKER_SCHEDULE: schedule }), /AEVLO_WORKER_SCHEDULE/);
+  }
+  for (const schedule of ["standard", "compact"]) {
+    assert.equal(workerConfiguration({ ...production, AEVLO_WORKER_SCHEDULE: schedule }).readiness.status, "ready");
+  }
   assert.equal(workerConfiguration({ ...production, DATABASE_URL: "postgres://worker:fixture@localhost/jobs" }).jobsEnabled, true);
   assert.throws(() => workerConfiguration({ ...production, NODE_ENV: undefined, DATABASE_URL: undefined }), /DATABASE_URL/);
 });

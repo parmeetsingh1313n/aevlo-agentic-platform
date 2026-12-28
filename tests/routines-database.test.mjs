@@ -188,6 +188,72 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
     const owner = { userEmail: email, agentId, ownerKey: "a".repeat(64) };
     await transaction.insert(schema.users).values({ email });
     await transaction.insert(schema.agentConfig).values({ agentId, name: "Steel migration fixture", agentImage: "fixture", userEmail: email });
+
+    // Exercise the production compact scheduler query against real PostgreSQL.
+    // Roll back this savepoint before checking the Steel ownership constraints.
+    const { readDueScans } = loadModule("db/worker-schedule.ts");
+    const undoScanFixtures = new Error("Rollback only the compact scheduler fixtures.");
+    await assert.rejects(transaction.transaction(async fixture => {
+      const now = new Date("2030-12-02T04:00:00Z"), future = new Date(now.getTime() + 3_600_000), stale = new Date(now.getTime() - 3_600_000);
+      const expectScans = async (message, expected = {}) => {
+        assert.deepEqual({ ...await readDueScans(now, fixture) }, { routines: false, monitors: false, steel: false, ...expected }, message);
+      };
+      const scope = { agentId, userEmail: email };
+      const routine = { ...scope, routineId: randomUUID(), schedule: { frequency: "daily", timezone: "UTC", time: "04:00" } };
+      const runId = randomUUID(), run = eq(schema.routineRuns.runId, runId);
+      const definition = eq(schema.routines.routineId, routine.routineId);
+      await expectScans("empty namespace");
+      await fixture.insert(schema.routines).values({ ...routine, name: "Scan", goal: "Read", instructions: "Read", isActive: true, nextRunAt: future });
+      await expectScans("future routine");
+      await fixture.update(schema.routines).set({ nextRunAt: now }).where(definition);
+      await expectScans("due routine", { routines: true });
+      await fixture.update(schema.routines).set({ isActive: false }).where(definition);
+      await expectScans("paused routine");
+      await fixture.insert(schema.routineRuns).values({ ...routine, runId, trigger: "manual", scheduledFor: now });
+      await expectScans("queued manual occurrence without an active schedule", { routines: true });
+      await fixture.update(schema.routineRuns).set({ status: "running", startedAt: stale, executionLeaseExpiresAt: future }).where(run);
+      await expectScans("live routine lease takes priority over start time");
+      await fixture.update(schema.routineRuns).set({ executionLeaseExpiresAt: now }).where(run);
+      await expectScans("expired routine lease", { routines: true });
+      await fixture.update(schema.routineRuns).set({ executionLeaseExpiresAt: null }).where(run);
+      await expectScans("legacy stale routine without lease", { routines: true });
+      await fixture.update(schema.routineRuns).set({ status: "succeeded" }).where(run);
+
+      const monitor = { ...scope, monitorId: randomUUID(), version: randomUUID() };
+      const checkId = randomUUID(), check = eq(schema.websiteMonitorChecks.checkId, checkId);
+      const eventId = randomUUID(), delivery = eq(schema.websiteMonitorDeliveries.eventId, eventId);
+      await fixture.insert(schema.websiteMonitors).values({ ...monitor, config: {}, isActive: true, nextCheckAt: now });
+      await expectScans("due monitor", { monitors: true });
+      await fixture.update(schema.websiteMonitors).set({ nextCheckAt: future }).where(eq(schema.websiteMonitors.monitorId, monitor.monitorId));
+      await expectScans("future monitor and completed routine");
+      await fixture.insert(schema.websiteMonitorChecks).values({ ...monitor, checkId, scheduledFor: now });
+      await expectScans("queued check", { monitors: true });
+      await fixture.update(schema.websiteMonitorChecks).set({ status: "running", leaseExpiresAt: future }).where(check);
+      await expectScans("live check");
+      await fixture.update(schema.websiteMonitorChecks).set({ leaseExpiresAt: now }).where(check);
+      await expectScans("expired check", { monitors: true });
+      await fixture.update(schema.websiteMonitorChecks).set({ status: "changed" }).where(check);
+      await fixture.insert(schema.websiteMonitorEvents).values({ ...monitor, eventId, checkId, kind: "matched" });
+      await fixture.insert(schema.websiteMonitorDeliveries).values({ ...monitor, eventId });
+      await expectScans("pending notification", { monitors: true });
+      await fixture.update(schema.websiteMonitorDeliveries).set({ status: "dispatched", dispatchedAt: now }).where(delivery);
+      await expectScans("live delivery");
+      await fixture.update(schema.websiteMonitorDeliveries).set({ dispatchedAt: stale }).where(delivery);
+      await expectScans("stale delivery", { monitors: true });
+      await fixture.update(schema.websiteMonitorDeliveries).set({ status: "delivered" }).where(delivery);
+
+      const session = eq(schema.steelBrowserSessions.creationKey, creationKey);
+      await fixture.insert(schema.steelBrowserSessions).values({ ...owner, creationKey, sessionId, state: "running", expiresAt: future, lastActivityAt: now });
+      await expectScans("active owned Steel session");
+      await fixture.update(schema.steelBrowserSessions).set({ lastActivityAt: stale }).where(session);
+      await expectScans("idle Steel session", { steel: true });
+      await fixture.update(schema.steelBrowserSessions).set({ lastActivityAt: now, expiresAt: new Date(now.getTime() + 60_000) }).where(session);
+      await expectScans("Steel early-close margin", { steel: true });
+      await fixture.update(schema.steelBrowserSessions).set({ state: "closed" }).where(session);
+      await expectScans("settled work");
+      throw undoScanFixtures;
+    }), error => error === undoScanFixtures);
+
     const [pending] = await transaction.insert(schema.steelBrowserSessions).values({ creationKey, ...owner }).returning();
     assert.equal(pending.profileId, null); assert.equal(pending.sessionId, null); assert.equal(pending.state, "pending");
     await transaction.insert(schema.steelBrowserSessions).values([

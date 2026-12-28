@@ -420,6 +420,68 @@ test("scheduled login hands off the same CAPTCHA card and retains only its bound
   }
 });
 
+test("a separate worker detects login without issuing a card, closes once and leaves the owner a recovery path", async (t) => {
+  browserEnv.AEVLO_INNGEST_OWNER = "worker";
+  t.after(() => { delete browserEnv.AEVLO_INNGEST_OWNER; });
+  const { createBrowserLoginManager } = loadModule("lib/browser-login.ts");
+  const { createBrowserTaskLeaseRunner } = loadModule("lib/browser-task-lease.ts");
+  for (const provider of ["steel", "playwright"]) {
+    const states = [];
+    const manager = createBrowserLoginManager(async (_email, _agent, _provider, _signal, run) => run({
+      session: { ...session, provider },
+      readForm: async () => ({ origin: "https://example.com", url: "https://example.com/sign-in?private-form",
+        documentId: "private-document", fingerprint: "private-form", captcha: { digest: "private-digest" } }),
+      submit: () => assert.fail("A worker must never submit credentials"),
+    }));
+    const f = fixture([], { prepareLogin: async (...args) => {
+      const metadata = await manager.prepare(...args);
+      if (args[4] === "inspect") assert.deepEqual(clone(metadata), { siteLabel: "example.com" });
+      return metadata;
+    } });
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies, close: async () => {
+      states.push("closed");
+      return { ...session, provider, status: "stopped", sessionId: null };
+    } }, createBrowserTaskLeaseRunner({ store: {
+      acquire: async () => ({ taskLeaseId: "33333333-3333-4333-8333-333333333333" }),
+      renew: async () => {}, release: async () => { states.push("released"); },
+    } }));
+    const result = await execute("Read availability", boundContext({ provider, checkpoint: {
+      beforeDispatch: async kind => kind, afterDispatch: async () => {},
+      saveReceipt: async (receipt, state) => {
+        states.push(state);
+        assert.equal(receipt.browserLogin, undefined);
+        assert.doesNotMatch(JSON.stringify(receipt), /private-|owned-browser|captcha/i);
+      },
+    } }));
+    assert.deepEqual(states, ["pending", "closed", "confirmed", "released"]);
+    assert.equal(result.resultType, "blocked");
+    assert.equal(result.needsLogin, true);
+    assert.equal(result.browserLogin, undefined);
+    assert.equal(result.canContinue, undefined);
+    assert.match(result.response, /example\.com/);
+    assert.match(result.response, provider === "steel" ? /Cloud Steel.*Stop browser/i : /Local Playwright.*worker/i);
+    assert.match(result.response, /review.*Run now/i);
+    assert.doesNotMatch(result.response, /form below|five minutes|private-/i);
+    assert.deepEqual(controls(f.calls).map(([, action]) => action.type), ["open_url"]);
+
+    const interactive = await f.execute("Open the sign-in page", context({ provider }));
+    assert.ok(interactive.browserLogin?.id);
+    assert.equal(interactive.browserLogin.sessionId, session.sessionId);
+  }
+});
+
+test("a worker login reported without a visible form still requires a fresh owner-initiated run", async (t) => {
+  browserEnv.AEVLO_INNGEST_OWNER = "worker";
+  t.after(() => { delete browserEnv.AEVLO_INNGEST_OWNER; });
+  const f = fixture([{ type: "needs_login", response: "Use the form below." }]);
+  const result = await f.execute("Read the saved website", scheduledContext({ provider: "steel" }));
+  assert.equal(result.resultType, "blocked");
+  assert.equal(result.needsLogin, true);
+  assert.equal(result.browserLogin, undefined);
+  assert.match(result.response, /Cloud Steel.*Stop browser.*Run now/i);
+  assert.doesNotMatch(result.response, /form below/i);
+});
+
 test("cancellation after preparing a scheduled credential card closes the browser and removes the handoff", async () => {
   const stop = new AbortController(); let closed = 0;
   const challenge = { id: "12345678-1234-4234-8234-123456789abc", provider: "steel", origin: "https://example.com", siteLabel: "example.com", captcha: { kind: "image" } };

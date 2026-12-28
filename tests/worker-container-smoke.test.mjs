@@ -159,17 +159,17 @@ test("a missing container after failed startup never causes broad cleanup", asyn
 });
 
 test("cleanup catches creation after a timed-out run beyond three empty inspections", async () => {
-  let createsAt;
   let emptyInspections = 0;
   const f = fixture({ command: (args) => {
-    if (args[0] === "run") { createsAt = Date.now() + 50; return new Promise(() => {}); }
-    if (args[0] === "container" && Date.now() < createsAt) {
+    if (args[0] === "run") return new Promise(() => {});
+    // Make the daemon lag by four polls even under a heavily loaded runner.
+    if (args[0] === "container" && emptyInspections < 4) {
       emptyInspections++;
       return { stdout: "", stderr: "" };
     }
   } });
-  await assert.rejects(f.run({ timeouts: { command: 10, cleanup: 200, poll: 1 } }), /startup/);
-  assert.ok(emptyInspections >= 3);
+  await assert.rejects(f.run({ timeouts: { command: 10, cleanup: 1000, poll: 1 } }), /startup/);
+  assert.equal(emptyInspections, 4);
   assert.deepEqual(f.commands.filter(({ args }) => args[0] === "rm").map(({ args }) => args), [["rm", "--force", id]]);
 });
 

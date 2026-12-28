@@ -302,7 +302,7 @@ export async function finishMonitorCheck(claim: ClaimedMonitorCheck, input: Moni
 
 export type ClaimedMonitorDelivery = { eventId: string; monitorId: string; agentId: string; userEmail: string; version: string; executionId: string; message: string; tools: string[]; createdAt: Date };
 export type MonitorDeliveryOutcome = { status: "delivered" | "failed" | "uncertain"; message?: string };
-const expiredMonitorDelivery = (now: Date) => or(isNull(websiteMonitorDeliveries.dispatchedAt),
+export const expiredMonitorDelivery = (now: Date) => or(isNull(websiteMonitorDeliveries.dispatchedAt),
   lte(websiteMonitorDeliveries.dispatchedAt, new Date(now.getTime() - MONITOR_DELIVERY_LEASE_MS)));
 export async function listPendingMonitorDeliveries(database: MonitorDatabase = db): Promise<{ eventId: string; monitorId: string }[]> {
   const now = new Date();

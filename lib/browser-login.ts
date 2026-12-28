@@ -55,17 +55,21 @@ export function createBrowserLoginManager(withSession: WithSession, now = () => 
   }
   function prune() { for (const [id, item] of pending) if (item.expires <= now()) pending.delete(id); }
   return {
-    async prepare(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal): Promise<BrowserLoginChallenge> {
+    async prepare(email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal,
+      mode: "challenge" | "inspect" = "challenge"): Promise<BrowserLoginChallenge | Pick<BrowserLoginChallenge, "siteLabel">> {
       checkOwner(email, agentId, provider, signal); prune();
       return withSession(email, agentId, provider, signal, async context => {
         const form = await context.readForm();
         checkOwner(email, agentId, provider, signal);
         if (!form || !context.session.sessionId) throw new BrowserRuntimeError("A recognizable username and password sign-in form is not visible. Open the login page in this browser first.", 409, "BROWSER_LOGIN_FORM_REQUIRED");
+        const siteLabel = new URL(form.origin).hostname;
+        // The app cannot consume a challenge from a different process.
+        if (mode === "inspect") return { siteLabel };
         const identity = owner(email, agentId);
         for (const [id, item] of pending) if (item.owner === identity && item.provider === provider) pending.delete(id);
         const id = randomUUID();
         pending.set(id, { owner: identity, provider, sessionId: context.session.sessionId, form, expires: now() + CHALLENGE_TTL_MS });
-        return { id, provider, sessionId: context.session.sessionId, origin: form.origin, siteLabel: new URL(form.origin).hostname, ...(form.captcha ? { captcha: { kind: "image" as const } } : {}) };
+        return { id, provider, sessionId: context.session.sessionId, origin: form.origin, siteLabel, ...(form.captcha ? { captcha: { kind: "image" as const } } : {}) };
       });
     },
     async captureCaptcha(email: string, agentId: string, provider: BrowserProvider, id: string, signal?: AbortSignal): Promise<Uint8Array> {
