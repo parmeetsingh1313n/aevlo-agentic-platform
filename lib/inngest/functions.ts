@@ -55,10 +55,13 @@ export const scheduleRoutineRuns = inngest.createFunction(
   async ({ step }) => workflows.scan(step),
 );
 
+// Inngest Cloud rejects the entire app sync if any function exceeds the plan limit.
+const maxConcurrentSteps = 5;
+
 export const executeRoutineRun = inngest.createFunction(
   {
     id: "execute-routine-run", name: "Execute Saved Routine", retries: 3,
-    concurrency: [{ limit: 1, key: "event.data.runId" }, { limit: 10 }],
+    concurrency: [{ limit: 1, key: "event.data.runId" }, { limit: maxConcurrentSteps }],
     onFailure: async ({ event, step }) => {
       const data = event.data.event?.data;
       if (!workflows.validEvent(data)) return;
@@ -78,7 +81,7 @@ export const scheduleWebsiteMonitors = inngest.createFunction(
 );
 export const executeWebsiteMonitorCheck = inngest.createFunction(
   { id: "execute-website-monitor-check", name: "Check Website Monitor", retries: 3,
-    concurrency: [{ limit: 1, key: "event.data.checkId" }, { limit: 10 }],
+    concurrency: [{ limit: 1, key: "event.data.checkId" }, { limit: maxConcurrentSteps }],
     onFailure: async ({ event, step }) => {
       const data = event.data.event?.data;
       if (monitorWorkflows.validCheckEvent(data)) await step.run("recover-interrupted-monitor-check", () => monitorWorkflows.recover(data.checkId));
@@ -90,7 +93,7 @@ export const executeWebsiteMonitorCheck = inngest.createFunction(
 );
 export const deliverWebsiteMonitorEvent = inngest.createFunction(
   { id: "deliver-website-monitor-event", name: "Deliver Website Monitor Notification", retries: 3,
-    concurrency: [{ limit: 1, key: "event.data.eventId" }, { limit: 10 }],
+    concurrency: [{ limit: 1, key: "event.data.eventId" }, { limit: maxConcurrentSteps }],
     onFailure: async ({ event, step }) => {
       const data = event.data.event?.data;
       if (monitorWorkflows.validDeliveryEvent(data)) await step.run("recover-interrupted-monitor-delivery", () => monitorWorkflows.recoverDelivery(data.eventId));

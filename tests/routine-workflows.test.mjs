@@ -4,7 +4,7 @@ import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createRoutineWorkflows, routineRunEvent } = loadModule("lib/inngest/routine-workflows.ts");
-const { executeRoutineRun, scheduleRoutineRuns } = loadModule("lib/inngest/functions.ts");
+const { executeRoutineRun, scheduleRoutineRuns, executeWebsiteMonitorCheck, deliverWebsiteMonitorEvent } = loadModule("lib/inngest/functions.ts");
 const { NonRetriableError } = createRequire(import.meta.url)("inngest");
 const runId = "11111111-1111-4111-8111-111111111111";
 const secondRunId = "22222222-2222-4222-8222-222222222222";
@@ -203,9 +203,18 @@ test("registered executor rejects malformed events as nonretriable before any wo
   await executeRoutineRun.opts.onFailure({ event: { data: { event: { data: { runId: "invalid" } } } }, step });
 });
 
-test("registered functions serialize scans and duplicate references while bounding shared execution load", () => {
+test("only one routine scan runs at a time", () => {
   assert.equal(scheduleRoutineRuns.opts.concurrency, 1);
-  const limits = executeRoutineRun.opts.concurrency;
-  assert.ok(limits.some((limit) => limit.key === "event.data.runId" && limit.limit === 1));
-  assert.ok(limits.some((limit) => !limit.key && limit.limit <= 10));
 });
+
+for (const [fn, key] of [
+  [executeRoutineRun, "event.data.runId"],
+  [executeWebsiteMonitorCheck, "event.data.checkId"],
+  [deliverWebsiteMonitorEvent, "event.data.eventId"],
+]) {
+  test(`${fn.opts.name} stays within the five-step plan and serializes duplicate IDs`, () => {
+    const limits = fn.opts.concurrency;
+    assert.equal(limits.find((rule) => rule.key === key)?.limit, 1);
+    assert.equal(limits.find((rule) => !rule.key)?.limit, 5);
+  });
+}
