@@ -5,9 +5,13 @@
   "scripts": {
     "dev": "node --require ./scripts/development-env.cjs ./scripts/dev.mjs",
     "ai:setup": "node scripts/ai-uv.mjs sync --locked",
+    "ai:models": "node services/ai/setup-local-knowledge.mjs",
     "ai:serve": "node --require ./scripts/development-env.cjs scripts/ai-uv.mjs run --locked uvicorn app.main:app --host 127.0.0.1 --port 8042 --no-access-log",
     "ai:test": "node scripts/ai-uv.mjs run --locked pytest -q",
     "ai:eval": "node scripts/ai-uv.mjs run --locked python -m evals.run",
+    "ai:experiments": "node scripts/ai-uv.mjs run --locked python -m evals.experiments",
+    "ai:quality": "node scripts/ai-uv.mjs run --locked python -m evals.quality && node scripts/benchmark-ai.mjs --quality",
+    "ai:benchmark": "node scripts/benchmark-ai.mjs",
     "ai:lint": "node scripts/ai-uv.mjs run --locked ruff check .",
     "ai:smoke": "node scripts/smoke-ai.mjs",
     "build": "next build",
@@ -36,6 +40,7 @@
     "db:migrate:browser-summaries": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --browser-summaries",
     "db:migrate:chat-sessions": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --chat-sessions",
     "db:migrate:agent-memory": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --agent-memory",
+    "db:migrate:knowledge-workflows": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --knowledge-workflows",
     "db:migrate:knowledge": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --knowledge",
     "db:migrate:knowledge-vectors": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --knowledge-vectors"
   },

@@ -10,6 +10,8 @@ from openai import AsyncOpenAI
 from pydantic import Field
 
 from .contracts import StrictModel
+from .guardrails import policy
+from .observability import usage
 
 MODEL = "text-embedding-3-small"
 DIMENSIONS = 512
@@ -22,6 +24,8 @@ class EmbedRequest(StrictModel):
 
 
 async def embed(payload: EmbedRequest, transport: httpx.AsyncBaseTransport | None):
+    if policy(*payload.texts).decision == "block":
+        raise HTTPException(422, "Embedding input blocked")
     key = os.getenv("KNOWLEDGE_EMBEDDING_KEY", "").strip()
     if not key:
         raise HTTPException(503, "Embedding provider unavailable")
@@ -36,6 +40,7 @@ async def embed(payload: EmbedRequest, transport: httpx.AsyncBaseTransport | Non
             response = await client.embeddings.create(
                 model=MODEL, dimensions=DIMENSIONS, encoding_format="float", input=payload.texts
             )
+            usage(MODEL, response)
             rows = sorted(response.data, key=lambda item: item.index)
             if response.model != MODEL or [r.index for r in rows] != list(
                 range(len(payload.texts))

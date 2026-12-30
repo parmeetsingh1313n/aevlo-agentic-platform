@@ -51,21 +51,39 @@ export async function ingestKnowledgeDocument(email: string, agentId: string, in
     await tx.insert(chunks).values(rows);
     if (input.vectors) {
       if (input.vectors.length !== rows.length) throw new Error("Incomplete embedding batch.");
-      const values = input.vectors.map((vector, i) => sql`(${rows[i].chunkId}, ${JSON.stringify(vector)}::public.vector(512))`);
-      await tx.execute(sql`insert into public."agentKnowledgeVectors" ("chunkId", "embedding") values ${sql.join(values, sql`, `)}`);
+      const {table,cast} = vectorStore(input.vectors[0]);
+      const values = input.vectors.map((vector, i) => sql`(${rows[i].chunkId}, ${JSON.stringify(vector)}::${cast})`);
+      await tx.execute(sql`insert into ${table} ("chunkId", "embedding") values ${sql.join(values, sql`, `)}`);
     }
     return { documentId, created: true, chunks: input.chunks.length };
   });
 }
 
+function vectorStore(vector: number[]) {
+  if (vector.length === 384) return {table:sql`public."agentKnowledgeLocalVectors"`,cast:sql`public.vector(384)`};
+  if (vector.length === 512) return {table:sql`public."agentKnowledgeVectors"`,cast:sql`public.vector(512)`};
+  throw new Error("Unknown embedding model");
+}
+
+const common = new Set("what is it this that are does do for the and with from have how can you my me in to on of by an as tell about your please give according file files uploaded pdf documents document kya hai ka ki ke se ko batao mein mai mujhe hain aur क्या है की के में से".split(" "));
+export function knowledgeTerms(query:string) {
+  return [...new Set(query.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}_-]+/gu) ?? [])]
+    .filter(word => word.length >= 2 && !common.has(word)).slice(0, 12);
+}
+
 export async function searchKnowledge(email: string, agentId: string, query: string, limit = 8,
   database: Pick<Database, "select"> = db, vector?: number[]) {
-  const terms = [...new Set(query.normalize("NFKC").toLowerCase().split(/\s+/).filter(word => word.length >= 2))].slice(0, 8);
-  if ((!terms.length && !vector) || query.length > 500) return [];
-  const matching = terms.map(term => ilike(chunks.content, `%${term.replace(/[\\%_]/g, "\\$&")}%`));
+  const terms = knowledgeTerms(query);
+  const summary = /\b(?:summary|summari[sz]e|overview|summarise|saar)\b|सारांश/iu.test(query);
+  if ((!terms.length && !vector && !summary) || query.length > 500) return [];
+  const matching = terms.map(term => {
+    const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+    return or(ilike(chunks.content,pattern),ilike(documents.title,pattern))!;
+  });
   const lexical = matching.length ? sql.join(matching.map(condition => sql`case when ${condition} then 1 else 0 end`), sql` + `) : sql`0`;
-  const similarity = vector
-    ? sql`(1 - (v.embedding OPERATOR(public.<=>) ${JSON.stringify(vector)}::public.vector(512)))` : sql`0`;
+  const store = vector ? vectorStore(vector) : null;
+  const similarity = vector && store
+    ? sql`(1 - (v.embedding OPERATOR(public.<=>) ${JSON.stringify(vector)}::${store.cast}))` : sql`0`;
   const score = vector
     ? sql<number>`0.4 * (${lexical}) / ${Math.max(1, terms.length)} + 0.6 * coalesce(${similarity}, 0)`.mapWith(Number).as("score")
     : sql<number>`${lexical}`.as("score");
@@ -73,10 +91,10 @@ export async function searchKnowledge(email: string, agentId: string, query: str
     chunkId: chunks.chunkId, documentId: chunks.documentId, title: documents.title, content: chunks.content,
     chunkIndex: chunks.chunkIndex, metadata: chunks.metadata, score,
   }).from(chunks).innerJoin(documents, relation).$dynamic();
-  if (vector) selection.leftJoin(sql`public."agentKnowledgeVectors" v`, sql`v."chunkId" = ${chunks.chunkId}`);
+  if (store) selection.leftJoin(sql`${store.table} v`, sql`v."chunkId" = ${chunks.chunkId}`);
   return selection.where(and(scope(email.trim().toLowerCase(), agentId), eq(documents.status, "ready"),
-      or(...matching, vector ? sql`${similarity} >= 0.35` : undefined)))
-    .orderBy(desc(score), asc(chunks.documentId), asc(chunks.chunkIndex)).limit(Math.max(1, Math.min(20, limit)));
+      summary ? undefined : or(...matching, vector ? sql`${similarity} >= ${vector.length === 384 ? 0.42 : 0.35}` : undefined)))
+    .orderBy(desc(score), desc(documents.updatedAt), asc(chunks.documentId), asc(chunks.chunkIndex)).limit(Math.max(1, Math.min(20, limit)));
 }
 
 export async function deleteKnowledgeDocument(email: string, agentId: string, documentId: string, database: Pick<Database, "delete"> = db) {

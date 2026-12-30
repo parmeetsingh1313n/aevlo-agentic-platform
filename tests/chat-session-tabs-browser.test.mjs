@@ -115,6 +115,13 @@ test("workspace preserves chat tabs and centers the welcome artwork", { timeout:
             uploaded = true;
             return route.fulfill({ json: { created: true, documentId: guide.documentId } });
           }
+          if (request.method() === "PATCH" && request.postDataJSON().question === "Reviewed attendance?") {
+            const { action, runId } = request.postDataJSON();
+            return route.fulfill({json: action === "approve" ? {
+              answer: "Reviewed answer", citations: [{title:guide.title,quote:"91%",chunkIndex:0}]
+            } : {status:"waiting_approval", runId, revision:0, expiresAt:new Date(Date.now()+600000).toISOString(),
+              sources:[{title:guide.title,chunkIndex:0}]}});
+          }
           if (request.method() === "PATCH") return route.fulfill({ json: {
             answer: "91 percent", citations: [{ title: guide.title, quote: "Attendance is 91%.", chunkIndex: 0 }],
           } });
@@ -221,6 +228,13 @@ test("workspace preserves chat tabs and centers the welcome artwork", { timeout:
         await panel.getByPlaceholder("Ask your documents").fill("Attendance?");
         await panel.getByRole("button", { name: "Ask" }).click();
         await panel.getByText("Attendance is 91%.").waitFor();
+        await panel.getByPlaceholder("Ask your documents").fill("Reviewed attendance?");
+        await panel.getByRole("button", { name: "Ask" }).click();
+        const approve = panel.getByRole("button", { name:"Approve and ask" });
+        await approve.waitFor({timeout:2500});
+        assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await approve.click();
+        await panel.getByText("Reviewed answer").waitFor();
         assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         await panel.getByRole("button", { name: "Delete Handbook.txt" }).click();
         await panel.getByRole("button", { name: "Delete", exact: true }).click();

@@ -3,6 +3,7 @@ import postgres from "postgres";
 import { Pool, neonConfig } from "@neondatabase/serverless";
 import WebSocket from "ws";
 import nextEnv from "@next/env";
+import { installKnowledgeWorkflowSchema } from "./chat-history-schema.mjs";
 import { installAgentMemorySchema, installBrowserSummariesSchema, installChatHistorySchema, installChatSessionsSchema, installKnowledgeSchema, installKnowledgeVectorsSchema } from "./chat-history-schema.mjs";
 
 nextEnv.loadEnvConfig(process.cwd(), true);
@@ -16,7 +17,9 @@ const includeBrowserSummaries = process.argv?.includes("--browser-summaries");
 const includeChatSessions = process.argv?.includes("--chat-sessions");
 const includeAgentMemory = process.argv?.includes("--agent-memory");
 const includeVectors = process.argv?.includes("--knowledge-vectors");
-const includeKnowledge = process.argv?.includes("--knowledge") || includeVectors;
+const includeWorkflow = process.argv?.includes("--knowledge-workflows");
+if (includeWorkflow && includeVectors) throw new Error("Choose one scoped migration at a time.");
+const includeKnowledge = process.argv?.includes("--knowledge") || includeVectors || includeWorkflow;
 if ([includeBrowserSummaries, includeChatSessions, includeAgentMemory, includeKnowledge].filter(Boolean).length > 1) throw new Error("Choose one scoped migration at a time.");
 const memorySource = includeAgentMemory
   ? await readFile(new URL("../drizzle/0017_agent_memory_profiles.sql", import.meta.url), "utf8")
@@ -35,10 +38,16 @@ async function install(query) {
   if (includeKnowledge) {
     await query("SET LOCAL lock_timeout TO '3s'");
     const result = await installKnowledgeSchema(query, knowledgeSource);
+    if (includeWorkflow) {
+      const sql = await readFile(new URL("../drizzle/0019_knowledge_workflows.sql", import.meta.url), "utf8");
+      const workflow = await installKnowledgeWorkflowSchema(query, sql);
+      return [result, workflow].includes("created") ? "created" : "existing";
+    }
     if (includeVectors) {
       const sql = await readFile(new URL("./knowledge-vectors.sql", import.meta.url), "utf8");
       const vectors = await installKnowledgeVectorsSchema(query, sql);
-      return [result, vectors].includes("created") ? "created" : "existing";
+      const local = await installKnowledgeVectorsSchema(query, sql, true);
+      return [result, vectors, local].includes("created") ? "created" : "existing";
     }
     return result;
   }

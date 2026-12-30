@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { eq, getTableColumns, getTableName, sql } from "drizzle-orm";
+import { eq, getTableColumns, getTableName, isTable, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
@@ -107,9 +107,8 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
     migrations.push(...scoped.split("--> statement-breakpoint").map(statement => statement.trim()).filter(Boolean));
   }
   const schema = loadModule("db/schema.ts");
-  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory, schema.agentChatArchive, schema.agentChatMemory, schema.agentChatCheckpoints,
-    schema.agentMemoryProfiles, schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions, schema.browserSessionCookies, schema.browserSessionSummaries,
-    schema.websiteMonitors, schema.websiteMonitorChecks, schema.websiteMonitorEvents, schema.websiteMonitorDeliveries];
+  const tables = Object.values(schema).filter(isTable);
+  assert.ok(tables.length > 0, "Drizzle schema should export tables");
   const rollback = new Error("Rollback only the isolated migration verification schema.");
   const [before] = await queryRows(database, sql`select count(*)::int as count from pg_namespace where nspname=${namespace}`);
   assert.equal(before.count, 0);

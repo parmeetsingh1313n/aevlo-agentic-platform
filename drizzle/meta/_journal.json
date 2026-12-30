@@ -134,6 +134,13 @@
       "when": 1798588800000,
       "tag": "0018_agent_knowledge",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798675200000,
+      "tag": "0019_knowledge_workflows",
+      "breakpoints": true
     }
   ]
 }

@@ -26,7 +26,10 @@ function trustedServiceUrl(raw: string): URL | null {
 }
 
 const timeouts = { "/v1/assessments": 300_000, "/v1/monitor/evaluate": 60_000,
-  "/v1/knowledge/ingest": 45_000, "/v1/knowledge/embed": 30_000, "/v1/knowledge/answer": 45_000 } as const;
+  "/v1/knowledge/ingest": 90_000, "/v1/knowledge/embed": 30_000, "/v1/knowledge/answer": 45_000,
+  "/v1/knowledge/local-embed": 60_000,
+  "/v1/workflows/run": 60_000, "/v1/workflows/resume": 60_000,
+} as const;
 type Endpoint = keyof typeof timeouts;
 
 function serviceError(status: number) {
@@ -55,6 +58,12 @@ export function createAiServiceClient(options: AiServiceOptions) {
       });
       if (path === "/v1/knowledge/ingest" && [413, 422].includes(response.status)) {
         throw new AgentChatError("Could not read this document.", response.status);
+      }
+      if (path.startsWith("/v1/workflows/") && response.status === 409) {
+        throw new AgentChatError("The reviewed sources changed.", 409);
+      }
+      if (path !== "/v1/knowledge/ingest" && response.status === 422 && path.startsWith("/v1/knowledge/")) {
+        throw new AgentChatError("Check the question and sources for sensitive content.", 422);
       }
       if (!response.ok) throw serviceError(response.status);
       const result = await response.json() as T;

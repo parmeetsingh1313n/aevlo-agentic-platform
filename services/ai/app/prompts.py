@@ -21,6 +21,10 @@ _ASSESSMENT_RULES = (
     ),
     (
         "core",
+        "Questions, comparisons and summaries about documents uploaded to this agent, including PDFs, are conversation. The app searches that knowledge privately. A request to download, send, edit or retrieve a remote file still needs an external task.",
+    ),
+    (
+        "core",
         "A request to do work later or repeatedly, such as 'check the portal at 7 pm' or 'email me a summary every weekday', asks for an unsaved routine proposal. It is conversation, including short answers to its planning questions. Distinguish the time of execution from task data such as a future meeting the user wants booked now. Questions about Aevlo features, browser comparisons or setup are conversation.",
     ),
     (

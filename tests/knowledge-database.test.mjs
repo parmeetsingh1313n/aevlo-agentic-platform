@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { startLocalAi } from "../scripts/ai-local.mjs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -56,6 +59,60 @@ test("isolated PostgreSQL verifies the knowledge installer, retrieval, ownership
   await assert.rejects(installKnowledgeVectorsSchema(async () => [], vectorSource + " "), /reviewed additive migration/);
   assert.equal(await installVectors(), "created");
   assert.equal(await installVectors(), "existing");
+  const installLocal = () => pg.transaction(tx => installKnowledgeVectorsSchema(async (sql, params) =>
+    (await tx.query(sql, params)).rows, vectorSource, true));
+  assert.equal(await installLocal(), "created");
+  assert.equal(await installLocal(), "existing");
+  await t.test("PDF upload, local multilingual search, chat citation and deletion", {
+    skip: !existsSync("services/ai/.local/minilm-v1/model_quantized.onnx"),
+  }, async t => {
+    const ai = await startLocalAi({smoke:true});
+    const old = {AI_SERVICE_URL:process.env.AI_SERVICE_URL, AEVLO_AI_TOKEN:process.env.AEVLO_AI_TOKEN};
+    t.after(async () => {
+      for (const [k,v] of Object.entries(old)) {
+        if (v == null) delete process.env[k];
+        else process.env[k] = v;
+      }
+      ai.stop();
+      await ai.closed;
+    });
+    process.env.AI_SERVICE_URL = ai.url;
+    process.env.AEVLO_AI_TOKEN = ai.token;
+    const python = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
+    const pdf = execFileSync(python,["-c","from tests.test_knowledge import pdf; import sys; sys.stdout.buffer.write(pdf())"],{cwd:"services/ai"});
+    const { createChatKnowledge } = loadModule("lib/chat-knowledge.ts");
+    const { createAgentChatHandler } = loadModule("lib/agent-chat-api.ts");
+    const { createKnowledgeHandlers } = loadModule("lib/agent-knowledge-api.ts");
+    const { embedLocalKnowledge } = loadModule("lib/knowledge-embeddings.ts");
+    const { answerKnowledge } = loadModule("lib/knowledge-answer.ts");
+    const { parseKnowledge } = loadModule("lib/knowledge-parser.ts");
+    const store = {
+      getSession:async()=>({user:{email}}),owns:async()=>true,
+      list:(e,id)=>list(e,id,db), search:(e,id,q,n,_,v)=>search(e,id,q,n,db,v),
+      ingest:(e,id,input)=>save(e,id,input,db), parse:parseKnowledge,
+      embed:embedLocalKnowledge, answer:answerKnowledge,
+      hasDocuments:async(e,id)=>(await list(e,id,db)).length>0,
+    };
+    const upload = await createKnowledgeHandlers(store).POST(new Request("http://localhost/api/agent/knowledge?agentId="+agentId,{
+      method:"POST",headers:{"content-type":"application/pdf","x-file-name":"Handbook.pdf"},body:pdf,
+    }));
+    const receipt = await upload.json();
+    assert.equal(upload.status,201,JSON.stringify(receipt));
+    assert.equal((await pg.query('select * from "agentKnowledgeLocalVectors"')).rows.length,2);
+    const chat = createAgentChatHandler({getSession:store.getSession,get:async()=>({name:"Knowledge",agentId,userEmail:email}),
+      assessTask:async()=>({kind:"conversation",matchingTools:[],summary:"Question"}),
+      execute:async()=>"general answer",answerFromKnowledge:createChatKnowledge(store)});
+    const ask = async content => (await (await chat(new Request("http://localhost/api/agent/chat",{
+      method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({agentId,messages:[{role:"user",content}]}),
+    }))).json()).response;
+    assert.match(await ask("Last?"), /Handbook\.pdf \(page 3\).*Last/);
+    assert.match(await ask("/docs Last?"), /Handbook\.pdf \(page 3\)/);
+    await remove(email,agentId,receipt.documentId,db);
+    assert.equal((await pg.query('select * from "agentKnowledgeLocalVectors"')).rows.length,0);
+    assert.match(await ask("/docs Last?"), /No documents/);
+    assert.equal(await ask("Last?"), "general answer");
+  });
   const first = [1, ...Array(511).fill(0)], next = [0, 1, ...Array(510).fill(0)];
   await assert.rejects(save(email, second, { ...input, vectors: [first] }, db), /Incomplete/);
   assert.equal((await list(email, second, db)).length, 0);

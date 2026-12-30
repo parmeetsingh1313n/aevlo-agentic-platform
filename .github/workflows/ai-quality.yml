@@ -1,0 +1,76 @@
+name: AI quality
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.14.0'
+      - run: npm ci
+      - run: npm run ai:setup
+      - run: npm run ai:models
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
+      - run: npm run ai:lint
+      - run: node scripts/ai-uv.mjs run --locked ruff format --check .
+      - run: npm run ai:test -- -W error
+      - run: npm run ai:smoke
+      - run: npm run ai:quality
+      - run: npm run typecheck
+      - run: node --test --test-concurrency=2 tests/knowledge*.test.mjs tests/ai-*.test.mjs tests/agent-chat-api.test.mjs tests/migration-chain.test.mjs
+      - name: Measure synthetic handler and service latency
+        run: node scripts/benchmark-ai.mjs > ai-benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-ai-benchmark
+          path: ai-benchmark.json
+          retention-days: 14
+      - name: Build private service image
+        run: docker build --tag aevlo-ai:fixture services/ai
+      - name: Exercise isolated service startup
+        run: |
+          docker run --detach --network none --name aevlo-ai-test --read-only --tmpfs /tmp \
+            --env AEVLO_AI_TOKEN=synthetic-local-check-only-0000000000 --env OMNI_API_KEY=synthetic aevlo-ai:fixture
+          trap 'docker rm -f aevlo-ai-test' EXIT
+          docker exec -i aevlo-ai-test python - <<'PY'
+          import os, time, httpx
+          assert os.getuid() != 0
+          with httpx.Client(base_url="http://127.0.0.1:8042", timeout=3) as client:
+              for _ in range(60):
+                  try:
+                      if client.get("/health").json() == {"status":"ok"}:
+                          break
+                  except httpx.TransportError:
+                      pass
+                  time.sleep(1)
+              else:
+                  raise SystemExit("Service startup timed out")
+              assert client.get("/ready").status_code == 401
+              client.headers["authorization"] = "Bearer " + os.environ["AEVLO_AI_TOKEN"]
+              assert client.get("/ready").json() == {"status":"ready"}
+              assert client.get("/v1/metrics").json()["recent"] == []
+              vectors = client.post("/v1/knowledge/local-embed", json={"texts":["Leave policy"]}).json()["vectors"]
+              assert len(vectors[0]) == 384
+              payload = dict(ownerRef="opaque:fixture",requestId="fixture",question="When?",
+                             passages=["Sunday."],requireApproval=True)
+              assert client.post("/v1/workflows/run",json=payload).json()["status"] == "waiting_approval"
+          PY

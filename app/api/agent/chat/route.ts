@@ -1,6 +1,7 @@
 import { getServerSession } from "next-auth";
 import { getAgentForUser } from "@/db/agents";
 import { createAgentChatHandler } from "@/lib/agent-chat-api";
+import { createChatKnowledge } from "@/lib/chat-knowledge";
 import { executeAgentChat } from "@/lib/agent-sdk";
 import { authOptions } from "@/lib/auth";
 import { getAgentToolsForUser, listToolCatalog } from "@/db/tools";
@@ -40,6 +41,7 @@ export const runtime = "nodejs";
 // Vercel Hobby functions are limited to 300 seconds.
 export const maxDuration = 300;
 export const POST = createAgentChatHandler({
+  answerFromKnowledge: createChatKnowledge(),
   getSession: () => getServerSession(authOptions),
   get: getAgentForUser,
   execute: executeAgentChat,
