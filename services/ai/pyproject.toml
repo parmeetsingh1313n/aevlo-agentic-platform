@@ -10,6 +10,11 @@ dependencies = [
     "pypdf>=5,<7",
     "pydantic>=2.11,<3",
     "uvicorn>=0.35,<1",
+    "langgraph>=1,<2",
+    "onnxruntime>=1.22,<2",
+    "tokenizers>=0.22,<1",
+    "pypdfium2>=5,<6",
+    "pillow>=12,<13",
 ]
 
 [dependency-groups]

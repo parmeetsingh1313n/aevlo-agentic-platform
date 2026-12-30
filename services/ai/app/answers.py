@@ -7,6 +7,8 @@ from openai import AsyncOpenAI
 from pydantic import Field
 
 from .contracts import StrictModel
+from .guardrails import policy
+from .observability import usage
 from .provider import MODEL, response_json
 
 
@@ -30,6 +32,8 @@ class Answer(StrictModel):
 async def answer_question(client: AsyncOpenAI | None, payload: Question) -> Answer:
     if client is None:
         raise HTTPException(503, "Provider unavailable")
+    if policy(payload.question, *payload.passages).decision == "block":
+        raise HTTPException(422, "Question did not pass the safety policy")
     try:
         response = await client.responses.create(
             model=MODEL,
@@ -51,7 +55,10 @@ async def answer_question(client: AsyncOpenAI | None, payload: Question) -> Answ
                 {"role": "user", "content": payload.model_dump_json()},
             ],
         )
+        usage(MODEL, response)
         answer = Answer.model_validate(response_json(response, allow_fence=False))
+        if policy(answer.answer, *(c.quote for c in answer.citations)).decision == "block":
+            raise ValueError("blocked output")
         if bool(answer.answer.strip()) != bool(answer.citations):
             raise ValueError("unsupported answer")
         seen = set()

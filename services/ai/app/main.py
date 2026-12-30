@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hmac
 import os
+import time
 from contextlib import asynccontextmanager, suppress
 
 import httpx
@@ -22,7 +23,16 @@ from .contracts import (
 )
 from .embeddings import EmbedRequest, embed
 from .knowledge import MAX_INPUT_BYTES, parse_document
+from .local_search import local_embed
+from .observability import Metrics, Span, current
 from .provider import infer, provider_client
+from .workflow import (
+    WorkflowResult,
+    WorkflowResumeRequest,
+    WorkflowRunRequest,
+    build_graph,
+    run_workflow,
+)
 
 MAX_BODY_BYTES = 1_048_576
 INGEST = "/v1/knowledge/ingest"
@@ -48,7 +58,11 @@ async def run_model(request: Request, payload: AssessmentRequest | MonitorReques
     if client is None:
         raise HTTPException(503, "AI provider is not configured")
     # The caller may stop the run while a retry is sleeping.
-    task = asyncio.create_task(infer(client, payload))
+    return await connected(request, infer(client, payload))
+
+
+async def connected(request: Request, operation):
+    task = asyncio.create_task(operation)
     try:
         while not task.done():
             await asyncio.wait({task}, timeout=0.25)
@@ -63,9 +77,15 @@ async def run_model(request: Request, payload: AssessmentRequest | MonitorReques
 
 
 def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    metrics = Metrics()
+
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        if os.getenv("KNOWLEDGE_LOCAL_SEARCH") == "1":
+            # Fail startup before accepting traffic if the bundled model cannot run.
+            await asyncio.to_thread(local_embed, EmbedRequest(texts=["Readiness check"]))
         application.state.client = provider_client(transport)
+        application.state.graph = build_graph(application.state.client)
         try:
             yield
         finally:
@@ -99,7 +119,29 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
                         raise HTTPException(413, "Request is too large")
                     body.extend(chunk)
                 request._body = bytes(body)
-            response = await call_next(request)
+            tracked = request.url.path in {
+                INGEST,
+                "/v1/assessments",
+                "/v1/monitor/evaluate",
+                "/v1/knowledge/answer",
+                "/v1/knowledge/embed",
+                "/v1/knowledge/local-embed",
+                "/v1/workflows/run",
+                "/v1/workflows/resume",
+            }
+            if tracked:
+                started = time.perf_counter()
+                span = Span(request.url.path)
+                token = current.set(span)
+                try:
+                    response = await call_next(request)
+                    span.status = response.status_code
+                    response.headers["x-request-id"] = span.id
+                finally:
+                    current.reset(token)
+                    metrics.record(span, started)
+            else:
+                response = await call_next(request)
         except HTTPException as exc:
             response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         response.headers["cache-control"] = "no-store"
@@ -108,6 +150,12 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/ready")
+    async def ready(request: Request) -> dict[str, str]:
+        if request.app.state.client is None or request.app.state.graph is None:
+            raise HTTPException(503, "Service is not ready")
+        return {"status": "ready"}
 
     @app.post(INGEST)
     def ingest(payload: Upload):
@@ -137,12 +185,28 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         }
 
     @app.post("/v1/knowledge/embed")
-    async def embeddings(payload: EmbedRequest):
-        return await embed(payload, transport)
+    async def embeddings(payload: EmbedRequest, request: Request):
+        return await connected(request, embed(payload, transport))
+
+    @app.post("/v1/knowledge/local-embed")
+    def local_embeddings(payload: EmbedRequest):
+        return local_embed(payload)
 
     @app.post("/v1/knowledge/answer")
     async def answer(payload: Question, request: Request) -> Answer:
-        return await answer_question(request.app.state.client, payload)
+        return await connected(request, answer_question(request.app.state.client, payload))
+
+    @app.get("/v1/metrics")
+    async def report():
+        return metrics.report()
+
+    @app.post("/v1/workflows/run")
+    async def workflow_run(payload: WorkflowRunRequest, request: Request) -> WorkflowResult:
+        return await connected(request, run_workflow(request.app.state.graph, payload))
+
+    @app.post("/v1/workflows/resume")
+    async def workflow_resume(payload: WorkflowResumeRequest, request: Request) -> WorkflowResult:
+        return await connected(request, run_workflow(request.app.state.graph, payload))
 
     @app.post("/v1/assessments", response_model_exclude_none=True)
     async def assess(payload: AssessmentRequest, request: Request) -> AssessmentResult:

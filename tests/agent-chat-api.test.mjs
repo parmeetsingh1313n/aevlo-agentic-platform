@@ -36,6 +36,23 @@ async function expectError(response, status, retryable) {
   return body;
 }
 
+test("conversation uses verified knowledge before general generation and excludes tasks", async () => {
+  const lookups = [];
+  const {handler,calls} = fixture({
+    assessTask:async messages => ({kind:messages.at(-1).content === "Open site" ? "task" : "conversation",
+      summary:"Check",matchingTools:[]}),
+    answerFromKnowledge:async (email,id,question) => {
+      lookups.push([email,id,question]);
+      return "Attendance 75%\n\n**Sources**\n- Rules.pdf (page 2)";
+    },
+  });
+  const ask = text => handler(request(details({messages:[{role:"user",content:text}]})));
+  assert.match((await (await ask("Attendance?")).json()).response,/Rules\.pdf/);
+  assert.equal(calls.execute.length,0);
+  await ask("Open site");
+  assert.deepEqual(lookups,[[saved.userEmail,saved.agentId,"Attendance?"]]);
+});
+
 test("chat authorizes the session before reading the request body or accessing an agent", async (t) => {
   for (const anonymous of [null, { user: {} }, { user: { email: " \n\t " } }]) {
     const { handler, calls } = fixture({ getSession: async () => anonymous });
@@ -517,6 +534,17 @@ test("server persists original waiting context and resumes it only once after fr
   assert.equal(replay.status, 409);
   assert.equal((await replay.json()).retryable, false);
   assert.equal(f.executions.length, 2);
+});
+
+test("changed task instructions, tools or timezone after readiness cannot execute on reconnect", async () => {
+  for (const change of [{messages:[{role:"user", content:"Changed task"}]}, {timezone:"UTC"}, {requiredTools:["gmail"]}]) {
+    const f = continuationFixture({takeContinuation:async (_, agent, id) => ({...f.contexts.get(id),...change})});
+    const continuation = await issueContinuation(f);
+    f.setReady(true);
+    const response = await f.handler(request({agentId:saved.agentId, continuationId:continuation.id}));
+    assert.equal(response.status,409);
+    assert.equal(f.executions.length,1);
+  }
 });
 
 test("a not-ready continuation stays stored and returns CONNECTION_PENDING without execution", async () => {

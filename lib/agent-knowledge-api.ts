@@ -4,6 +4,7 @@ import type { deleteKnowledgeDocument, ingestKnowledgeDocument, listKnowledgeDoc
 import { AgentChatError, readAgentChatBody } from "./agent-chat-validation";
 import { isAgentId } from "./agent-validation";
 import { answerKnowledge } from "./knowledge-answer";
+import type { createKnowledgeWorkflow } from "./agent-workflow";
 import { knowledgeMetadata, knowledgeTitle } from "./knowledge-ingestion";
 import { MAX_UPLOAD_BYTES, type parseKnowledge, type KnowledgeUpload } from "./knowledge-parser";
 
@@ -11,12 +12,13 @@ type Dependencies = {
   getSession: () => Promise<Session | null>;
   owns: (email: string, id: string) => Promise<boolean>;
   parse: typeof parseKnowledge;
-  embed?: (texts: string[], signal: AbortSignal) => Promise<number[][]>;
+  embed?: (texts: string[], signal: AbortSignal) => Promise<number[][] | undefined>;
   list: typeof listKnowledgeDocuments;
   ingest: typeof ingestKnowledgeDocument;
   search: typeof searchKnowledge;
   remove: typeof deleteKnowledgeDocument;
   answer?: typeof answerKnowledge;
+  workflow?: ReturnType<typeof createKnowledgeWorkflow>;
 };
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 const fail = (error: string, status: number) => Response.json({ error }, { status, headers });
@@ -27,7 +29,12 @@ const inline = z.object({
   metadata: z.object({ language: z.string().optional(), sourceName: z.string().optional() }).strict().optional(),
 }).strict();
 const deletion = z.object({ agentId: id, documentId: id }).strict();
-const ask = z.object({ agentId: id, question: z.string().trim().min(1).max(500) }).strict();
+const question = z.string().trim().min(1).max(500).refine(s => !/[\p{Cs}\u0000]/u.test(s));
+const ask = z.union([
+  z.strictObject({ agentId: id, question, runId: id.optional() }),
+  z.strictObject({ agentId: id, question, runId: id, revision: z.number().int().nonnegative(),
+    action: z.enum(["approve", "cancel", "status"]) }),
+]);
 
 function agentIdFrom(request: Request) {
   const values = new URL(request.url).searchParams.getAll("agentId");
@@ -79,8 +86,15 @@ export function createKnowledgeHandlers(store: Dependencies) {
         if (!body.success) return fail("Check the question.", 400);
         const { agentId, question } = body.data;
         if (!await store.owns(email, agentId)) return fail("This agent is unavailable.", 404);
+        if ("action" in body.data) {
+          if (!store.workflow) return fail("Review is unavailable. Ask again.", 409);
+          return Response.json(await store.workflow.transition(email, body.data, request.signal), { headers });
+        }
         const vector = (await store.embed?.([question], request.signal))?.[0];
         const results = await store.search(email, agentId, question, 8, undefined, vector);
+        if (store.workflow && results.length) {
+          return Response.json(await store.workflow.prepare(email, body.data, results, request.signal), { headers });
+        }
         const answer = await (store.answer ?? answerKnowledge)(question, results, request.signal);
         if (answer.citations.length) {
           const current = await store.list(email, agentId);
@@ -132,8 +146,14 @@ export function createKnowledgeHandlers(store: Dependencies) {
       return Response.json(saved, { status: saved.created ? 201 : 200, headers });
     } catch (error) {
       if (error instanceof AgentChatError) {
+        if (method === "PATCH") {
+          if (error.status === 409) return fail("This review changed or expired. Ask again.", 409);
+          if (error.status === 422) return fail("Check your question and sources for sensitive data or instructions.", 422);
+          if (error.status === 404) return fail("This review is unavailable.", 404);
+          return fail("Could not verify the answer. Ask again.", error.status);
+        }
         if (error.status === 413) return fail("The document exceeds the upload limit.", 413);
-        if (error.status === 422) return fail("Upload readable UTF-8 text or an unencrypted PDF with selectable text.", 422);
+          if (error.status === 422) return fail("Check the document for sensitive instructions, unreadable text, PDF encryption or the 200-page limit.", 422);
         return fail("Could not process this document.", error.status);
       }
       if (error && typeof error === "object" && "status" in error && error.status === 404) return fail("This agent or document is unavailable.", 404);

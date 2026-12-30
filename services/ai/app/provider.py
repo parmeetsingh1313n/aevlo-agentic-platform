@@ -17,6 +17,7 @@ from langchain_core.runnables import RunnableLambda
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from .contracts import AssessmentRequest, AssessmentResult, MonitorRequest, MonitorResult
+from .observability import current, usage
 from .prompts import MONITOR_PROMPT, assessment_prompt
 
 BASE_URL = "https://sub.omniai.cc/v1"
@@ -87,6 +88,9 @@ def retry_delay(headers: httpx.Headers, attempt: int) -> float:
 
 async def respond(client: AsyncOpenAI, params: dict, assessment: bool, deadline: float):
     for attempt in range(1, 11):
+        if span := current.get():
+            span.model = MODEL
+            span.retries = attempt - 1
         try:
             return await client.responses.create(**params)
         except APITimeoutError:
@@ -153,6 +157,7 @@ async def infer(client: AsyncOpenAI, payload: AssessmentRequest | MonitorRequest
             ],
         )
         response = await respond(client, params, assessment, started + timeout)
+        usage(MODEL, response)
         raw = response_json(response, allow_fence=assessment)
         if isinstance(payload, AssessmentRequest):
             return AssessmentResult.model_validate(raw).checked(payload)

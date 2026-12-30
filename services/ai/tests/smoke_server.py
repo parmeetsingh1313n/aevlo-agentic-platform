@@ -12,6 +12,20 @@ from tests.test_api import envelope
 
 def provider(request: httpx.Request):
     body = json.loads(request.content)
+    if request.url.path.endswith("/embeddings"):
+        assert body["dimensions"] == 512 and body["model"] == "text-embedding-3-small"
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": body["model"],
+                "usage": {"prompt_tokens": len(body["input"]), "total_tokens": len(body["input"])},
+                "data": [
+                    {"object": "embedding", "index": i, "embedding": [1.0] + [0.0] * 511}
+                    for i in range(len(body["input"]))
+                ],
+            },
+        )
     assert not body.get("tools") and body["store"] is False
     system, user = body["input"]
     payload = json.loads(user["content"])
@@ -19,8 +33,10 @@ def provider(request: httpx.Request):
         assert "url" not in payload["current"] and "notification" not in payload
         result = {"matched": True, "message": payload["condition"]["type"]}
     elif "passages" in payload:
-        result = {"answer": "Evidence found.", "citations": [
-            {"index": 0, "quote": payload["passages"][0][:80]}]}
+        result = {
+            "answer": "Evidence found.",
+            "citations": [{"index": 0, "quote": payload["passages"][0][:80]}],
+        }
     else:
         assert "scroll down" in system["content"] and "steering true" in system["content"]
         assert payload["liveBrowser"] == "steel" and payload["activeTask"]["mode"] == "steel"
@@ -35,7 +51,17 @@ def provider(request: httpx.Request):
             "prefersConnectedTools": True,
             "continuesTask": True,
         }
-    return httpx.Response(200, json=envelope(result))
+    return httpx.Response(
+        200,
+        json={
+            **envelope(result),
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "total_tokens": 120,
+            },
+        },
+    )
 
 
 if __name__ == "__main__":

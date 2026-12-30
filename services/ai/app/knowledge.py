@@ -9,11 +9,14 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
 from pypdf import PdfReader
+
+from .ocr import read_image_page
 
 MAX_INPUT_BYTES = 8 * 1024 * 1024
 MAX_DOCUMENT_CHARS = 1_000_000
@@ -131,14 +134,17 @@ def parse_document(filename: str, media_type: str, content: bytes) -> ParsedDocu
         chunks = chunk_text(text)
         return ParsedDocument(filename, source_type, _hash(text), text, None, chunks)
     try:
-        reader = PdfReader(io.BytesIO(content), strict=True)
+        reader = PdfReader(io.BytesIO(content), strict=False)
         if reader.is_encrypted or len(reader.pages) > MAX_PAGES:
             raise ValueError("document has too many pages")
         pages = []
         pdf_chunks = []
         offset = 0
+        deadline = time.monotonic() + 75
         for number, page in enumerate(reader.pages, 1):
             raw = page.extract_text() or ""
+            if not raw.strip() and page.get("/Contents"):
+                raw = read_image_page(content, number - 1, deadline)
             if raw.strip():
                 clean = _clean(raw)
                 if offset + len(clean) > MAX_DOCUMENT_CHARS:

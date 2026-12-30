@@ -30,6 +30,7 @@ import { createBrowserRoutineCapture } from "./routine-capture";
 import { answerMethodPicker, methodPicker } from "./agent-method-picker";
 
 type Dependencies = {
+  answerFromKnowledge?: (email:string, agentId:string, text:string, signal:AbortSignal, previous?:string) => Promise<string|null>;
   getSession: () => Promise<Session | null>;
   get: typeof getAgentForUser;
   execute: (agent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, tools?: Tool[], planning?: AgentPlanningContext) => Promise<AgentExecutorReply | string>;
@@ -385,6 +386,12 @@ export function createAgentChatHandler(dependencies: Dependencies) {
           }] },
         } satisfies AgentReply);
       }
+      const question = input.messages.at(-1)?.content.trim() ?? "";
+      const canRead = !stored && !editingRoutine && !selected && !executionTask && !input.steeringRequestId && !closeFollowup;
+      if (canRead && dependencies.answerFromKnowledge && /^\/docs(?:\s|$)/i.test(question)) {
+        const answer = await dependencies.answerFromKnowledge(email,input.agentId,question,signal);
+        return await respond({response:answer ?? "No supporting passage found."});
+      }
       // Explicit browser execution needs only that provider. Unrelated account
       // discovery must not delay or prevent a selected browser from starting.
       const browserSelected = !routinePlanningOnly && (executionTask && executionTask.mode !== "automatic" && executionTask.workflow !== "browser_and_tools" ||
@@ -405,6 +412,11 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         const taken = dependencies.takeContinuation ? await dependencies.takeContinuation(email, input.agentId, input.continuationId) : null;
         if (!taken) throw new AgentChatError("This waiting task has expired or was already continued. Send the task again to continue.", 409, false);
         consumed = true;
+        if (taken.timezone !== stored.timezone ||
+          JSON.stringify(taken.requiredTools) !== JSON.stringify(stored.requiredTools) ||
+          JSON.stringify(taken.messages) !== JSON.stringify(stored.messages)) {
+          throw new AgentChatError("The waiting task changed. Review and send it again.", 409, false);
+        }
         stored = taken;
         if (stored.messages.some(turn => blocked(turn.content))) throw restartTask();
       }
@@ -457,6 +469,13 @@ export function createAgentChatHandler(dependencies: Dependencies) {
           browserAvailability: { playwright: dependencies.browserConfigured?.("playwright") ?? false, steel: dependencies.browserConfigured?.("steel") ?? false },
           ...(input.steeringRequestId ? { steering: true } : {}), ...(activeTask ? { activeTask } : {}) }, signal);
         checkStopped();
+        if (assessment.kind === "conversation" && canRead && !requestedModeHint && dependencies.answerFromKnowledge) {
+          const previous = modelMessages.at(-2)?.role === "assistant" && modelMessages.at(-2)?.content.includes("\n\n**Sources**\n")
+            && modelMessages.at(-3)?.role === "user" ? modelMessages.at(-3)?.content : undefined;
+          const answer = await dependencies.answerFromKnowledge(email,input.agentId,question,signal,previous);
+          checkStopped();
+          if (answer) return await respond({response:answer});
+        }
         if (assessment.kind === "task") {
           const continuing = Boolean(activeTask && (stored || assessment.continuesTask === true));
           const pendingMode = continuing ? activeTask!.pendingInstructions?.map(explicitExecutionMode).findLast(mode => mode !== undefined) : undefined;

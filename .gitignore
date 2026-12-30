@@ -39,6 +39,7 @@ next-env.d.ts
 /docs/ai/*
 !/docs/ai/ROADMAP.md
 !/docs/ai/PROGRESS.md
+!/docs/ai/RELEASE.md
 
 # Python AI service
 .venv/

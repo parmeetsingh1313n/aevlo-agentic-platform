@@ -11,6 +11,19 @@ const sessionColumns = {
   agentChatArchive: [["sessionId", "character varying(36)", false]],
 };
 const expected = {
+  agentKnowledgeWorkflows: {
+    columns: [
+      ["runId", "character varying(36)", true], ["agentId", "character varying(36)", true],
+      ["userEmail", "text", true], ["version", "character varying(48)", true],
+      ["status", "character varying(24)", true], ["revision", "integer", true],
+      ["scope", "character varying(64)", true], ["binding", "character varying(64)", true],
+      ["sources", "jsonb", true], ["expiresAt", "timestamp with time zone", true],
+      ["createdAt", "timestamp with time zone", true, "now()"],
+      ["updatedAt", "timestamp with time zone", true, "now()"],
+    ],
+    primaryKey: "runId",
+    ownerKey: "knowledge_workflow_owner_fk",
+  },
   agentKnowledgeDocuments: {
     columns: [
       ["documentId", "character varying(36)", true], ["agentId", "character varying(36)", true],
@@ -156,6 +169,23 @@ export async function installAgentMemorySchema(query, source) {
   return existing ? "existing" : "created";
 }
 
+export async function installKnowledgeWorkflowSchema(query, source) {
+  const digest = "7a5b5eae1a5483c9ef253824bd8ece9920cbed6e4ce818590640bb72fa9cb5e1";
+  if (typeof source !== "string" || createHash("sha256").update(source.replace(/\r\n/g, "\n")).digest("hex") !== digest) {
+    throw new Error("Workflow migration differs from the reviewed migration.");
+  }
+  await query("SELECT pg_advisory_xact_lock(712508020)");
+  const table = "agentKnowledgeWorkflows";
+  const existing = await query(`SELECT table_name FROM information_schema.tables WHERE table_schema='public'
+    AND table_type='BASE TABLE' AND table_name='agentKnowledgeWorkflows'`);
+  const statements = source.split("--> statement-breakpoint").map(s => s.trim()).filter(Boolean);
+  if (!existing.length) {
+    for (const statement of statements) await query(statement.replace('"' + table + '"', 'public."' + table + '"'));
+  }
+  await verifyTable(query, table, statements);
+  return existing.length ? "existing" : "created";
+}
+
 export async function installKnowledgeSchema(query, source) {
   const digest = "06e6d0993232424a3f3386cf5d2b56d2c6a498b5b1b6eed836d58bcb24d6e6fa";
   if (typeof source !== "string" || createHash("sha256").update(source.replace(/\r\n/g, "\n")).digest("hex") !== digest) {
@@ -186,41 +216,45 @@ export async function installKnowledgeSchema(query, source) {
 }
 
 /** Install the opt-in vector store only after the owner-scoped knowledge tables exist. */
-export async function installKnowledgeVectorsSchema(query, source) {
+export async function installKnowledgeVectorsSchema(query, source, local = false) {
   const digest = "06e2cc5c274e3076bf711ee623fc9231b2498ba2463a36661b955ec2c85d7377";
   if (typeof source !== "string" || createHash("sha256").update(source.replace(/\r\n/g, "\n")).digest("hex") !== digest) {
     throw new Error("Knowledge vector migration differs from the reviewed additive migration.");
   }
   await query("SELECT pg_advisory_xact_lock(712508019)");
+  const table = local ? "agentKnowledgeLocalVectors" : "agentKnowledgeVectors";
+  const dimensions = local ? 384 : 512;
+  // Derive the alternate model's table only from the reviewed SQL above.
+  if (local) source = source.replaceAll("agentKnowledgeVectors", table).replace("vector(512)", "vector(384)");
   const existing = await query(`SELECT table_name FROM information_schema.tables WHERE table_schema='public'
-    AND table_type='BASE TABLE' AND table_name IN ('agentKnowledgeChunks','agentKnowledgeVectors')`);
+    AND table_type='BASE TABLE' AND table_name IN ('agentKnowledgeChunks','${table}')`);
   const names = new Set(existing.map(row => row.table_name));
   if (!names.has("agentKnowledgeChunks")) {
     throw new Error("Knowledge vectors require the existing agent knowledge tables. Run db:migrate:knowledge first.");
   }
   const statements = source.split("--> statement-breakpoint").map(value => value.trim()).filter(Boolean);
-  if (!names.has("agentKnowledgeVectors")) {
+  if (!names.has(table)) {
     for (const statement of statements) await query(statement);
   }
   const columns = await query(`SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS required
     FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
-    WHERE n.nspname='public' AND t.relname='agentKnowledgeVectors' AND t.relkind='r' AND a.attnum>0 AND NOT a.attisdropped`);
+    WHERE n.nspname='public' AND t.relname='${table}' AND t.relkind='r' AND a.attnum>0 AND NOT a.attisdropped`);
   const embedding = columns.find(row => row.name === "embedding");
   const chunkId = columns.find(row => row.name === "chunkId");
-  if (columns.length !== 2 || embedding?.type !== "vector(512)" || !embedding.required ||
+  if (columns.length !== 2 || embedding?.type !== `vector(${dimensions})` || !embedding.required ||
       chunkId?.type !== "character varying(36)" || !chunkId.required) {
     throw new Error("Incompatible public.agentKnowledgeVectors columns or embedding dimensions.");
   }
   const constraints = await query(`SELECT c.contype AS type, c.confdeltype AS delete_action, c.confupdtype AS update_action,
       c.convalidated AS validated, pg_get_constraintdef(c.oid) AS definition
     FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
-    WHERE n.nspname='public' AND t.relname='agentKnowledgeVectors'`);
+    WHERE n.nspname='public' AND t.relname='${table}'`);
   const compact = value => value.replace(/[";\s]/g, "").replace(/public\./g, "");
   const primary = constraints.some(row => row.type === "p" && compact(row.definition) === compact('PRIMARY KEY ("chunkId")'));
   const cascade = constraints.some(row => row.type === "f" && row.delete_action === "c" && row.update_action === "c" && row.validated &&
     compact(row.definition) === compact('FOREIGN KEY ("chunkId") REFERENCES public."agentKnowledgeChunks"("chunkId") ON UPDATE CASCADE ON DELETE CASCADE'));
   if (!primary || !cascade) throw new Error("Incompatible knowledge vector primary key or chunk deletion cascade.");
-  return names.has("agentKnowledgeVectors") ? "existing" : "created";
+  return names.has(table) ? "existing" : "created";
 }
 
 /** The caller owns a single transaction. Never rewrite active history or repair mismatched tables. */

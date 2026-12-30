@@ -252,6 +252,24 @@ export const agentKnowledgeChunks = pgTable("agentKnowledgeChunks", {
   foreignKey({ name: "agent_knowledge_chunks_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
 ]);
 
+export const agentKnowledgeWorkflows = pgTable("agentKnowledgeWorkflows", {
+  runId: varchar("runId", { length: 36 }).primaryKey(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  version: varchar("version", { length: 48 }).notNull(),
+  status: varchar("status", { length: 24 }).notNull(),
+  revision: integer("revision").notNull(),
+  scope: varchar("scope", { length: 64 }).notNull(),
+  binding: varchar("binding", { length: 64 }).notNull(),
+  sources: jsonb("sources").$type<string[]>().notNull(),
+  expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, table => [
+  index("knowledge_workflow_expiry_idx").on(table.userEmail, table.agentId, table.expiresAt),
+  foreignKey({ name: "knowledge_workflow_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type AgentConfig = typeof agentConfig.$inferSelect;

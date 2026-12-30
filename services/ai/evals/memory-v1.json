@@ -1,0 +1,21 @@
+{
+  "memories": [
+    ["seat", "I prefer an aisle seat on flights", "a", "one", "saved"],
+    ["room", "Find quiet hotel rooms", "a", "one", "saved"],
+    ["diet", "I like vegetarian meals", "a", "one", "saved"],
+    ["time", "Keep my calendar free before ten", "a", "one", "saved"],
+    ["format", "Keep replies short", "a", "one", "saved"],
+    ["train", "Choose rail for my commute", "a", "one", "saved"],
+    ["language", "I speak Hindi", "a", "one", "saved"],
+    ["run", "I enjoy running", "a", "one", "saved"],
+    ["reading", "I read historical novels", "a", "one", "saved"],
+    ["python", "My programming preference is Python", "a", "one", "saved"]
+  ],
+  "queries": [
+    ["Plane seat", "seat"], ["Accommodation", "room"], ["Lunch ideas", "diet"],
+    ["Schedule meetings", "time"], ["Writing style", "format"], ["Train fare", "train"],
+    ["Language", "language"], ["Workout", "run"], ["Book suggestions", "reading"],
+    ["Code examples", "python"], ["Hotel rooms", "room"], ["Novels", "reading"],
+    ["Weather forecast", null]
+  ]
+}

@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import io
+import shutil
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -110,3 +112,47 @@ def test_ingestion_endpoint_preserves_pdf_evidence_without_provider(monkeypatch)
 def test_file_type_and_bytes_must_agree(filename, media, content):
     with pytest.raises(ValueError):
         parse_document(filename, media, content)
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract is optional")
+def test_scanned_pdf_extracts_real_text():
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (1000, 300), "white")
+    ImageDraw.Draw(image).text(
+        (60, 90),
+        "Attendance minimum 75 percent",
+        font=ImageFont.load_default(size=46),
+        fill="black",
+    )
+    data = io.BytesIO()
+    image.save(data, format="PDF", resolution=144)
+    doc = parse_document("scan.pdf", "application/pdf", data.getvalue())
+    assert "75" in doc.text and "attendance" in doc.text.lower()
+    assert doc.chunks[0].page == 1
+
+
+@pytest.mark.skipif(
+    not Path(".local/minilm-v1/model_quantized.onnx").exists(), reason="Run ai:models"
+)
+def test_local_embeddings_cross_language_and_batch(monkeypatch):
+    import math
+
+    monkeypatch.setenv("AEVLO_AI_TOKEN", "x" * 32)
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/v1/knowledge/local-embed",
+            headers={"authorization": "Bearer " + "x" * 32},
+            json={
+                "texts": [
+                    "छुट्टी के नियम",
+                    "Employee vacation policy",
+                    "Annual sales and financial statements",
+                ]
+            },
+        )
+        assert response.status_code == 200
+        query, match, other = response.json()["vectors"]
+        assert len(query) == 384
+        assert math.isclose(math.hypot(*query), 1, abs_tol=0.001)
+        assert math.sumprod(query, match) > math.sumprod(query, other)

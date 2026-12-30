@@ -12,9 +12,13 @@ const schema = z.object({
 export async function answerKnowledge(question: string, rows: Awaited<ReturnType<typeof searchKnowledge>>, signal: AbortSignal) {
   if (!rows.length) return { answer: "", citations: [] };
   const request = createAiServiceClient(configuredAiServiceOptions());
-  const result = schema.safeParse(await request("/v1/knowledge/answer", {
+  return verifyKnowledgeAnswer(await request("/v1/knowledge/answer", {
     question, passages: rows.map(row => row.content),
-  }, signal));
+  }, signal), rows);
+}
+
+export function verifyKnowledgeAnswer(raw: unknown, rows: Awaited<ReturnType<typeof searchKnowledge>>) {
+  const result = schema.safeParse(raw);
   const invalid = () => new AgentChatError("Could not verify the sources.", 502);
   if (!result.success || Boolean(result.data.answer) !== Boolean(result.data.citations.length)) throw invalid();
   const seen = new Set<number>();

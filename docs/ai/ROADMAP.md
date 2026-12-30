@@ -1,6 +1,6 @@
 ﻿# Aevlo AI Engineering Roadmap
 
-> **Implementation update - 30 December 2026**  Milestones 01-07 and 09-13 are implemented locally. Milestone 08 has a reproducible offline baseline. Knowledge-vector storage uses an opt-in, hash-verified installer. Live provider quality, configured-database rollout and production deployment remain open. Current verification is recorded in [PROGRESS.md](./PROGRESS.md).
+> **Implementation update - 30 December 2026**  Read-only knowledge workflows and approvals are available behind a feature flag. MCP work is deferred. Offline evaluations, experiments, deployment checks and remaining release gates are documented in [PROGRESS.md](./PROGRESS.md) and the [release guide](./RELEASE.md).
 
 This roadmap evolves the existing Aevlo platform. Next.js and TypeScript remain the application, authorization and external-action boundary. Python and FastAPI handle selected AI processing and document work. A migration is complete only when the Python path has caller coverage, the old duplicate path is removed where safe, and TypeScript, Python, smoke, browser and build checks pass.
 
@@ -28,19 +28,19 @@ This roadmap evolves the existing Aevlo platform. Next.js and TypeScript remain 
 | 09 | TypeScript task-router callers using FastAPI | Complete |
 | 10 | Agent-scoped Knowledge Base storage and APIs | Complete |
 | 11 | Bounded TXT, Markdown and PDF ingestion | Complete |
-| 12 | Embeddings and optional pgvector storage | Complete locally, opt-in for databases |
-| 13 | Hybrid retrieval and citation-checked read-only answers | Complete locally |
-| 14 | LangGraph workflow foundation | Next |
-| 15 | Durable graph checkpoints and resume | Planned after 14 |
-| 16 | Human approval and recovery interrupts | Planned after 15 |
-| 17 | Custom Aevlo MCP server | Planned |
-| 18 | MCP client integration | Planned after 17 |
-| 19 | Advanced guardrails and policy receipts | Planned |
-| 20 | AI observability for latency, cost and failures | Planned |
-| 21 | Automated evaluation pipeline and release gates | Planned |
-| 22 | Semantic memory experiments | Planned |
-| 23 | Multi-agent experiments | Planned after single-agent reliability |
-| 24 | Deployment, benchmarks and interview documentation | Planned |
+| 12 | Embeddings and optional pgvector storage | Local MiniLM tested. Both 384 and 512 dimensional vector stores installed |
+| 13 | Hybrid retrieval and citation-checked read-only answers | Integrated into main chat and Knowledge dialog. Live answers remain unverified |
+| 14 | LangGraph workflow foundation | Local read-only knowledge graph, opt-in |
+| 15 | Durable graph checkpoints and resume | PostgreSQL review boundary, isolated tests |
+| 16 | Human approval and recovery interrupts | Knowledge review and reconnect checks implemented. Browser/login remain app-owned |
+| 17 | Custom Aevlo MCP server | Deferred by request |
+| 18 | MCP client integration | Deferred with server |
+| 19 | Advanced guardrails and policy receipts | Knowledge policy and citations implemented. App retains action authorization |
+| 20 | AI observability for latency, cost and failures | Process-local request metrics and database workflow states |
+| 21 | Automated evaluation pipeline and release gates | Synthetic gates implemented. Live scoring pending |
+| 22 | Semantic memory experiments | Offline concept comparison only |
+| 23 | Multi-agent experiments | Two bounded roles tested offline |
+| 24 | Deployment, benchmarks and interview documentation | Local benchmark, Dockerfile, CI and release guide added. Production acceptance open |
 
 ## Completed foundation
 
@@ -58,7 +58,11 @@ The authenticated API supports listing, lexical search, upload, read-only questi
 
 The vector installer is separate from Drizzle's base knowledge migration. `npm run db:migrate:knowledge-vectors` verifies a reviewed SQL hash, requires the knowledge tables, installs pgvector and the `vector(512)` column, checks the primary key and update/delete cascades, and is idempotent. A PGlite test covers first install, repeat install, altered SQL, dimension drift, vector retrieval, owner isolation and cascading deletion. Vector search is disabled by default. When intentionally enabled with `KNOWLEDGE_VECTOR_SEARCH=1`, chunks and questions use OpenAI `text-embedding-3-small` at 512 dimensions through the dedicated `KNOWLEDGE_EMBEDDING_KEY`. This has privacy and cost implications.
 
-## Next implementation sequence
+Main chat can now retrieve evidence automatically or restrict a question to the agent's uploaded files using `/docs`. The developer launcher detects a downloaded MiniLM model and supports multilingual embeddings on CPU. Scanned PDF pages can use local Tesseract. For tested settings and limits see the [release guide](./RELEASE.md).
+
+## Milestone requirements
+
+The sections below retain the acceptance criteria, including future work. The table above tracks implemented scope.
 
 ### 14. LangGraph workflow foundation
 
@@ -109,12 +113,16 @@ npm run ai:setup
 npm run ai:test -- -W error
 npm run ai:lint
 npm run ai:smoke
+npm run ai:quality
+npm run ai:experiments
+npm run ai:benchmark
 npm run typecheck
 npm run lint
 npm run build -- --webpack
 node --test --test-concurrency=4 tests/*.test.mjs
 npm run db:migrate:knowledge
 npm run db:migrate:knowledge-vectors
+npm run db:migrate:knowledge-workflows
 ```
 
 Do not run the database commands against a configured user database without an explicit release decision. The local checkpoint uses isolated PGlite and synthetic providers.
