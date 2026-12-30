@@ -3,7 +3,7 @@ type ConfigurationVariable = "AEVLO_INNGEST_OWNER" | "AEVLO_WORKER_SCHEDULE" | "
 type ReadinessIssue = { code: "JOBS_DISABLED" | "WORKER_SHUTTING_DOWN" } | {
   code: "CONFIGURATION_MISSING" | "CONFIGURATION_INVALID"; variable: ConfigurationVariable;
 };
-type ProviderVariable = "OMNI_API_KEY" | "STEEL_API_KEY" | "COMPOSIO_API_KEY";
+type ProviderVariable = "OMNI_API_KEY" | "STEEL_API_KEY" | "COMPOSIO_API_KEY" | "AI_SERVICE_URL" | "AEVLO_AI_TOKEN";
 export type WorkerReadinessReport = {
   status: "ready" | "not-ready";
   service: "aevlo-worker";
@@ -82,7 +82,7 @@ export function workerReadiness(env: WorkerEnvironment, { shuttingDown = false }
 
   // Only advise about optional services so unrelated jobs can still run.
   const api = env.AGENT_MODEL_API?.trim();
-  const groups: ProviderVariable[][] = [["OMNI_API_KEY"], ["STEEL_API_KEY"], ["COMPOSIO_API_KEY"]];
+  const groups: ProviderVariable[][] = [["OMNI_API_KEY"], ["STEEL_API_KEY"], ["COMPOSIO_API_KEY"], ["AI_SERVICE_URL"], ["AEVLO_AI_TOKEN"]];
   if (api && api !== "responses") report.advisories.push({ code: "PROVIDER_CONFIGURATION_INVALID", variables: ["AGENT_MODEL_API"] });
   for (const variables of groups) {
     if (!variables.some((variable) => env[variable]?.trim())) report.advisories.push({ code: "PROVIDER_NOT_CONFIGURED", variables });

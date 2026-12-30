@@ -110,16 +110,20 @@ test("readiness is a pure sanitized configuration report with optional provider 
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["OMNI_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["STEEL_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["COMPOSIO_API_KEY"] },
+    { code: "PROVIDER_NOT_CONFIGURED", variables: ["AI_SERVICE_URL"] },
+    { code: "PROVIDER_NOT_CONFIGURED", variables: ["AEVLO_AI_TOKEN"] },
   ]);
-  const configured = workerConfiguration({ ...production, OMNI_API_KEY: "agent-private-marker", STEEL_API_KEY: "steel-private-marker", COMPOSIO_API_KEY: "composio-private-marker" }).readiness;
+  const configured = workerConfiguration({ ...production, OMNI_API_KEY: "agent-private-marker", STEEL_API_KEY: "steel-private-marker", COMPOSIO_API_KEY: "composio-private-marker",
+    AI_SERVICE_URL: "https://ai.example.test", AEVLO_AI_TOKEN: "internal-private-marker".repeat(2) }).readiness;
   assert.deepEqual(JSON.parse(JSON.stringify(configured.advisories)), []);
   for (const value of [production.INNGEST_SIGNING_KEY, production.INNGEST_EVENT_KEY, production.DATABASE_URL]) assert.ok(!JSON.stringify(readiness).includes(value));
-  for (const marker of ["agent-private-marker", "steel-private-marker", "composio-private-marker"]) assert.ok(!JSON.stringify(configured).includes(marker));
+  for (const marker of ["agent-private-marker", "steel-private-marker", "composio-private-marker", "internal-private-marker", "ai.example.test"]) assert.ok(!JSON.stringify(configured).includes(marker));
 });
 
 test("model readiness checks the Omni key and Responses mode without disclosing values", () => {
   const { workerReadiness } = loadModule("worker/readiness.ts");
-  const required = { ...production, STEEL_API_KEY: "steel", COMPOSIO_API_KEY: "composio" };
+  const required = { ...production, STEEL_API_KEY: "steel", COMPOSIO_API_KEY: "composio",
+    AI_SERVICE_URL: "https://ai.example.test", AEVLO_AI_TOKEN: "x".repeat(32) };
   for (const [values, expected] of [
     [{ OMNI_API_KEY: " secret-model-key " }, []],
     [{ OMNI_API_KEY: " " }, ["OMNI_API_KEY"]],

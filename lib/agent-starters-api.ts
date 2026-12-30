@@ -1,7 +1,7 @@
 import type { Session } from "next-auth";
 import type { getAgentForUser } from "@/db/agents";
 import { isAgentId } from "./agent-validation";
-import { DEFAULT_AGENT_STARTERS, hasAgentStarterContext, parseAgentStarters } from "./agent-starters";
+import { parseGeneratedStarters, starterLoadError } from "./agent-starters";
 import type { AgentStarterDetails, AgentStarterResult } from "./agent-starter-generation";
 
 type Dependencies = {
@@ -10,7 +10,6 @@ type Dependencies = {
   generate: (details: AgentStarterDetails, signal: AbortSignal) => Promise<AgentStarterResult>;
 };
 const headers = { "Cache-Control": "no-store" };
-const fallback = (): AgentStarterResult => ({ starters: DEFAULT_AGENT_STARTERS.map(starter => ({ ...starter })), source: "fallback" });
 const stopped = () => Response.json({ error: "Starter generation was stopped." }, { status: 499, headers });
 
 /** Reads an owned saved agent; suggestions are returned for browser caching, never written to the database. */
@@ -35,18 +34,12 @@ export function createAgentStartersHandler(dependencies: Dependencies) {
       if (request.signal.aborted) return stopped();
       if (!agent) return Response.json({ error: "This agent is unavailable." }, { status: 404, headers });
       const details = { name: agent.name, description: agent.description ?? "" };
-      let result = fallback();
-      if (hasAgentStarterContext(details)) {
-        try {
-          const generated = await dependencies.generate(details, request.signal);
-          if (generated.source === "model") {
-            const starters = parseAgentStarters(generated.starters);
-            if (starters) result = { starters, source: "model" };
-          }
-        } catch { /* Optional model failure must not undo a successfully created agent. */ }
-      }
+      let starters;
+      try { starters = parseGeneratedStarters(await dependencies.generate(details, request.signal)); }
+      catch { starters = null; }
       if (request.signal.aborted) return stopped();
-      return Response.json(result, { headers });
+      if (!starters) return Response.json({ error: starterLoadError }, { status: 503, headers });
+      return Response.json({ starters, source: "model" }, { headers });
     } catch {
       if (request.signal.aborted) return stopped();
       return Response.json({ error: "We couldn't prepare this agent's starters. Please try again." }, { status: 500, headers });

@@ -36,7 +36,8 @@ export function methodPicker(task: Pick<ExecutionChoice, "summary" | "scope" | "
 }
 
 /** Handle a typed answer like a button click, only on the immediately preceding saved picker. */
-export function answerMethodPicker(history: ChatHistorySnapshot, configured?: (provider: BrowserProvider) => boolean) {
+export function answerMethodPicker(history: ChatHistorySnapshot, configured?: (provider: BrowserProvider) => boolean,
+  newTaskScope = createExecutionScope) {
   const turns = history.messages.filter(message => !message.source && !message.example);
   const latest = turns.at(-1), card = turns.at(-2);
   if (latest?.role !== "user" || latest.automatic || latest.routineEditFeedback || card?.role !== "assistant" ||
@@ -47,7 +48,7 @@ export function answerMethodPicker(history: ChatHistorySnapshot, configured?: (p
   const original = turns.at(-3);
   if (!choice.scope && (original?.role !== "user" || original.automatic || original.routineEditFeedback || explicitRoutinePlanningRequest(original.text))) return;
   const prior = turns.slice(0, -2).filter(message => message.role === "user" && !message.automatic && !message.routineEditFeedback);
-  const scope = choice.scope ? continueExecutionScope(choice.scope) : createExecutionScope(prior.map(getPreviewMessageContent));
+  const scope = choice.scope ? continueExecutionScope(choice.scope) : newTaskScope(prior.map(getPreviewMessageContent));
   const { summary, timezone } = choice;
   if (mode === "help" || !choice.options.some(option => option.id === mode && option.available) ||
     mode !== "automatic" && !configured?.(mode)) {

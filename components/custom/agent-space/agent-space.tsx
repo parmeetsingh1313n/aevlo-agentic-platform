@@ -17,9 +17,11 @@ import { liveBrowserMessages, sameBrowser } from "@/lib/browser-conversation";
 import type { BrowserTarget } from "@/lib/browser-types";
 import { useBrowserSummaries } from "@/hooks/use-browser-summaries";
 import { useAgentChat } from "@/hooks/use-agent-chat";
+import { useChatSessions } from "@/hooks/use-chat-sessions";
 import { AgentConfiguration } from "./agent-configuration";
 import { ChatHeader } from "./chat-header";
 import { ChatPanel } from "./chat-panel";
+import { ChatSessionTabs } from "./chat-session-tabs";
 import styles from "./agent-space.module.css";
 import { BrowserProvider, BrowserChatLifecycleRefresh, useBrowser } from "./browser-provider";
 import { BrowserOverlay } from "./browser-panel";
@@ -34,7 +36,9 @@ function AgentSpaceContent() {
   const editRoutine = chat.editRoutine;
   const exitRoutineEdit = chat.exitRoutineEdit;
   const working = conversation.pending || conversation.stopping;
-  const saved = useBrowserSummaries(config.agentId, conversation.historyLoading, working);
+  const busy = working || conversation.browserLoginPending || conversation.historyLoading || Boolean(conversation.historyError);
+  const saved = useBrowserSummaries(config.agentId, conversation.historyLoading, working, conversation.sessionId);
+  const list = useChatSessions(config.agentId, conversation.sessionId, conversation.revision, busy);
   const [activity, setActivity] = useState<BrowserTarget & { turnId: number }>();
   const session = browser?.browser;
   const target = session?.status === "running" && session.sessionId
@@ -47,7 +51,8 @@ function AgentSpaceContent() {
   const [browserDrafts, setBrowserDrafts] = useState<Record<string, string>>({});
   const [wideChat, setWideChat] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
-  const [messageDraft, setMessageDraft] = useState("");
+  const chatKey = conversation.sessionId ?? config.agentId;
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [routineDraft, setRoutineDraft] = useState<RoutineProposal | null>(null);
   const [routineCapture, setRoutineCapture] = useState<BrowserRoutineCapture | null>(null);
   const [capturePendingId, setCapturePendingId] = useState<number | null>(null);
@@ -63,8 +68,23 @@ function AgentSpaceContent() {
       setRoutineCapture(source?.routineCapture ?? null); setRoutineDraft(draft);
     } finally { captureBusy.current = false; setCapturePendingId(null); }
   };
-  const composerDraft = messageDraft || conversation.recoveredDraft;
-  const updateMessageDraft = (value: string) => { setMessageDraft(value); chat.consumeRecoveredDraft(); };
+  const composerDraft = drafts[chatKey] || conversation.recoveredDraft;
+  const updateMessageDraft = (value: string) => {
+    setDrafts(previous => ({ ...previous, [chatKey]: value }));
+    chat.consumeRecoveredDraft();
+  };
+  const changeSession = async (id?: string) => {
+    if (busy || capturePendingId !== null) return false;
+    const changed = id ? await chat.switchSession(id) : await chat.newSession();
+    if (changed) {
+      setActivity(undefined);
+      setBrowserDrafts({});
+      setCaptureError(null);
+      setRoutineCapture(null);
+      setRoutineDraft(null);
+    }
+    return changed;
+  };
   const editFocusTimer = useRef<number | null>(null);
   useEffect(() => () => { if (editFocusTimer.current !== null) window.clearTimeout(editFocusTimer.current); }, []);
   useEffect(() => {
@@ -90,7 +110,7 @@ function AgentSpaceContent() {
     const edit = (event: Event) => {
       const detail = (event as CustomEvent<{ agentId: string; routineId: string }>).detail;
       if (detail?.agentId === config.agentId && /^[0-9a-f-]{36}$/i.test(detail.routineId) && editRoutine(detail.routineId)) {
-        setMessageDraft(""); setConfigOpen(false);
+        setConfigOpen(false);
         // Wait for the sheet's focus restoration, then put the next answer in chat.
         if (editFocusTimer.current !== null) window.clearTimeout(editFocusTimer.current);
         editFocusTimer.current = window.setTimeout(() => { editFocusTimer.current = null; document.getElementById("agent-message")?.focus(); }, 250);
@@ -114,8 +134,11 @@ function AgentSpaceContent() {
     const showError = !live || messages.at(-1)?.id === conversation.messages.at(-1)?.id;
     return (
       <ChatPanel
-        key={draftKey}
+        key={live ? draftKey : chatKey}
         agentId={config.agentId}
+        archiveSessionId={!live && list.hasArchive ? conversation.sessionId : undefined}
+        waitingForSession={!live && list.unresolved && !list.failed}
+        sessionListFailed={!live && list.unresolved && list.failed}
         agent={displayedAgent}
         active={conversation.active}
         messages={messages}
@@ -156,9 +179,7 @@ function AgentSpaceContent() {
         onExample={chat.example}
         onNewConversation={() => {
           if (live) browser?.setOpen(false);
-          chat.clear();
-          setBrowserDrafts({});
-          setMessageDraft("");
+          void changeSession();
         }}
       />
     );
@@ -170,28 +191,27 @@ function AgentSpaceContent() {
         error={conversation.error} disabled={conversation.example || conversation.historyLoading || Boolean(conversation.editRoutineId)} />
       <div className="flex min-h-0 min-w-0 flex-col">
         <ChatHeader
+          agentId={config.agentId}
+          memoryReview={list.memoryReview}
+          onMemoryReview={list.onMemoryReview}
           agent={displayedAgent}
           dirty={config.dirty}
           active={conversation.active}
-          busy={conversation.pending || conversation.browserLoginPending || conversation.stopping || conversation.historyLoading || Boolean(conversation.historyError)}
+          busy={busy || capturePendingId !== null}
           onToggle={chat.toggle}
           onSchedule={() => {
             const seed = routineSeed(conversation.messages, composerDraft);
             const provider = seed.provider ?? (browser?.browser?.status === "running" ? browser.provider : undefined);
             setRoutineCapture(null); setRoutineDraft(createManualRoutineDraft({ ...seed, provider }));
           }}
-          onClear={() => {
-            chat.clear();
-            setBrowserDrafts({});
-            setActivity(undefined);
-            setMessageDraft("");
-          }}
+          onClear={() => void changeSession()}
           wideChat={wideChat}
           onConfigure={() => {
             if (window.matchMedia("(min-width: 1280px)").matches) setWideChat(value => !value);
             else setConfigOpen(true);
           }}
         />
+        <ChatSessionTabs list={list} busy={busy || capturePendingId !== null || list.unresolved} onSelect={changeSession} />
         {saved.failed && <div role="alert" className="flex items-center justify-center gap-2 p-2 text-xs">
           Browser summaries are unavailable. <button type="button" onClick={saved.reload} className="underline">Try again</button>
         </div>}

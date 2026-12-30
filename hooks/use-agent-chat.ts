@@ -45,7 +45,7 @@ const browserDraftKey = (target: BrowserTarget) => `${target.provider}:${target.
 
 /** An immediate request lock also protects two sends before React has rendered pending state. */
 export function createAgentChatSession(agentId: string, fetcher: typeof fetch = (...args) => fetch(...args), persistHistory = false) {
-  let state: ReturnType<typeof createAgentPreview> & { editRoutineId?: string; waitingForTools?: AgentContinuation;
+  let state: ReturnType<typeof createAgentPreview> & { sessionId?: string; revision?: string; editRoutineId?: string; waitingForTools?: AgentContinuation;
     historyLoading: boolean; historyError: string; recoveredDraft: string; recoveredBrowserDrafts: Record<string, string>;
     syncNotice: string; browserLoginPending: boolean; stopping: boolean; errorReason?: "execution-choice-unavailable" } = {
       ...createAgentPreview(), ...(persistHistory ? { messages: [], example: false } : {}),
@@ -53,6 +53,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     };
   let historyRevision: string | undefined;
   let historyRead: Promise<boolean> | null = null;
+  let historyWrite = false;
   let historyGeneration = 0;
   let request: AbortController | null = null;
   let activeRequestId: string | undefined;
@@ -109,6 +110,13 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     publish();
   }
   function restore(history: ChatHistorySnapshot, notice = "", syncNotice = state.syncNotice) {
+    if (history.sessionId && state.sessionId && history.sessionId !== state.sessionId) {
+      unavailableChoiceId = undefined;
+      loginResults.clear();
+      queuedRoutineFeedback = undefined;
+      reportedRoutineIssues.clear();
+      state = { ...state, recoveredDraft: "", recoveredBrowserDrafts: {} };
+    }
     historyRevision = history.revision;
     activeRequestId = history.pending ? history.pendingRequestId : undefined;
     const card = currentExecutionChoice(history.messages);
@@ -122,7 +130,8 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       latest?.role === "user" && card?.executionChoice && (isExecutionChoiceExpired(card) || !safelyFailedSelection))
       unavailableChoiceId = card.executionChoice.id;
     const unavailable = !history.pending && Boolean(unavailableChoiceId && card?.executionChoice?.id === unavailableChoiceId);
-    state = { ...state, messages: history.messages, example: false, pending: history.pending,
+    state = { ...state, sessionId: history.sessionId ?? state.sessionId, revision: history.revision,
+      messages: history.messages, example: false, pending: history.pending,
       error: unavailable ? EXECUTION_CHOICE_UNAVAILABLE_MESSAGE : history.error, retryable: unavailable ? false : history.retryable,
       errorReason: unavailable ? "execution-choice-unavailable" : undefined, syncNotice, editRoutineId: history.editRoutineId,
       waitingForTools: history.waitingForTools, capacityReached: false,
@@ -130,7 +139,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     publish();
   }
   async function loadHistory(quiet = false) {
-    if (!persistHistory || request || loginRequest || stopRequest || historyRead) return historyRead ?? false;
+    if (!persistHistory || request || loginRequest || stopRequest || historyRead || historyWrite) return historyRead ?? false;
     const generation = historyGeneration;
     if (!quiet) { state = { ...state, historyLoading: true, historyError: "" }; publish(); }
     historyRead = (async () => {
@@ -141,7 +150,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         if (generation !== historyGeneration || request || loginRequest || stopRequest) return false;
         if (!response.ok || !history) throw new Error("History is unavailable.");
         // Polling must leave an explicitly viewed example in place until a live send.
-        if (quiet && state.example && !history.messages.length) { historyRevision = history.revision; return true; }
+        if (quiet && state.example && !history.messages.length && history.sessionId === state.sessionId) { historyRevision = history.revision; return true; }
         if (quiet && !state.historyError && !state.historyLoading && history.revision === historyRevision && history.pending === state.pending && history.error === state.error) return true;
         restore(history);
         return true;
@@ -155,18 +164,22 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     })();
     return historyRead;
   }
-  async function changeHistory(method: "DELETE" | "PATCH") {
-    if (!persistHistory || request || loginRequest || state.historyLoading || !historyRevision) return false;
+  async function changeHistory(method: "DELETE" | "PATCH", resumeSessionId?: string) {
+    if (!persistHistory || request || loginRequest || stopRequest || historyWrite || state.historyLoading || !historyRevision) return false;
+    if (resumeSessionId && (resumeSessionId === state.sessionId || state.pending || state.stopping || state.historyError)) return false;
+    historyWrite = true;
     historyGeneration++;
     state = { ...state, historyLoading: true, historyError: "" }; publish();
     try {
       const response = await fetcher("/api/agent/chat/history", { method, cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agentId, expectedRevision: historyRevision, ...(method === "PATCH" ? { exitRoutineEdit: true } : {}) }) });
+        body: JSON.stringify({ agentId, expectedRevision: historyRevision,
+          ...(resumeSessionId ? { resumeSessionId } : method === "PATCH" ? { exitRoutineEdit: true } : {}) }) });
       const body = await response.json();
       const history = parseChatHistorySnapshot(body?.history);
       if (!history) throw new Error("History is unavailable.");
-      const notice = response.ok ? method === "DELETE" ? "New conversation. Earlier chats stay available as context and in History." : "Routine editing ended." : "The saved conversation changed. Review the latest messages before continuing.";
+      if (response.ok && resumeSessionId && history.sessionId !== resumeSessionId) throw new Error("Unexpected conversation.");
+      const notice = response.ok ? resumeSessionId ? "Saved conversation reopened." : method === "DELETE" ? "New conversation. Earlier chats stay available as context and in History." : "Routine editing ended." : "The saved conversation changed. Review the latest messages before continuing.";
       if (response.ok && method === "DELETE") {
         unavailableChoiceId = undefined;
         loginResults.clear();
@@ -178,7 +191,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     } catch {
       state = { ...state, historyLoading: false, historyError: "This change could not be confirmed. Reload history before continuing." }; publish();
       return false;
-    }
+    } finally { historyWrite = false; }
   }
   function update(action: AgentPreviewAction, continuation?: AgentContinuation) {
     const next = agentPreviewReducer(state, action, persistHistory);
@@ -367,11 +380,12 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     state = { ...state, waitingForTools: undefined, notice: "Waiting task cancelled." };
     listeners.forEach((listener) => listener());
     if (!notifyServer) return;
+    const generation = historyGeneration;
     // The server also revokes older waiting work before accepting a new request.
     void fetcher("/api/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ agentId, cancelContinuationId: task.id, ...(persistHistory ? { historyRevision, requestId: crypto.randomUUID() } : {}) }), cache: "no-store", keepalive: true })
       .then(async (response) => { const body = await response.json(); const history = persistHistory ? parseChatHistorySnapshot(body?.history) : null;
-        if (history && !request) {
+        if (history && !request && !historyWrite && generation === historyGeneration) {
           const notice = response.ok ? "Waiting task cancelled." : "The saved conversation changed. Review the waiting task before cancelling again.";
           restore(history, notice, response.ok ? "" : notice);
         } })
@@ -604,6 +618,8 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     },
     toggle: () => { update({ type: "toggle" }); flushRoutineFeedback(); },
     example: () => { if (!request && !state.historyLoading && (!persistHistory || !state.messages.length)) { cancelWaiting(); update({ type: "example" }); } },
+    switchSession: (id: string) => changeHistory("PATCH", id),
+    newSession: () => changeHistory("DELETE"),
     clear: () => { if (persistHistory) { void changeHistory("DELETE"); return; }
       if (request || state.pending || activeRequestId) { void stop().then(stopped => { if (stopped) { exitRoutineEdit(); update({ type: "clear" }); } }); return; }
       cancel(); exitRoutineEdit(); update({ type: "clear" }); },

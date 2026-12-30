@@ -38,7 +38,7 @@ For a **verified empty database**, configure the intended PostgreSQL target in t
 node node_modules/drizzle-kit/bin.cjs migrate
 ```
 
-The source journal lists sixteen SQL migrations from `0000` through `0015`. CI applies the complete chain in an isolated transaction, checks the schema and exercises the compact scheduler query against synthetic rows. The fixture namespace is rolled back afterwards.
+The source journal lists eighteen SQL migrations from `0000` through `0017`. CI applies the complete chain in an isolated transaction, checks the schema and exercises the compact scheduler query against synthetic rows. The fixture namespace is rolled back afterwards.
 
 For an **existing database**, first inspect its schema and Drizzle ledger. Earlier `db:push` operations and scoped installers do not establish ledger entries. A ledger whose latest timestamp is already `0012` skips the newly listed earlier `0010`/`0011` entries. Use the scoped installers to verify/install the additive browser features:
 
@@ -51,6 +51,8 @@ npm run db:migrate:browser-closure
 npm run db:migrate:routine-checkpoints
 npm run db:migrate:website-monitors
 npm run db:migrate:browser-summaries
+npm run db:migrate:chat-sessions
+npm run db:migrate:agent-memory
 ```
 
 These commands require the foundational agent/routine schema and preserve existing data. The monitor installer verifies `drizzle/0013_website_monitors.sql` and existing definitions, adding only missing additive schema on repeat or partial runs. Scoped installers do not populate Drizzle's general migration ledger. Reconcile ledger entries against verified installed definitions before running a general migration command on that database. Do not mark missing migrations as applied solely because a newer timestamp exists. Keep the target identity, applied migration IDs and verification output in the release receipt; omit database URLs and credentials.
@@ -66,6 +68,7 @@ The worker reads its own runtime environment. Vercel settings and local `.env` f
 | `AEVLO_INNGEST_OWNER=worker`, `INNGEST_DEV=0` | Jobs enabled in cloud mode. Keep the app on its current setting until cutover. |
 | `DATABASE_URL` | Same migrated PostgreSQL database as the app in this environment. |
 | `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | From one environment. The app keeps the event key for manual sends after cutover. |
+| `AI_SERVICE_URL`, `AEVLO_AI_TOKEN` | HTTPS origin and separate shared token for AI website evaluations. Configure FastAPI with the same token and its own provider environment before worker cutover. |
 | `OMNI_API_KEY` | Agent and default browser planner. Mirror any custom browser overrides separately. |
 | `STEEL_API_KEY`, `BROWSER_LOCAL_ENABLED=0` | Same Steel project as the app. Review existing local routines before switching. |
 | `BROWSER_SESSION_ENCRYPTION_KEY` | Same stable 32-byte key on both services for transient login recovery. If the app currently derives its key from `NEXTAUTH_SECRET`, plan a coordinated switch to a dedicated key. Changing the active key makes existing snapshots unreadable and can require a fresh login. |
@@ -85,7 +88,7 @@ At idle, [counting a function start plus each durable step](https://www.inngest.
 
 ### Cloud Run with request-based billing
 
-Use a dedicated service in a project with billing, Cloud Run, Artifact Registry and Secret Manager enabled. Create a regional Docker repository (default `aevlo`) and a runtime service account (default `aevlo-worker`). Store the seven secrets in the table above by their exact uppercase names and grant that account access only to those secrets. The helper uses one numeric version across all seven. Review the version mapping before deployment. Authenticate Docker for the regional registry with gcloud. The deployer needs registry push, service deployment, public invocation policy and service-account impersonation permissions.
+Use a dedicated service in a project with billing, Cloud Run, Artifact Registry and Secret Manager enabled. Create a regional Docker repository (default `aevlo`) and a runtime service account (default `aevlo-worker`). Store the nine secrets in the table above by their exact uppercase names and grant that account access only to those secrets. The helper uses one numeric version across all nine. Review the version mapping before deployment. Authenticate Docker for the regional registry with gcloud. The deployer needs registry push, service deployment, public invocation policy and service-account impersonation permissions.
 
 Run the preview in PowerShell from a clean checkout of the release commit with Linux amd64 Docker support. Replace the example project and choose a region close to your database.
 

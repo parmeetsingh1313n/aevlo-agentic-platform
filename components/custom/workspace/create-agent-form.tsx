@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Bot, Shuffle } from "lucide-react";
 import { ScreenLoading } from "@/components/loading-layer";
@@ -14,7 +14,8 @@ import { cn } from "@/lib/utils";
 import { agentSpacePath, buildCreateAgentRequest } from "@/lib/agent-space";
 import { getAgentAvatarUrl } from "@/lib/workspace-ui";
 import { isAgentId, MAX_AGENT_DESCRIPTION_LENGTH, MAX_AGENT_NAME_LENGTH, type AgentFieldErrors } from "@/lib/agent-validation";
-import { prepareAgentStarters } from "@/lib/agent-starters-client";
+import { cacheAgentStarters } from "@/lib/agent-starters-client";
+import { starterCreationError } from "@/lib/agent-starters";
 import styles from "./create-agent-form.module.css";
 
 const suggestions = [
@@ -38,7 +39,9 @@ export function CreateAgentForm() {
   const [failedAvatarSeed, setFailedAvatarSeed] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [opening, startOpening] = useTransition();
+  const saving = creating || opening;
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<AgentFieldErrors>({});
   const pending = useRef(false);
@@ -50,7 +53,7 @@ export function CreateAgentForm() {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current) return;
+    if (pending.current || opening) return;
     setError(null);
     setFieldErrors({});
     if (!name.trim()) { setFieldErrors({ name: "Enter an agent name." }); return; }
@@ -61,7 +64,7 @@ export function CreateAgentForm() {
     const controller = new AbortController();
     activeRequest.current = controller;
     pending.current = true;
-    setSaving(true);
+    setCreating(true);
     try {
       const response = await fetch("/api/agent", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -84,18 +87,22 @@ export function CreateAgentForm() {
         setError(typeof result?.error === "string" ? result.error : "We couldn’t save your agent. Please try again.");
         return;
       }
-      if (!isAgentId(result?.agent?.agentId)) throw new Error("Invalid creation response");
+      if (!isAgentId(result?.agent?.agentId) || result.agent.agentId !== creationRequest.current.id) throw new Error("Invalid creation response");
       const destination = agentSpacePath(result.agent.agentId);
       if (!destination) throw new Error("Invalid creation response");
-      await prepareAgentStarters(result.agent.agentId, details, { signal: controller.signal });
-      if (controller.signal.aborted) return;
-      router.push(destination);
-      router.refresh();
+      if (!cacheAgentStarters(result.agent.agentId, details, result.starters)) {
+        setError(starterCreationError);
+        return;
+      }
+      startOpening(() => {
+        router.push(destination);
+        router.refresh();
+      });
     } catch {
       if (!controller.signal.aborted) setError("Couldn’t reach the save service. Check your connection and try again.");
     } finally {
       pending.current = false;
-      if (!controller.signal.aborted) setSaving(false);
+      if (!controller.signal.aborted) setCreating(false);
     }
   }
 

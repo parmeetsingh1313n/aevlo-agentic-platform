@@ -23,6 +23,9 @@ on:
       - 'tests/steel-cleanup-workflow.test.mjs'
       - 'tests/migration-chain.test.mjs'
       - 'tests/routines-database.test.mjs'
+      - 'tests/chat-sessions-database.test.mjs'
+      - 'tests/agent-memory-database.test.mjs'
+      - 'tests/agent-chat-history-*.test.mjs'
       - 'tests/website-monitor*.test.mjs'
       - 'tests/helpers/**'
   pull_request:
@@ -46,6 +49,9 @@ on:
       - 'tests/steel-cleanup-workflow.test.mjs'
       - 'tests/migration-chain.test.mjs'
       - 'tests/routines-database.test.mjs'
+      - 'tests/chat-sessions-database.test.mjs'
+      - 'tests/agent-memory-database.test.mjs'
+      - 'tests/agent-chat-history-*.test.mjs'
       - 'tests/website-monitor*.test.mjs'
       - 'tests/helpers/**'
 
@@ -95,6 +101,13 @@ jobs:
           AEVLO_ROUTINE_DATABASE_TEST: '1'
           DATABASE_URL: postgresql://postgres:synthetic-release-fixture@127.0.0.1:5432/aevlo_release_fixture
         run: node --test --test-name-pattern='the full checked-in Drizzle migration chain' tests/routines-database.test.mjs
+      - name: Verify chat sessions and reply checkpoints in disposable PostgreSQL
+        env:
+          AEVLO_CHAT_HISTORY_DATABASE_TEST: '1'
+          DATABASE_URL: postgresql://postgres:synthetic-release-fixture@127.0.0.1:5432/aevlo_release_fixture
+        run: >-
+          node --test --test-concurrency=1 tests/chat-sessions-database.test.mjs tests/agent-memory-database.test.mjs
+          tests/agent-chat-history-database.test.mjs tests/agent-chat-history-concurrency.test.mjs
       - name: Verify monitor conversion and delivery fences in disposable PostgreSQL
         env:
           AEVLO_ROUTINE_DATABASE_TEST: '1'

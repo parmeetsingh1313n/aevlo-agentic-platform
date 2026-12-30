@@ -97,16 +97,18 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
   const journal = JSON.parse(await readFile(new URL("../drizzle/meta/_journal.json", import.meta.url), "utf8"));
   assert.equal(journal.dialect, "postgresql"); assert.ok(journal.entries.length > 0);
   const migrations = [];
+  let sessionUpgrade;
   for (const [index, entry] of journal.entries.entries()) {
     assert.equal(entry.idx, index); assert.match(entry.tag, /^\d{4}_[a-z0-9_]+$/i);
     const source = await readFile(new URL(`../drizzle/${entry.tag}.sql`, import.meta.url), "utf8");
     const scoped = source.replace(/\bREFERENCES\s+"public"\./g, `REFERENCES "${namespace}".`);
     assert.doesNotMatch(scoped, /"public"\s*\./, "Only fixture-scoped foreign references may name a schema.");
+    if (entry.tag === "0016_chat_sessions") sessionUpgrade = migrations.length;
     migrations.push(...scoped.split("--> statement-breakpoint").map(statement => statement.trim()).filter(Boolean));
   }
   const schema = loadModule("db/schema.ts");
-  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory, schema.agentChatArchive, schema.agentChatMemory,
-    schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions, schema.browserSessionCookies, schema.browserSessionSummaries,
+  const tables = [schema.users, schema.agentConfig, schema.tools, schema.routines, schema.agentContinuations, schema.routineRuns, schema.agentChatHistory, schema.agentChatArchive, schema.agentChatMemory, schema.agentChatCheckpoints,
+    schema.agentMemoryProfiles, schema.agentBrowsers, schema.agentDesktops, schema.firecrawlBrowserSessions, schema.steelBrowserSessions, schema.browserSessionCookies, schema.browserSessionSummaries,
     schema.websiteMonitors, schema.websiteMonitorChecks, schema.websiteMonitorEvents, schema.websiteMonitorDeliveries];
   const rollback = new Error("Rollback only the isolated migration verification schema.");
   const [before] = await queryRows(database, sql`select count(*)::int as count from pg_namespace where nspname=${namespace}`);
@@ -115,14 +117,38 @@ test("the full checked-in Drizzle migration chain creates the current schema in 
     await database.transaction(async transaction => {
     await transaction.execute(sql.raw(`CREATE SCHEMA "${namespace}"`));
     await transaction.execute(sql.raw(`SET LOCAL search_path TO "${namespace}"`));
-    for (const statement of migrations) {
+    const chatOwner = `legacy-chat-${randomUUID()}@example.invalid`;
+    for (const [index, statement] of migrations.entries()) {
       // Generated migrations operate on unqualified fixture tables. Do not
       // permit a migration to redirect the transaction or alter another schema.
       assert.match(statement, /^(?:CREATE TABLE|ALTER TABLE|CREATE (?:UNIQUE )?INDEX)\s/i);
       const [scope] = await queryRows(transaction, sql`select current_schema() as name`);
       assert.equal(scope.name, namespace);
+      if (index === sessionUpgrade) {
+        // Seed the old schema so the upgrade must generate a fresh UUID for each row.
+        await transaction.insert(schema.users).values({ email: chatOwner });
+        for (const agentId of [randomUUID(), randomUUID()]) {
+          await transaction.insert(schema.agentConfig).values({ agentId, name: "Legacy chat fixture", userEmail: chatOwner, agentImage: "fixture" });
+          await transaction.execute(sql`insert into "agentChatHistory" ("agentId","userEmail","revision","messages")
+            values (${agentId},${chatOwner},${agentId},'[{"text":"legacy"}]'::jsonb)`);
+          await transaction.execute(sql`insert into "agentChatArchive" ("agentId","userEmail","role","content","createdAt")
+            values (${agentId},${chatOwner},'user','archived',now())`);
+        }
+      }
       await transaction.execute(sql.raw(statement));
     }
+    const active = await transaction.select().from(schema.agentChatHistory).where(eq(schema.agentChatHistory.userEmail, chatOwner));
+    assert.equal(active.length, 2);
+    assert.notEqual(active[0].sessionId, active[1].sessionId);
+    for (const chat of active) {
+      assert.match(chat.sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      assert.equal(chat.memoryHead, null);
+      assert.equal(chat.revision, chat.agentId);
+      assert.deepEqual(chat.messages, [{ text: "legacy" }]);
+    }
+    const archived = await transaction.select().from(schema.agentChatArchive).where(eq(schema.agentChatArchive.userEmail, chatOwner));
+    assert.equal(archived.length, 2);
+    assert.ok(archived.every(row => row.sessionId === null && row.content === "archived"));
     const actualTables = await queryRows(transaction, sql`select table_name from information_schema.tables where table_schema=${namespace} and table_type='BASE TABLE' order by table_name`);
     assert.deepEqual([...actualTables].map(row => row.table_name), tables.map(getTableName).sort());
     for (const table of tables) {

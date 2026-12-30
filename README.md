@@ -11,7 +11,8 @@ Aevlo is an early-stage workspace foundation for AI agents, connected tools, and
 - Light/dark themes, local typography, and responsive layouts.
 - A protected workspace, signed-in account menu, database-backed agent creation, and owner-scoped saved-agent navigation.
 - A workspace-wide routine overview with status filters, loading skeletons, schedule links, and sidebar Rename/Delete actions that remove an agent's routines on deletion.
-- Three model-generated starter prompts based on saved agent details, cached per workspace in the browser; agent creation waits for preparation and falls back safely if generation is unavailable.
+- Three parallel model requests turn the agent name and description into distinct starters. Creation saves the agent after all three prompts pass validation. If a request fails, the form keeps the entered details for retry. Picking a starter fills the editable composer. The browser clears the per-agent starter cache when conversation starts.
+- Use **+** to start a conversation with the current chat’s summary. Close tabs to hide them and use **All conversations** to reopen a saved session with its own context. The tab strip appears once a second conversation exists.
 - Responsive agent chat with a multiline composer and General, Tools, Schedule, History, and Settings panels.
 - Saved agent configuration with explicit Save, inline validation, draft protection, and recovery from conflicting edits.
 - Authenticated Agent SDK conversations using Omni Responses with `gpt-6.3-astra`, permanent per-agent history, automatic context compaction, retry, Stop, and fresh-message controls after errors.
@@ -24,11 +25,14 @@ Aevlo is an early-stage workspace foundation for AI agents, connected tools, and
 - PostgreSQL/Drizzle persistence and Inngest background execution for saved routines.
 - Saved browser routines using reviewed Steel or local Playwright settings, verified website receipts, and optional reporting through configured connected tools.
 - Website monitors with reviewed read-only extraction, five change rules, explicit baseline preview/activation, retained check history and optional Gmail/Slack notifications.
+- Agent Knowledge Base with agent-scoped document uploads, Python parsing for TXT/Markdown/PDF, citations, lexical retrieval and optional pgvector hybrid search.
 - Conversations and routine results saved until you delete their agent, with searchable execution logs kept for three days.
 - An interactive product presentation with diagrams, sample workflows, presenter notes, keyboard navigation, and a standalone HTML export.
 - Automated checks for theme contrast, homepage entry points, schema shape, font integrity, and local setup.
 
 ## Project status
+
+**AI roadmap checkpoint, December 30, 2026.** The local Python AI service, eval baseline, Agent Knowledge Base, bounded TXT/Markdown/PDF ingestion, optional hybrid retrieval and citation-checked read-only answers are implemented. Verification passed with 1,704 Node tests, 31 optional skips and no failures, 92 Python tests, TypeScript, Python lint, smoke tests, ESLint with zero errors and a production build. Four pre-existing ESLint warnings remain in the Modernize runtime hook. Database installation was tested with isolated PGlite only. No configured database, live embedding provider or deployment was changed. See [AI progress](docs/ai/PROGRESS.md) for commands, boundaries and remaining milestones.
 
 The December 12, 2026 recovery/capture/history follow-on passed **1,395 automated tests with 15 optional skips and zero failures** (1,410 total). Fresh full TypeScript checking, ESLint for all 44 changed code/test files and `npm run build -- --webpack` passed. The suite rebuilt the standalone worker and verified its no-jobs health and disabled Inngest endpoint. Narrow/wide history disclosures and the mobile capture composer were inspected in the browser. Docker image build/run, production migration/hosting and live Steel submission/interruption acceptance remain unverified.
 
@@ -108,19 +112,24 @@ Each synchronous preview read is capped at 450 seconds, with a separate cleanup 
 
 ## Stack
 
-Next.js 16 · React 19 · TypeScript · Tailwind CSS 4 · shadcn/Base UI · NextAuth · Drizzle ORM · PostgreSQL · OpenAI Agents SDK with Omni Responses and `gpt-6.3-astra` · Composio · Playwright · Steel · Inngest
+Next.js 16 · React 19 · TypeScript · Tailwind CSS 4 · shadcn/Base UI · NextAuth · Drizzle ORM · PostgreSQL with optional pgvector · FastAPI · Python · LangChain Core · OpenAI Agents SDK with Omni Responses and `gpt-6.3-astra` · Composio · Playwright · Steel · Inngest
 
 ## Run locally
 
-Use Node.js **22.22.3 or newer** and npm. The installed Composio core package is ESM-only.
+Use Node.js **22.22.3 or newer**, npm and [uv](https://docs.astral.sh/uv/) with Python 3.12 or 3.13. The installed Composio core package is ESM-only.
 
 ```sh
 npm ci
+npm run ai:setup
 node scripts/local-environment.mjs
 npm run dev
 ```
 
 Open [localhost:3000](http://localhost:3000).
+
+Task assessment and AI website checks run in FastAPI. With an empty `AEVLO_AI_TOKEN`, `npm run dev` starts a private Python process on a free loopback port and creates a temporary shared token. Restart dev after upgrading or editing Python. For separate services, configure `AI_SERVICE_URL` and a matching `AEVLO_AI_TOKEN` for web and worker. The Python service needs that token and `OMNI_API_KEY`. See [AI setup and verification](docs/ai/PROGRESS.md) for production settings and offline tests.
+
+The authenticated Knowledge panel accepts TXT, Markdown and PDF files and can answer questions with source citations. The base schema uses `npm run db:migrate:knowledge`. Optional vector search is off by default. To install pgvector storage on a database that supports the extension, run `npm run db:migrate:knowledge-vectors`, then set `KNOWLEDGE_VECTOR_SEARCH=1` and `KNOWLEDGE_EMBEDDING_KEY` in the Python service environment. Enabling it sends document chunks and search questions to OpenAI's `text-embedding-3-small` API at 512 dimensions, so review privacy and API costs first. Without the opt-in, retrieval remains lexical. These scoped installers do not update the general Drizzle migration ledger.
 
 The current local app runs at [localhost:3000](http://localhost:3000), and Inngest's dashboard runs at [localhost:8288](http://localhost:8288). Drizzle Studio opens at [local.drizzle.studio](https://local.drizzle.studio) while its local process is running.
 
@@ -167,9 +176,24 @@ npm run db:studio
 
 Only run database commands after configuring the intended database. Chapter 14 adds `drizzle/0003_scheduled_routine_runs.sql` and Chapter 15 adds `drizzle/0004_agent_chat_history.sql`, with their snapshots and journal entries. A new database needs the migration chain before execution. For local jobs, run `npm run inngest:dev` alongside the app. Local Inngest does not need cloud credentials. Verify registration of **Discover Due Routines**, **Execute Saved Routine** and **Prune Expired Agent History**. Daily cleanup at 03:00 UTC recovers abandoned requests and prunes expired routine and monitor details. Saved chat never expires. Registration alone does not establish completed delivery.
 
-For an existing installation, run `npm run db:migrate:browser-summaries` before starting the workspace or worker. The command installs or verifies `0014_agent_chat_archive.sql` and `0015_browser_session_summaries.sql` in one transaction. It preserves existing chats and stops if a table has an incompatible schema.
+For an existing installation, run `npm run db:migrate:browser-summaries`, `npm run db:migrate:chat-sessions` and `npm run db:migrate:agent-memory` in that order before starting the workspace or worker. These commands verify or install the archive and browser summaries (0014–0015), sessions (0016) and memory profiles (0017). Each command runs in a transaction and stops on incompatible definitions. Archived messages that predate session IDs remain in History.
+
+Each saved chat reply creates a PostgreSQL checkpoint in the same transaction. After the response, a tool-free model call updates the previous cumulative summary and the current tab’s one-line label using only new, redacted turns. A completed checkpoint replaces its temporary delta. The next request includes the latest completed summary plus any newer active turns verbatim. If summarization is interrupted, the next job processes pending ancestors first. Archived context is bounded and redacted. Historical text cannot authorize actions. Reopening a chat restores its own checkpoint and displays earlier messages without reactivating past action cards.
 
 Each agent keeps a bounded browser session summary with task outcomes, limitations and source domains. Closing a browser saves the summary to conversation memory. The workspace displays up to 24 recent session cards. Older cards and cards from a previous chat remain in the archive. Summaries provide historical context only. Sign-in forms, screenshots and individual keystrokes stay out of the summary table. Deleting the agent removes its summaries.
+
+### Memory Manager
+
+Open **Memory** in an agent’s chat header. Saved entries, review suggestions and settings belong to that agent and its signed-in owner. The browser fetches them on demand with caching disabled. The app keeps one revisioned PostgreSQL profile per agent. An outdated edit returns HTTP 409. Use **Refresh** inside the panel to compare your draft with the latest version. If the entry was deleted or the conversation moved to another checkpoint, you can still copy your draft. Closing the panel discards unsaved text.
+
+- **Saved** lets you add, search, edit, pin and delete up to 40 entries. Pin up to five for every chat request. The chat assessor and reply model receive up to 12 reviewed entries, ranked by pins, overlap with the current request, standing preferences or constraints, and recency. The latest request takes precedence over saved preferences, which take precedence over historical recaps. Memories cannot authorize actions. The profile is excluded from scheduled runs and direct browser model inputs.
+- **Delete memory only** removes the selected entry. Older messages and recaps can still influence a reply. A later mention can generate a new suggestion.
+- **Forget everywhere** also filters matches from this agent’s earlier messages, recaps, archived browser context and future suggestions. Matching pending suggestions disappear. Other matching saved entries stay visible as **Excluded from replies**. Original messages, existing checkpoints and browser records stay intact. A message you send now can still use the detail for that turn, and a reply already in progress may have read earlier context.
+- **Review** holds up to 12 proposals. The existing checkpoint request may quote up to two short, complete statements from new user messages. Approve, edit or dismiss them. Editing a proposal can replace an older memory atomically. Correcting or removing an entry skips suggestions from queued checkpoints and the reply already in progress. The server filters common sensitive patterns and exact duplicates. Avoid entering secrets. A proposal never becomes a saved entry automatically.
+- **Chat context** shows the current cumulative recap and any additional archived context. Correct or clear a completed recap while the agent is idle. A new conversation can share the preceding conversation’s checkpoint until its first reply. Editing that recap affects both. Earlier checkpoints and original chats remain available.
+- **Settings** independently control saved memory use, suggestions and historical context. All three start enabled. Pausing historical context leaves the active transcript in use and keeps generating recaps. Clearing saved memories and proposals leaves original messages, recaps and browser results intact. Information there can still influence answers. Review the current recap or turn off historical context as needed.
+
+Before confirming **Forget everywhere**, check the highlighted words and add up to five alternate phrases, one per line. Each phrase is a separate match. The server checks for all its significant words in any order, with limited spelling and language variants. Common words can exclude unrelated sentences and paraphrases can be missed. The filter uses salted word fingerprints stored in the agent’s profile without another model call. These fingerprints are private matching data, not encryption. Filters remain active after **Clear all** or a settings change and prevent saving matching text again. If an unfinished task contains excluded instructions, start a new conversation and restate its full requirements.
 
 ### Standalone routine worker
 
@@ -218,7 +242,7 @@ Before deploying routine recovery, apply `drizzle/0012_routine_browser_checkpoin
 
 Before deploying monitoring, apply `drizzle/0013_website_monitors.sql` or run `npm run db:migrate:website-monitors` against the intended database. The scoped installer verifies the reviewed SQL and existing definitions, adds only missing monitor schema, and preserves existing routine, conversation and browser data. It is safe to repeat and does not populate Drizzle's general migration ledger.
 
-The fresh-database journal now includes all fourteen migrations `0000`–`0013`, including cookie storage (`0010`), browser closure (`0011`) and website monitors (`0013`). Existing databases that already recorded `0012` will not receive newly listed earlier migrations automatically. Verify them with their scoped installers, and reconcile any manually installed schema with the migration ledger before switching to a general migration runner. No existing database tracking is rewritten by this source change.
+The fresh-database journal includes nineteen migrations `0000`–`0018`, including cookie storage (`0010`), browser closure (`0011`), website monitors (`0013`), chat sessions (`0016`), memory profiles (`0017`) and agent knowledge (`0018`). The optional vector store is installed separately by the hash-verified `db:migrate:knowledge-vectors` installer. Existing databases that already recorded `0012` will not receive newly listed earlier migrations automatically. Verify them with their scoped installers, and reconcile any manually installed schema with the migration ledger before switching to a general migration runner. No existing database tracking is rewritten by this source change.
 
 Cookie captures use their capture-start time to prevent delayed writes from overwriting newer authentication. Logout and profile reset retain a non-secret removal timestamp for seven days, so an older pending capture cannot restore the removed login state.
 

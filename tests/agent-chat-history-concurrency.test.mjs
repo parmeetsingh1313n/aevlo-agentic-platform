@@ -50,19 +50,41 @@ test("independent PostgreSQL chat transactions reserve once, preserve simultaneo
       await transaction.insert(schema.agentConfig).values({ agentId, userEmail: email, name: "Chat race fixture", agentImage: "fixture", tools: [] });
     });
     created = true;
+    // Two open Memory Manager tabs can both observe revision zero. Only
+    // one is allowed to create the first profile for this owner and agent.
+    const memories = loadModule("db/agent-memories.ts");
+    const writers = await Promise.allSettled(["Concise replies", "Detailed replies"].map(text =>
+      scope(tx => memories.changeAgentMemory(email, agentId, 0, { action: "add", category: "preference", text, pinned: true }, tx))));
+    assert.equal(writers.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal(writers.find(result => result.status === "rejected").reason.status, 409);
+    const profile = await scope(tx => memories.readAgentMemory(email, agentId, tx));
+    assert.equal(profile.revision, 1);
+    assert.equal(profile.data.items.length, 1);
     const initial = await scope((transaction) => history.getAgentChatHistory(email, agentId, now, transaction));
-    const input = { agentId, timezone: "UTC", historyRevision: initial.revision, messages: [{ role: "user", content: "Summarize this fixture." }] };
+    const preference = profile.data.items[0].text;
+    const input = { agentId, timezone: "UTC", historyRevision: initial.revision, messages: [{ role: "user", content: preference }] };
     const candidates = [randomUUID(), randomUUID()];
     const reserved = await Promise.allSettled(candidates.map((requestId) => scope((transaction) => history.reserveAgentChatTurn(email, { ...input, requestId }, now, transaction))));
     const successful = reserved.filter((r) => r.status === "fulfilled"), rejected = reserved.filter((r) => r.status === "rejected");
     assert.equal(successful.length, 1); assert.equal(rejected.length, 1);
     assert.equal(rejected[0].reason.status, 409); assert.equal(rejected[0].reason.history.pending, true);
     const winner = successful[0].value.requestId, runId = randomUUID();
+    // A user can delete a preference after sending a message but before
+    // that message has a completed reply or a checkpoint ID.
+    await scope(tx => memories.changeAgentMemory(email, agentId, profile.revision, {
+      action: "delete", id: profile.data.items[0].id,
+    }, tx));
     await Promise.all([
       scope((transaction) => history.finishAgentChatTurn(email, agentId, winner, { response: "Interactive fixture reply." }, now, transaction)),
       scope((transaction) => history.appendRoutineChatResult(email, agentId, runId, "Routine fixture output also delivered externally.", "Morning fixture", now, transaction)),
     ]);
     const combined = await scope((transaction) => history.getAgentChatHistory(email, agentId, now, transaction));
+    const checkpoints = loadModule("db/chat-checkpoints.ts");
+    const [checkpoint] = await scope(tx => tx.select().from(schema.agentChatCheckpoints));
+    const [row] = await scope(tx => checkpoints.readCheckpointChain(email, agentId, checkpoint.id, undefined, tx));
+    await scope(tx => memories.storeMemorySuggestions(email, agentId, row, [{ text: preference, category: "preference" }], tx));
+    assert.equal((await scope(tx => memories.readAgentMemory(email, agentId, tx))).data.items.length, 0,
+      "A reply already in flight when the memory was removed must not suggest it again");
     assert.ok(parseChatHistorySnapshot(combined)); assert.equal(combined.pending, false); assert.equal(combined.messages.length, 3);
     assert.equal(combined.messages.filter((m) => m.role === "user").length, 1);
     assert.equal(combined.messages.filter((m) => !m.source && m.role === "assistant" && m.text === "Interactive fixture reply.").length, 1);

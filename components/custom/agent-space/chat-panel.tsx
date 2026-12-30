@@ -20,10 +20,12 @@ import { executionLabels, isRetiredExecutionMode, type ExecutionMode } from "@/l
 import { getCurrentBrowserLoginMessage, type SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { INITIAL_TOOL_CATALOG } from "@/lib/tool-catalog";
 import { useAgentStarters } from "@/hooks/use-agent-starters";
+import { starterLoadError } from "@/lib/agent-starters";
 import { AgentAvatar } from "./agent-avatar";
 import { AgentResponseView } from "./agent-response-view";
 import { BrowserLoginCard } from "./browser-login-card";
 import { AgentMarkdown } from "./agent-markdown";
+import { EarlierMessages } from "./earlier-messages";
 import { ChatComposer } from "./chat-composer";
 import { getExecutionChoiceHistoryState, getExecutionSelectionMode } from "./execution-choice-history";
 import styles from "./agent-space.module.css";
@@ -57,6 +59,9 @@ function BrowserSummary({ summary, turns }: { summary: BrowserSessionSummary; tu
 const starterIcons = [ListTodo, FileText, Lightbulb];
 export function ChatPanel({
   agentId,
+  archiveSessionId,
+  waitingForSession = false,
+  sessionListFailed = false,
   summaries,
   browserSession = false,
   agent,
@@ -94,6 +99,9 @@ export function ChatPanel({
   syncNotice = "",
 }: {
   agentId: string;
+  archiveSessionId?: string;
+  waitingForSession?: boolean;
+  sessionListFailed?: boolean;
   summaries?: BrowserSessionSummary[];
   browserSession?: boolean;
   agent: AgentDraft;
@@ -143,8 +151,11 @@ export function ChatPanel({
   const timeline = useMemo(() => browserTimeline(messages, summaries ?? []), [messages, summaries]);
   const cardsAt = (position: number) => timeline.cards.get(position)?.map(card =>
     <BrowserSummary key={card.summary.id} {...card} />);
-  const empty = messages.length === 0 && !summaries?.length;
-  const starters = useAgentStarters(agentId, agent, empty && !browserSession && !dirty && !historyLoading && !historyError);
+  const empty = messages.length === 0 && !summaries?.length && !archiveSessionId;
+  const { starters, loading: loadingStarters, failed: startersFailed, retry: retryStarters } = useAgentStarters(
+    agentId, agent, empty && !waitingForSession && !sessionListFailed && !browserSession && !dirty && !historyLoading && !historyError,
+    !empty && !example && !historyLoading && !historyError && !browserSession,
+  );
   // A later real user turn answers or supersedes the question. Automatic run
   // results may arrive in between and must not remove the outstanding question.
   const latestUserIndex = messages.findLastIndex((message) => message.role === "user" && !message.example);
@@ -192,7 +203,11 @@ export function ChatPanel({
         aria-label={browserSession ? "Browser messages" : "Conversation messages"}
         tabIndex={0}
       >
-        {empty && historyLoading ? null : empty && browserSession ? (
+        {empty && (historyLoading || sessionListFailed) ? null : empty && waitingForSession ? (
+          <div role="status" className="m-auto flex items-center gap-2 text-sm text-muted-foreground">
+            <LoadingMark /> Loading conversation…
+          </div>
+        ) : empty && browserSession ? (
           <div className={styles.liveEmpty}>
             <Globe size={28} aria-hidden="true" />
             <h3>{pending ? "Working in your browser…" : "What’s next on this page?"}</h3>
@@ -201,14 +216,27 @@ export function ChatPanel({
         ) : empty ? (
           <div className={styles.welcome}>
             <div className={styles.signal} aria-hidden="true">
-              <svg viewBox="0 0 440 112" fill="none" stroke="currentColor">
-                {Array.from({ length: 15 }, (_, i) => <path key={i} d={`M0 56 C90 56 105 ${126 - i * 10} 166 56 S250 ${12 + i * 6} 284 56 S365 ${-5 + i * 9} 440 56`} />)}
+              <svg viewBox="0 0 440 112" preserveAspectRatio="xMidYMid meet" fill="none" stroke="currentColor">
+                {Array.from({ length: 15 }, (_, i) => {
+                  const offset = (i - 7) * 9.5;
+                  const crest = 56 - offset, trough = 56 + offset * .95;
+                  return <path key={i} d={`M0 56 C70 56 118 ${trough} 148 56 C180 ${crest} 260 ${crest} 292 56 C322 ${trough} 370 56 440 56`} />;
+                })}
               </svg>
               <AgentAvatar src={agent.agentImage} size={76} />
             </div>
             <h2>What would you like to work on?</h2>
             <p>Start with a task, a question, or a few rough notes.</p>
-            <div className={styles.starters}>
+            {loadingStarters && <div role="status" className="flex min-h-11 items-center justify-center gap-2 text-sm text-muted-foreground">
+              <LoadingMark /> Preparing conversation starters…
+            </div>}
+            {startersFailed && <div className="flex flex-col items-center gap-2 text-sm">
+              <span role="alert" className="text-muted-foreground">{starterLoadError}</span>
+              <Button type="button" className="min-h-11" variant="outline" onClick={retryStarters}>
+                <RotateCcw size={14} aria-hidden="true" /> Retry starters
+              </Button>
+            </div>}
+            {starters.length > 0 && <div className={styles.starters}>
               {starters.map(({ title, prompt }, index) => {
                 const Icon = starterIcons[index];
                 return (
@@ -224,7 +252,7 @@ export function ChatPanel({
                     className="text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <span className="flex-1">{title}</span>
+                  <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
                   <ArrowUpRight
                     size={15}
                     className="text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 motion-reduce:transform-none"
@@ -233,10 +261,12 @@ export function ChatPanel({
                 </button>
                 );
               })}
-            </div>
+            </div>}
           </div>
         ) : (
           <div className={styles.transcript}>
+            {archiveSessionId && <EarlierMessages key={`${archiveSessionId}:${messages[0]?.id ?? ""}`}
+              agentId={agentId} agent={agent} sessionId={archiveSessionId} region={scrollRegion} />}
             {example && <p className="mb-6 text-center text-xs text-muted-foreground">Example conversation</p>}
             <ol
               className={`${styles.messageList} space-y-6`}

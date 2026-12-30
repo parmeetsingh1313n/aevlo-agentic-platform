@@ -16,6 +16,7 @@ export default defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    "services/ai/.venv/**",
     "next-env.d.ts",
     ".reference/**",
     ".superpowers/**",

@@ -5,7 +5,7 @@ import type { BrowserProvider } from "@/lib/browser-types";
 import type { BrowserSessionSummary } from "@/lib/browser-session-summary";
 import { useBrowser } from "@/components/custom/agent-space/browser-provider";
 
-export function useBrowserSummaries(agentId: string, loading: boolean, working: boolean) {
+export function useBrowserSummaries(agentId: string, loading: boolean, working: boolean, chatId?: string) {
   const browser = useBrowser();
   const local = browser?.states.playwright.session?.closedSessionId;
   const cloud = browser?.states.steel.session?.closedSessionId;
@@ -14,7 +14,7 @@ export function useBrowserSummaries(agentId: string, loading: boolean, working: 
   const observed = useRef<Partial<Record<BrowserProvider, string>>>({});
   const awaitingCard = useRef<Partial<Record<BrowserProvider, string>>>({});
   const [saving, setSaving] = useState(false);
-  const [summaries, setSummaries] = useState<BrowserSessionSummary[]>([]);
+  const [saved, setSaved] = useState<{ chatId?: string; summaries: BrowserSessionSummary[] }>({ summaries: [] });
   const [failed, setFailed] = useState(false);
   const [revision, refresh] = useState(0);
   const reload = useCallback(() => refresh(value => value + 1), []);
@@ -49,7 +49,7 @@ export function useBrowserSummaries(agentId: string, loading: boolean, working: 
         const cards: BrowserSessionSummary[] = body.summaries;
         if (!Array.isArray(cards)) throw new Error();
         if (!controller.signal.aborted) {
-          setSummaries(cards);
+          setSaved({ chatId, summaries: cards });
           // Only wait for sessions seen live here. An old closedSessionId can
           // still be reported after New conversation archived the card.
           const missing = (["playwright", "steel"] as const).some(provider => {
@@ -78,6 +78,6 @@ export function useBrowserSummaries(agentId: string, loading: boolean, working: 
       window.clearTimeout(timer);
       window.removeEventListener("focus", reload);
     };
-  }, [agentId, local, cloud, runningLocal, runningCloud, loading, revision, reload, awaitingRelease]);
-  return { summaries, failed, saving, reload };
+  }, [agentId, chatId, local, cloud, runningLocal, runningCloud, loading, revision, reload, awaitingRelease]);
+  return { summaries: saved.chatId === chatId ? saved.summaries : undefined, failed, saving, reload };
 }

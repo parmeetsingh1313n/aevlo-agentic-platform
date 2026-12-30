@@ -3,9 +3,14 @@ import { createAgent, deleteAgentForUser, getAgentForUser, listAgentsForUser, re
 import { createAgentHandlers } from "@/lib/agent-api";
 import { createAgentDeletion } from "@/lib/agent-deletion";
 import { authOptions } from "@/lib/auth";
+import { generateAgentStarters } from "@/lib/agent-starter-generation";
+
+export const runtime = "nodejs";
+export const maxDuration = 45;
 
 const handlers = createAgentHandlers({
   getSession: () => getServerSession(authOptions),
+  generateStarters: generateAgentStarters,
   create: createAgent,
   list: listAgentsForUser,
   get: getAgentForUser,

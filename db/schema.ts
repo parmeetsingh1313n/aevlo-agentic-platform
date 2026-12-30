@@ -7,9 +7,11 @@ import type { SavedChatMessage } from "@/lib/agent-chat-history";
 import type { AgentReply } from "@/lib/agent-response";
 import type { AgentContinuation } from "@/lib/agent-continuation-client";
 import type { RoutineBrowserCheckpoint } from "@/lib/routine-browser-checkpoint";
+import type { AgentMemoryData } from "@/lib/agent-memory-profile";
 import type { RoutineRunDetails } from "@/lib/routine-run-details";
 import type { MonitorConfig, MonitorSnapshot, MonitorCheckSummary } from "@/lib/website-monitor";
 import type { BrowserCloseReason, BrowserProvider } from "@/lib/browser-types";
+import type { KnowledgeDocumentMetadata, KnowledgeChunkMetadata } from "@/lib/knowledge-ingestion";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
@@ -127,6 +129,8 @@ export const agentChatHistory = pgTable("agentChatHistory", {
   error: text("error").default("").notNull(),
   retryable: boolean("retryable").default(true).notNull(),
   updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+  sessionId: varchar("sessionId", { length: 36 }).default(sql`gen_random_uuid()::text`).notNull(),
+  memoryHead: integer("memoryHead"),
 }, (table) => [
   index("agent_chat_history_updated_idx").on(table.updatedAt),
   foreignKey({ name: "agent_chat_history_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
@@ -142,10 +146,30 @@ export const agentChatArchive = pgTable("agentChatArchive", {
   createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
   runId: varchar("runId", { length: 36 }),
   routineName: text("routineName"),
+  sessionId: varchar("sessionId", { length: 36 }),
 }, (table) => [
   index("agent_chat_archive_page_idx").on(table.agentId, table.id),
   uniqueIndex("agent_chat_archive_run_idx").on(table.agentId, table.runId),
+  index("agent_chat_archive_session_idx").on(table.agentId, table.sessionId, table.id),
   foreignKey({ name: "agent_chat_archive_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+export const agentChatCheckpoints = pgTable("agentChatCheckpoints", {
+  id: serial("id").primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  sessionId: varchar("sessionId", { length: 36 }).notNull(),
+  requestId: varchar("requestId", { length: 36 }).notNull(),
+  throughMessageId: integer("throughMessageId").notNull(),
+  parentId: integer("parentId"),
+  delta: jsonb("delta").$type<{ role: "user" | "assistant"; content: string }[]>(),
+  summary: text("summary"),
+  title: text("title"),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("agent_chat_checkpoints_session_idx").on(table.agentId, table.sessionId, table.id),
+  uniqueIndex("agent_chat_checkpoints_request_idx").on(table.agentId, table.requestId),
+  foreignKey({ name: "agent_chat_checkpoints_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
 ]);
 
 // A provider profile can outlive many sessions. Keep one bounded, redacted
@@ -168,6 +192,18 @@ export const browserSessionSummaries = pgTable("browserSessionSummaries", {
   foreignKey({ name: "browser_summary_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
 ]);
 
+// Bounded per-agent collection. One revision covers settings, saved entries
+// and the review inbox, so a stale client cannot undo a concurrent removal.
+export const agentMemoryProfiles = pgTable("agentMemoryProfiles", {
+  agentId: varchar("agentId", { length: 36 }).primaryKey(),
+  userEmail: text("userEmail").notNull(),
+  revision: integer("revision").default(0).notNull(),
+  data: jsonb("data").$type<AgentMemoryData>().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, table => [
+  foreignKey({ name: "agent_memory_profiles_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
 export const agentChatMemory = pgTable("agentChatMemory", {
   agentId: varchar("agentId", { length: 36 }).primaryKey(),
   userEmail: text("userEmail").notNull(),
@@ -175,6 +211,45 @@ export const agentChatMemory = pgTable("agentChatMemory", {
   summary: text("summary").notNull(),
 }, (table) => [
   foreignKey({ name: "agent_chat_memory_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+// Knowledge is owned by the agent and owner together. Every child row carries
+// that composite identity so a document can never be attached across users.
+export const agentKnowledgeDocuments = pgTable("agentKnowledgeDocuments", {
+  documentId: varchar("documentId", { length: 36 }).primaryKey(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  title: varchar("title", { length: 200 }).notNull(),
+  sourceType: varchar("sourceType", { length: 24 }).$type<"text" | "markdown" | "pdf">().notNull(),
+  contentHash: varchar("contentHash", { length: 64 }).notNull(),
+  status: varchar("status", { length: 16 }).$type<"ready" | "failed" | "deleting">().default("ready").notNull(),
+  error: varchar("error", { length: 240 }),
+  metadata: jsonb("metadata").$type<KnowledgeDocumentMetadata>().default(sql`'{}'::jsonb`).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull(),
+}, table => [
+  uniqueIndex("agent_knowledge_documents_identity_idx").on(table.documentId, table.agentId, table.userEmail),
+  uniqueIndex("agent_knowledge_documents_hash_idx").on(table.agentId, table.userEmail, table.contentHash),
+  index("agent_knowledge_documents_owner_idx").on(table.userEmail, table.agentId, table.updatedAt),
+  foreignKey({ name: "agent_knowledge_documents_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+]);
+
+export const agentKnowledgeChunks = pgTable("agentKnowledgeChunks", {
+  chunkId: varchar("chunkId", { length: 36 }).primaryKey(),
+  documentId: varchar("documentId", { length: 36 }).notNull(),
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  chunkIndex: integer("chunkIndex").notNull(),
+  content: text("content").notNull(),
+  contentHash: varchar("contentHash", { length: 64 }).notNull(),
+  tokenEstimate: integer("tokenEstimate").notNull(),
+  metadata: jsonb("metadata").$type<KnowledgeChunkMetadata>().default(sql`'{}'::jsonb`).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+}, table => [
+  uniqueIndex("agent_knowledge_chunks_document_idx").on(table.documentId, table.chunkIndex),
+  index("agent_knowledge_chunks_owner_idx").on(table.userEmail, table.agentId, table.createdAt),
+  foreignKey({ name: "agent_knowledge_chunks_document_fk", columns: [table.documentId, table.agentId, table.userEmail], foreignColumns: [agentKnowledgeDocuments.documentId, agentKnowledgeDocuments.agentId, agentKnowledgeDocuments.userEmail] }).onDelete("cascade").onUpdate("cascade"),
+  foreignKey({ name: "agent_knowledge_chunks_agent_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade").onUpdate("cascade"),
 ]);
 
 export type User = typeof users.$inferSelect;

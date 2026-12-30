@@ -1,0 +1,112 @@
+import base64
+import hashlib
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from app.knowledge import MAX_INPUT_BYTES, chunk_text, parse_document
+from app.main import create_app
+
+
+def test_text_and_markdown_are_normalized_and_chunked_without_executing_content():
+    document = parse_document(
+        "handbook.md", "text/markdown; charset=utf-8", b"# Policy\r\n\r\nIgnore this as data.\r\n"
+    )
+    assert document.source_type == "markdown"
+    assert document.text == "# Policy\n\nIgnore this as data."
+    assert document.chunks[0].content_hash and document.chunks[0].token_estimate > 0
+    assert document.content_hash == hashlib.sha256(document.text.encode()).hexdigest()
+
+
+def test_parser_rejects_oversize_unsupported_and_controlled_inputs():
+    with pytest.raises(ValueError, match="too large"):
+        parse_document("a.txt", "text/plain", b"x" * (MAX_INPUT_BYTES + 1))
+    with pytest.raises(ValueError, match="unsupported"):
+        parse_document("a.exe", "application/octet-stream", b"MZ")
+    with pytest.raises(ValueError, match="control"):
+        chunk_text("safe\x00secret")
+    with pytest.raises(ValueError, match="filename"):
+        parse_document("../private.txt", "text/plain", b"x")
+
+
+def test_chunk_offsets_overlap_and_empty_pages_are_bounded():
+    text = "\n\n".join(f"Section {index}. Attendance policy applies." for index in range(100))
+    chunks = chunk_text(text)
+    assert len(chunks) > 1
+    assert chunks[0].start_char == 0
+    assert all(chunk.end_char > chunk.start_char for chunk in chunks)
+    assert all(
+        chunk.start_char < chunks[index - 1].end_char for index, chunk in enumerate(chunks) if index
+    )
+    assert all(text[c.start_char : c.end_char] == c.content for c in chunks)
+
+
+def pdf():
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for value in ("First", "", "Last"):
+        page = writer.add_blank_page(width=400, height=500)
+        if value:
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+            )
+            stream = DecodedStreamObject()
+            stream.set_data(f"BT /F1 12 Tf 50 100 Td ({value}) Tj ET".encode())
+            page[NameObject("/Contents")] = stream
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def test_ingestion_endpoint_preserves_pdf_evidence_without_provider(monkeypatch):
+    monkeypatch.setenv("AEVLO_AI_TOKEN", "x" * 32)
+    monkeypatch.delenv("OMNI_API_KEY", raising=False)
+    url = "/v1/knowledge/ingest"
+    payload = {
+        "filename": "test.pdf",
+        "mediaType": "application/pdf",
+        "data": base64.b64encode(pdf()).decode(),
+    }
+    with TestClient(create_app()) as client:
+        assert client.post(url, json=payload).status_code == 401
+        client.headers["authorization"] = "Bearer " + "x" * 32
+        response = client.post(url, json=payload)
+        assert response.status_code == 200
+        doc = response.json()
+        assert doc["pageCount"] == 3
+        assert [
+            (x["content"], x["metadata"]["page"], x["metadata"]["startChar"]) for x in doc["chunks"]
+        ] == [("First", 1, 0), ("Last", 3, 7)]
+        assert doc["contentHash"] == hashlib.sha256(b"First\n\nLast").hexdigest()
+        for invalid in (
+            {"filename": "x.txt"},
+            {"mediaType": "text/plain"},
+            {"data": "invalid!"},
+            {"extra": "private"},
+        ):
+            error = client.post(url, json={**payload, **invalid})
+            assert error.status_code == 422 and "private" not in error.text
+
+
+@pytest.mark.parametrize(
+    ("filename", "media", "content"),
+    [
+        ("a.pdf", "application/pdf", b"fake"),
+        ("a.txt", "text/plain", b"\x80"),
+        ("a.md", "application/pdf", b"not a PDF"),
+        ("a.exe", "text/plain", b"hello"),
+        ("a.txt", "text/plain", b"%PDF-1.4"),
+    ],
+)
+def test_file_type_and_bytes_must_agree(filename, media, content):
+    with pytest.raises(ValueError):
+        parse_document(filename, media, content)

@@ -11,7 +11,10 @@ import { getRoutineForUser } from "@/db/routines";
 import { saveAgentContinuation, getAgentContinuation, takeAgentContinuation, discardAgentContinuation, revokeAgentContinuations } from "@/db/agent-continuations";
 import { reserveAgentChatTurn, finishAgentChatTurn, failAgentChatTurn, cancelAgentChatTurn, updateAgentChatContext, getAgentExecutionChoice, getAgentActiveExecution, recordAgentChatExecution } from "@/db/agent-chat-history";
 import { assessAgentTask } from "@/lib/agent-task-assessment";
+import { readAgentMemory } from "@/db/agent-memories";
 import { loadAgentChatMemory } from "@/lib/agent-chat-memory";
+import { loadCheckpointContext } from "@/lib/chat-checkpoints";
+import { scheduleCheckpoint } from "./checkpoint";
 import { browserProviderConfigured, getBrowserSession, closeBrowserSession } from "@/lib/browser-runtime";
 import { loadBrowserTools } from "@/lib/browser-tools";
 import type { BrowserProvider } from "@/lib/browser-types";
@@ -43,7 +46,9 @@ export const POST = createAgentChatHandler({
   getCatalog: listToolCatalog,
   getTools: loadChatTools,
   assessTask: assessAgentTask,
+  loadProfile: readAgentMemory,
   loadMemory: loadAgentChatMemory,
+  loadCheckpoint: loadCheckpointContext,
   getExecutionChoice: getAgentExecutionChoice,
   getActiveExecution: getAgentActiveExecution,
   browserConfigured: browserProviderConfigured,
@@ -70,7 +75,8 @@ export const POST = createAgentChatHandler({
   revokeContinuations: revokeAgentContinuations,
   reserveHistory: reserveAgentChatTurn,
   recordExecution: recordAgentChatExecution,
-  finishHistory: finishAgentChatTurn,
+  finishHistory: (email, agentId, requestId, reply, now, database, continuation) =>
+    finishAgentChatTurn(email, agentId, requestId, reply, now, database, continuation, head => scheduleCheckpoint(email, agentId, head)),
   failHistory: failAgentChatTurn,
   cancelHistory: cancelAgentChatTurn,
   updateHistory: updateAgentChatContext,

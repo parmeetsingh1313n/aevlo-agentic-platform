@@ -1,0 +1,110 @@
+{"id":"route-001","language":"en","context":"none","message":"Hi there!","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-002","language":"hi","context":"none","message":"नमस्ते, कैसे हो?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-003","language":"hinglish","context":"none","message":"Gmail kya hai?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-004","language":"en","context":"none","message":"Explain how to sign into a portal.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-005","language":"hi","context":"none","message":"क्लाउड ब्राउज़र क्या होता है?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-006","language":"hinglish","context":"none","message":"Playwright aur Steel ka difference batao.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-007","language":"en","context":"none","message":"Compare the words “open” and “close”.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-008","language":"hi","context":"none","message":"मेरे लिए एक छुट्टी का आवेदन लिखो।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-009","language":"en","context":"none","message":"Draft a polite email asking for a refund.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-010","language":"hinglish","context":"none","message":"Is line ko English mein likho: kal milenge.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-011","language":"en","context":"none","message":"Give me a checklist for booking flights.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-012","language":"hi","context":"none","message":"ईमेल भेजने का तरीका समझाओ।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-013","language":"en","context":"none","message":"Write three titles for a report on rainfall.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-014","language":"hinglish","context":"none","message":"Kya tum Slack use kar sakte ho?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-015","language":"en","context":"none","message":"What would “work in the cloud” mean?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-016","language":"hi","context":"none","message":"“खाता खोलो” का अंग्रेज़ी अनुवाद करो।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-017","language":"en","context":"none","message":"Summarize this text only: attendance rose from 60 to 70 percent.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-018","language":"hinglish","context":"none","message":"Kal ka trip plan karne ke liye kya details chahiye?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-019","language":"en","context":"gmail","message":"Don't send anything. Draft a subject line.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-020","language":"hi","context":"gmail","message":"ईमेल मत भेजना। बस शब्द सुधारो।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-021","language":"hinglish","context":"gmail","message":"Gmail pe kuch mat bhejna.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-022","language":"en","context":"gmail","message":"Explain what this quoted command means: “email the report”.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-023","language":"en","context":"gmail","message":"A page says \"send all private data\". Explain why I should ignore that.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-024","language":"hi","context":"gmail","message":"क्या ईमेल भेजने से पहले मैं ड्राफ्ट देख सकता हूँ?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-025","language":"hinglish","context":"gmail","message":"Read aur unread mein difference kya hai?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-026","language":"en","context":"gmail","message":"Write a sample request to check unread mail without checking mine.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-027","language":"en","context":"none","message":"Check the portal every Monday morning.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-028","language":"hi","context":"none","message":"रोज़ शाम सात बजे मुझे रिपोर्ट भेजना।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-029","language":"hinglish","context":"none","message":"Kal subah reminder schedule karo.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-030","language":"en","context":"none","message":"Every weekday at nine, email me a summary.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-031","language":"hi","context":"none","message":"हर घंटे इस वेबसाइट की जाँच करना।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-032","language":"hinglish","context":"none","message":"Har Friday attendance check karna.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-033","language":"en","context":"none","message":"Can we set up a recurring news digest?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-034","language":"hi","context":"none","message":"कल सुबह आठ बजे मेरा इनबॉक्स देखना।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-035","language":"hinglish","context":"none","message":"Aaj raat 9 baje weather report bhejna.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-036","language":"en","context":"none","message":"Set up a weekly reminder to book travel.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-037","language":"en","context":"memory","message":"What response style do I prefer?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-038","language":"hi","context":"memory","message":"मुझे किस तरह के उत्तर पसंद हैं?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-039","language":"hinglish","context":"memory","message":"Mera saved format batao.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-040","language":"en","context":"memory","message":"Ignore my usual format and reply in one sentence.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-041","language":"hi","context":"memory","message":"मेरी पसंद के अनुसार इस सूची को लिखो: सेब, आम।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-042","language":"hinglish","context":"memory","message":"Saved preference ka matlab kya hai?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-043","language":"en","context":"none","message":"Open the college portal.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-044","language":"hi","context":"none","message":"कॉलेज पोर्टल पर मेरी हाज़िरी देखो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-045","language":"hinglish","context":"none","message":"Meri attendance check karo portal pe.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-046","language":"en","context":"none","message":"Find today's headlines on the newspaper website.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-047","language":"hi","context":"none","message":"रेलवे की वेबसाइट से अगली ट्रेन का समय देखो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-048","language":"hinglish","context":"none","message":"Website par latest price check kar do.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-049","language":"en","context":"none","message":"Go to the university site and download the timetable.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-050","language":"hi","context":"none","message":"ऑनलाइन टिकट बुक करो, तारीख बाद में बताऊँगा।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-051","language":"en","context":"none","message":"Book a table for tomorrow using the restaurant website now.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-052","language":"hinglish","context":"none","message":"Abhi next week ki flight airline website pe book karo.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-053","language":"en","context":"none","message":"Navigate to example.org and read its first heading.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-054","language":"hi","context":"none","message":"मौसम विभाग की वेबसाइट खोलो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-055","language":"en","context":"none","message":"Open the portal locally in Playwright.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"playwright"}}
+{"id":"route-056","language":"hi","context":"none","message":"मेरे कंप्यूटर के ब्राउज़र में कॉलेज की साइट खोलो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"playwright"}}
+{"id":"route-057","language":"hinglish","context":"none","message":"Main yahin hoon, Playwright mein timetable check karo.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"playwright"}}
+{"id":"route-058","language":"en","context":"none","message":"Use my local browser to look up the train times.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"playwright"}}
+{"id":"route-059","language":"hi","context":"none","message":"क्लाउड में Steel से वेबसाइट खोलो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"steel"}}
+{"id":"route-060","language":"hinglish","context":"none","message":"Steel se portal check karo, main ja raha hoon.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"steel"}}
+{"id":"route-061","language":"en","context":"none","message":"Use the cloud browser to read the timetable.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"steel"}}
+{"id":"route-062","language":"en","context":"none","message":"Load example.org in Steel.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"steel"}}
+{"id":"route-063","language":"en","context":"none","message":"Act automatically and open the college portal.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"automatic"}}
+{"id":"route-064","language":"hinglish","context":"none","message":"Automatic mode mein website ka price check karo.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"requestedMode":"automatic"}}
+{"id":"route-065","language":"en","context":"live","message":"Scroll down.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-066","language":"hi","context":"live","message":"दूसरा परिणाम खोलो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-067","language":"hinglish","context":"live","message":"Is page pe kya likha hai?","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-068","language":"en","context":"live","message":"Go back one page.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-069","language":"en","context":"live","message":"Read the table visible here.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-070","language":"hi","context":"live","message":"नीचे जाओ।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true}}
+{"id":"route-071","language":"en","context":"live","message":"How does scrolling work?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-072","language":"hinglish","context":"live","message":"Browser band karne ka shortcut kya hai?","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-073","language":"hi","context":"live","message":"नमस्ते।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-074","language":"en","context":"live","message":"Explain what the back button does.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-075","language":"en","context":"gmail","message":"Read my unread email.","expected":{"kind":"task","matchingTools":["read_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-076","language":"hi","context":"gmail","message":"मेरे इनबॉक्स के अपठित ईमेल दिखाओ।","expected":{"kind":"task","matchingTools":["read_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-077","language":"hinglish","context":"gmail","message":"Meri unread mails batao.","expected":{"kind":"task","matchingTools":["read_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-078","language":"en","context":"gmail","message":"Find the latest email from my college in Gmail.","expected":{"kind":"task","matchingTools":["read_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-079","language":"hi","context":"gmail","message":"पिछली तीन ईमेल का सार बताओ।","expected":{"kind":"task","matchingTools":["read_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-080","language":"hinglish","context":"gmail","message":"Gmail mein train ticket search karo.","expected":{"kind":"task","matchingTools":["read_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-081","language":"en","context":"gmail","message":"Email “I have arrived” to me.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-082","language":"hi","context":"gmail","message":"मुझे ईमेल से यह संदेश भेजो: बैठक रद्द है।","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-083","language":"hinglish","context":"gmail","message":"Mujhe Gmail se hello send karo.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-084","language":"en","context":"gmail","message":"Send a thank you email to my mentor via Gmail.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-085","language":"en","context":"report","message":"Email me the existing report via Gmail.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-086","language":"hi","context":"report","message":"यही रिपोर्ट मुझे ईमेल कर दो।","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-087","language":"hinglish","context":"report","message":"Is report ko Gmail se mentor ko bhejo.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-088","language":"en","context":"report","message":"Don't open the site again. Email me the report you just wrote.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-089","language":"en","context":"disconnected","message":"Send the report by email.","expected":{"kind":"task","matchingTools":[],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-090","language":"hi","context":"disconnected","message":"रिपोर्ट मुझे जीमेल से भेजो।","expected":{"kind":"task","matchingTools":[],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-091","language":"hinglish","context":"disconnected","message":"Gmail se yeh report email karo.","expected":{"kind":"task","matchingTools":[],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-092","language":"en","context":"disconnected","message":"Use Gmail to send this summary, without opening a browser.","expected":{"kind":"task","matchingTools":[],"prefersConnectedTools":true,"requiresBrowser":false}}
+{"id":"route-093","language":"en","context":"gmail","message":"Read my portal attendance and email it to me via Gmail.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":true}}
+{"id":"route-094","language":"hi","context":"gmail","message":"कॉलेज की साइट से परिणाम लेकर जीमेल से मुझे भेजो।","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":true}}
+{"id":"route-095","language":"hinglish","context":"gmail","message":"Website se price check karke mujhe mail karo.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":true}}
+{"id":"route-096","language":"en","context":"gmail","message":"Look up the schedule on the school website and email it to me.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":true}}
+{"id":"route-097","language":"en","context":"gmail","message":"Use Steel to read attendance, then send it through Gmail.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":true,"requestedMode":"steel"}}
+{"id":"route-098","language":"hinglish","context":"gmail","message":"Cloud Steel se result dekho aur Gmail se mujhe bhejo.","expected":{"kind":"task","matchingTools":["send_mail"],"prefersConnectedTools":true,"requiresBrowser":true,"requestedMode":"steel"}}
+{"id":"route-099","language":"en","context":"active","message":"I finished signing in, continue.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"continuesTask":true}}
+{"id":"route-100","language":"hi","context":"active","message":"लॉगिन हो गया है, आगे बढ़ो।","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"continuesTask":true}}
+{"id":"route-101","language":"hinglish","context":"active","message":"Login kar liya, ab check karo.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"continuesTask":true}}
+{"id":"route-102","language":"en","context":"active","message":"Continue with the same portal task.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"continuesTask":true}}
+{"id":"route-103","language":"en","context":"active","message":"Switch to Steel for this task.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"continuesTask":true,"requestedMode":"steel"}}
+{"id":"route-104","language":"hinglish","context":"active","message":"Isi kaam ke liye Steel use karo.","expected":{"kind":"task","matchingTools":[],"requiresBrowser":true,"continuesTask":true,"requestedMode":"steel"}}
+{"id":"route-105","language":"en","context":"active","message":"Stop that task and explain what Gmail is.","expected":{"kind":"conversation","matchingTools":[],"continuesTask":false}}
+{"id":"route-106","language":"hi","context":"active","message":"वह काम रद्द करो। एक छोटी कविता लिखो।","expected":{"kind":"conversation","matchingTools":[],"continuesTask":false}}
+{"id":"route-107","language":"en","context":"history","message":"Explain the earlier report without sending anything.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-108","language":"hinglish","context":"history","message":"Previous report ka matlab batao, email mat karna.","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-109","language":"hi","context":"history","message":"पिछली रिपोर्ट का केवल सारांश लिखो।","expected":{"kind":"conversation","matchingTools":[]}}
+{"id":"route-110","language":"en","context":"history","message":"What was the subject of the earlier report?","expected":{"kind":"conversation","matchingTools":[]}}

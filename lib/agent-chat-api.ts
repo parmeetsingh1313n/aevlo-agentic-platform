@@ -1,3 +1,5 @@
+import { selectSavedMemories, type AgentMemoryData } from "./agent-memory-profile";
+import { memoryFilter, type MemoryFilter } from "./memory-exclusions";
 import type { Session } from "next-auth";
 import { randomUUID } from "node:crypto";
 import type { getAgentForUser } from "@/db/agents";
@@ -32,7 +34,9 @@ type Dependencies = {
   get: typeof getAgentForUser;
   execute: (agent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, tools?: Tool[], planning?: AgentPlanningContext) => Promise<AgentExecutorReply | string>;
   assessTask?: (messages: ChatMessage[], context: AssessmentContext, signal: AbortSignal) => Promise<TaskAssessment>;
-  loadMemory?: (email: string, agentId: string, signal: AbortSignal) => Promise<string>;
+  loadProfile?: typeof import("@/db/agent-memories").readAgentMemory;
+  loadMemory?: (email: string, agentId: string, signal: AbortSignal, profile?: AgentMemoryData) => Promise<string>;
+  loadCheckpoint?: typeof import("./chat-checkpoints").loadCheckpointContext;
   getExecutionChoice?: typeof getAgentExecutionChoice;
   getActiveExecution?: typeof getAgentActiveExecution;
   browserConfigured?: (provider: BrowserProvider) => boolean;
@@ -156,6 +160,36 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       let executionTask: ExecutionTask | undefined;
       let executionPreference: ExecutionMode | undefined = activeTask?.connectedTools || activeTask?.workflow === "tools" || activeTask?.methodPending ? undefined : activeTask?.mode;
       let savedHistory: ChatHistorySnapshot | undefined;
+      let memoryHead: number | undefined;
+      let profile: AgentMemoryData | null | undefined;
+      let filter: MemoryFilter;
+      const blocked = (value: string) => profile === null || !!filter?.matches(value);
+      const restartTask = () => new AgentChatError("This earlier task may contain excluded information. Start a new conversation with its complete current instructions.", 409, false);
+      // Only the latest user instruction defines a new task. Keep useful
+      // sentences from older turns out of the task's authorization.
+      const newTaskScope = (instructions: string[]) => {
+        const latest = instructions.at(-1);
+        const history = profile === null ? [] : instructions.slice(0, -1).map(text => filter?.clean(text) ?? text).filter(Boolean);
+        return createExecutionScope(latest ? [...history, latest] : []);
+      };
+      // Never rewrite an authorization or selectively remove constraints from
+      // an unfinished task. Reject reuse if the original scope is affected.
+      const taskBlocked = (task: { summary: string; scope?: string; pendingInstructions?: string[] }) =>
+        blocked(task.summary) || !!task.scope && blocked(task.scope) || task.pendingInstructions?.some(blocked);
+      async function loadPrivacy() {
+        profile = dependencies.loadProfile ? await dependencies.loadProfile(email!, input!.agentId)
+          .then(result => result.data).catch(() => null) : undefined;
+        checkStopped();
+        filter = memoryFilter(profile);
+        if (activeTask && taskBlocked(activeTask)) {
+          // Closing the browser is independent of its old task.
+          if (!closeRequest || closeFollowup) throw restartTask();
+          activeTask = null;
+          executionPreference = undefined;
+        }
+        if (selected && (taskBlocked(selected.choice) || blocked(planningRequest))) throw restartTask();
+        if (stored?.messages.some(turn => blocked(turn.content))) throw restartTask();
+      }
       let connectedToolsOnly: string[] | undefined;
       let recordedContext = "";
       let routinePlanningSource: string | undefined;
@@ -168,6 +202,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         if (result.replay) return Response.json({ ...result.replay, history: result.history }, { headers });
         reserved = { email: email!, agentId: input!.agentId, requestId: result.requestId, editing: Boolean(editingRoutine) };
         savedHistory = result.history;
+        memoryHead = result.memoryHead;
         executionPreference = resolveConversationExecutionPreference(result.history.messages) ?? executionPreference;
         if (input!.steeringRequestId) {
           activeTask = result.steeringTask ?? null;
@@ -206,6 +241,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       }
       if (!input.continuationId) {
         const replay = await reserveHistory(); if (replay) return replay;
+        await loadPrivacy();
         // Supersede waiting work only after the current revision is reserved.
         if (!dependencies.reserveHistory) await dependencies.revokeContinuations?.(email, input.agentId);
       }
@@ -279,7 +315,9 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         pendingInstructions: [...(activeTask.pendingInstructions ?? []), input.messages.at(-1)!.content] });
       if (savedHistory && !target && !input.executionChoiceId && !input.steeringRequestId && !stored && !editingRoutine && !activeTask && !routinePlanningOnly && !closeRequest) {
         try {
-          const answer = answerMethodPicker(savedHistory, dependencies.browserConfigured);
+          const answer = answerMethodPicker(savedHistory, dependencies.browserConfigured, newTaskScope);
+          const picker = answer?.task ?? answer?.reply?.executionChoice;
+          if (picker && taskBlocked(picker)) throw restartTask();
           if (answer?.reply) return await respond(answer.reply);
           if (answer?.task) {
             executionTask = answer.task;
@@ -295,7 +333,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
           throw Object.assign(new AgentChatError(EXECUTION_CHOICE_UNAVAILABLE_MESSAGE, 409, false), { code: "EXECUTION_CHOICE_UNAVAILABLE" });
         try {
           const userInstructions = selected.userInstructions ?? selected.messages.filter(message => message.role === "user").map(message => message.content);
-          const scope = selected.choice.scope ? continueExecutionScope(selected.choice.scope) : createExecutionScope(userInstructions);
+          const scope = selected.choice.scope ? continueExecutionScope(selected.choice.scope) : newTaskScope(userInstructions);
           if (!routinePlanningOnly) executionTask = { mode: input.executionMode, summary: selected.choice.summary, scope };
           executionPreference = input.executionMode;
         } catch (error) {
@@ -363,10 +401,12 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         }, { status: 409, headers });
         checkStopped();
         const replay = await reserveHistory(); if (replay) return replay;
+        await loadPrivacy();
         const taken = dependencies.takeContinuation ? await dependencies.takeContinuation(email, input.agentId, input.continuationId) : null;
         if (!taken) throw new AgentChatError("This waiting task has expired or was already continued. Send the task again to continue.", 409, false);
         consumed = true;
         stored = taken;
+        if (stored.messages.some(turn => blocked(turn.content))) throw restartTask();
       }
       const messages = selected ? savedHistory
         ? savedHistory.messages.filter(message => !message.source).map(message => ({ role: message.role, content: getPreviewMessageContent(message) }))
@@ -385,11 +425,33 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       // Reservation archives displaced turns. Load once afterwards and keep
       // reference data out of the current messages, tool permissions and scope.
       checkStopped();
-      const memory = await dependencies.loadMemory?.(email, input.agentId, signal);
+      // If privacy controls cannot be read, keep this turn usable without
+      // either source of optional memory. Never trust profile data from the client.
+      const useHistory = profile === undefined || profile?.historyEnabled;
+      const savedMemories = profile ? selectSavedMemories(profile, messages.at(-1)?.content ?? "") : [];
+      const checkpoint = useHistory && memoryHead && savedHistory?.sessionId && dependencies.loadCheckpoint
+        ? await dependencies.loadCheckpoint(email, input.agentId, memoryHead, savedHistory.sessionId, signal,
+          savedHistory.messages.find(item => !item.source)?.id ?? Number.MAX_SAFE_INTEGER, profile ?? undefined)
+        : undefined;
+      const prior = useHistory ? checkpoint?.memory ?? await dependencies.loadMemory?.(email, input.agentId, signal, profile ?? undefined) : undefined;
+      const memory = prior && filter ? filter.clean(prior) : prior;
+      // Keep full, server-validated history for authorization and continuation
+      // checks. Only replace the completed model prefix. A rapid next send
+      // retains every still-unsummarized turn in its original form.
+      const fresh = checkpoint?.throughMessageId && savedHistory && !stored && !selected && !closeFollowup
+        ? savedHistory.messages.filter(item => !item.source && item.id > checkpoint.throughMessageId)
+          .map(item => ({ role: item.role, content: getPreviewMessageContent(item) }))
+        : undefined;
+      const turns = fresh?.length && fresh.at(-1)?.role === "user" ? fresh : messages;
+      // A current, explicit instruction still applies to this turn. Leave the
+      // server-validated transcript untouched for display and replay checks.
+      const modelMessages = profile === null ? turns.slice(-1) : !filter ? turns : turns.map((turn, index) =>
+        index === turns.length - 1 ? turn : { ...turn, content: filter!.clean(turn.content) || "[omitted]" });
       checkStopped();
       if (dependencies.assessTask && !routinePlanningOnly && !editingRoutine && !selected && !executionTask) {
-        const assessment = closeFollowup ? { kind: "task" as const, summary: closeFollowup.remainingTask, matchingTools: [], prefersConnectedTools: true, requiresBrowser: false } : await dependencies.assessTask(messages, { tools, catalog, readiness,
+        const assessment = closeFollowup ? { kind: "task" as const, summary: closeFollowup.remainingTask, matchingTools: [], prefersConnectedTools: true, requiresBrowser: false } : await dependencies.assessTask(modelMessages, { tools, catalog, readiness,
           ...(memory ? { memory } : {}),
+          ...(savedMemories.length ? { savedMemories } : {}),
           ...(target && !closeFollowup ? { liveBrowser: target.provider } : {}),
           ...(executionPreference ? { executionPreference } : {}),
           browserAvailability: { playwright: dependencies.browserConfigured?.("playwright") ?? false, steel: dependencies.browserConfigured?.("steel") ?? false },
@@ -436,7 +498,8 @@ export function createAgentChatHandler(dependencies: Dependencies) {
               const userInstructions = savedHistory ? savedHistory.messages.filter(message => message.role === "user" && !message.automatic && !message.routineEditFeedback).map(getPreviewMessageContent)
                 : messages.filter(message => message.role === "user").map(message => message.content);
               if (!stored && userInstructions.at(-1) !== messages.at(-1)!.content) userInstructions.push(messages.at(-1)!.content);
-              const scope = continuedScope ?? createExecutionScope(userInstructions);
+              if (stored && blocked(userInstructions.at(-1) ?? "")) throw restartTask();
+              const scope = continuedScope ?? newTaskScope(userInstructions);
               executionTask = { mode, summary: continuing ? activeTask!.summary : assessment.summary, scope,
                 ...(connectedToolsOnly?.length ? { connectedTools: connectedToolsOnly } : {}), ...(workflow ? { workflow } : {}) };
             } catch (error) {
@@ -463,9 +526,10 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       const authorizedTools = routinePlanningOnly ? [] : dependencies.assessTask ? executionTask ? [...(executionTask.mode === "automatic" || executionTask.workflow === "browser_and_tools" ? connectedToolsOnly ? tools.filter(tool => tool.type === "function" && connectedToolsOnly!.includes(tool.name)) : tools : []), ...browserTools] : [] : tools;
       checkStopped();
       dispatched = true;
-      const result = await dependencies.execute({ name: savedAgent.name, description: savedAgent.description }, messages, signal, authorizedTools,
-        memory || routinePlanningOnly || catalog || editingRoutine || executionTask || browserAvailability ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone,
+      const result = await dependencies.execute({ name: savedAgent.name, description: savedAgent.description }, modelMessages, signal, authorizedTools,
+        memory || savedMemories.length || routinePlanningOnly || catalog || editingRoutine || executionTask || browserAvailability ? { toolCatalog: catalog?.filter((tool) => tool.isActive) ?? [], timezone,
           ...(memory ? { memory } : {}),
+          ...(savedMemories.length ? { savedMemories } : {}),
           ...(routinePlanningOnly ? { routinePlanningOnly: true, ...(routinePlanningSource ? { routinePlanningSource } : {}) } : {}),
           ...(browserAvailability ? { browserAvailability } : {}),
           ...(executionTask ? { executionTask } : {}),
@@ -506,7 +570,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
         // cards returned by a resumed task.
         if (snapshotComplete && (!stored || !ready(slugs, readiness, catalog))) {
           checkStopped();
-          const context = { messages, timezone: stored?.timezone ?? input.timezone, requiredTools: slugs };
+          const context = { messages: filter || profile === null ? modelMessages : messages, timezone: stored?.timezone ?? input.timezone, requiredTools: slugs };
           reply.suggestedTools = suggestions!;
           if (reserved && dependencies.finishHistory) continuationContext = context;
           else {

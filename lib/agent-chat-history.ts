@@ -24,8 +24,11 @@ export function isExecutionChoiceExpired(message: PreviewMessage, now = Date.now
 export type SavedChatMessage = PreviewMessage & { createdAt: string; executionPreference?: HistoricalExecutionMode; executionContext?: HistoricalExecutionTask; source?: { type: "routine"; runId: string; name: string } };
 export type ArchivedChatMessage = { id: number; role: "user" | "assistant"; content: string; createdAt: string; routineName: string | null };
 export type ChatArchivePage = { messages: ArchivedChatMessage[]; nextCursor: number | null };
+export type ChatSessionSummary = { id: string; title: string; updatedAt: string; hasArchive: boolean; summarizing: boolean };
+export type ChatSessionPage = { activeId: string; sessions: ChatSessionSummary[]; nextCursor: number | null; memoryReview?: boolean };
 export type ChatHistorySnapshot = {
   revision: string;
+  sessionId?: string;
   messages: SavedChatMessage[];
   pending: boolean;
   pendingRequestId?: string;
@@ -76,7 +79,8 @@ export function getFailedExecutionSelection(history: Pick<ChatHistorySnapshot, "
 export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
-  if (!isAgentId(item.revision) || !Array.isArray(item.messages) || item.messages.length > MAX_PREVIEW_MESSAGES ||
+  if (!isAgentId(item.revision) || item.sessionId !== undefined && !isAgentId(item.sessionId) ||
+    !Array.isArray(item.messages) || item.messages.length > MAX_PREVIEW_MESSAGES ||
     typeof item.pending !== "boolean" || typeof item.error !== "string" || item.error.length > 1000 || typeof item.retryable !== "boolean" ||
     item.editRoutineId !== undefined && !isAgentId(item.editRoutineId) ||
     item.pendingRequestId !== undefined && (!item.pending || !isAgentId(item.pendingRequestId))) return null;
@@ -133,6 +137,7 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
   const waitingForTools = item.waitingForTools === undefined ? undefined : parseAgentContinuation(item.waitingForTools, [...messages].reverse().find((m) => !m.source)?.suggestedTools);
   if (waitingForTools === null || waitingForTools && (item.pending || item.editRoutineId || item.error)) return null;
   return { revision: item.revision, messages, pending: item.pending, error: item.error, retryable: item.retryable,
+    ...(isAgentId(item.sessionId) ? { sessionId: item.sessionId } : {}),
     ...(item.pendingRequestId ? { pendingRequestId: item.pendingRequestId as string } : {}),
     ...(item.editRoutineId ? { editRoutineId: item.editRoutineId as string } : {}), ...(waitingForTools ? { waitingForTools } : {}) };
 }

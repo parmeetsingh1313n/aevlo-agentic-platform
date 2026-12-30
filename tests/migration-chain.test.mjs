@@ -43,7 +43,7 @@ test("the fresh-database migration journal includes every checked-in SQL migrati
     "0006_normal_mercury", "0007_firecrawl_browser_sessions", "0008_steel_browser_sessions",
     "0009_quiet_kabuki", "0010_browser_session_cookies", "0011_browser_closure",
     "0012_routine_browser_checkpoints", "0013_website_monitors", "0014_agent_chat_archive",
-    "0015_browser_session_summaries",
+    "0015_browser_session_summaries", "0016_chat_sessions", "0017_agent_memory_profiles", "0018_agent_knowledge",
   ];
   const journal = JSON.parse(await readFile(new URL("meta/_journal.json", directory), "utf8"));
   assert.equal(journal.dialect, "postgresql");
@@ -65,4 +65,10 @@ test("the fresh-database migration journal includes every checked-in SQL migrati
   assert.match(migrations[14].sql.join("\n"), /CREATE TABLE "agentChatArchive"/);
   assert.match(migrations[14].sql.join("\n"), /CREATE TABLE "agentChatMemory"/);
   assert.match(migrations[15].sql.join("\n"), /CREATE TABLE "browserSessionSummaries"/);
+  assert.match(migrations[16].sql.join("\n"), /CREATE TABLE "agentChatCheckpoints"/);
+  assert.match(migrations[17].sql.join("\n"), /CREATE TABLE "agentMemoryProfiles"/);
+  assert.match(migrations[18].sql.join("\n"), /CREATE TABLE "agentKnowledgeDocuments"/);
+  assert.match(migrations[18].sql.join("\n"), /CREATE TABLE "agentKnowledgeChunks"/);
+  assert.match(migrations[16].sql.join("\n"), /ALTER TABLE "agentChatHistory" ADD COLUMN "sessionId"/);
+  assert.match(migrations[16].sql.join("\n"), /ALTER TABLE "agentChatArchive" ADD COLUMN "sessionId"/);
 });

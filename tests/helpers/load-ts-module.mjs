@@ -55,7 +55,8 @@ function load(filename) {
   };
   runInNewContext(compiled.outputText, {
     module: targetModule, exports: targetModule.exports, require: projectRequire,
-    process, console, URL, URLSearchParams, Request, Response, Headers, Buffer, setTimeout, clearTimeout,
+    process, console, URL, URLSearchParams, Request, Response, Headers, Buffer, setTimeout: (...args) => setTimeout(...args), clearTimeout: timer => clearTimeout(timer),
+    fetch: (...args) => globalThis.fetch(...args),
     AbortController, AbortSignal, TextDecoder, TextEncoder, Uint8Array, structuredClone, crypto: webcrypto,
   }, { filename });
   return targetModule.exports;

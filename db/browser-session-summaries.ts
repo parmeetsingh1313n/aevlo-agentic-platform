@@ -47,7 +47,7 @@ export async function finalizeBrowserSessionSummary(record: BrowserRecord, close
   const { userEmail, agentId, provider, closedSessionId: sessionId, startedAt } = record;
   if (!sessionId) return;
   const closeReason = record.closeReason ?? "unknown";
-  await lockHistory(userEmail, agentId, transaction);
+  const conversation = await lockHistory(userEmail, agentId, transaction);
   const [finished] = await transaction.insert(summaries).values({
     id: randomUUID(), userEmail, agentId, provider, sessionId, startedAt, closedAt, closeReason,
     summary: "The browser closed without a recorded task result.",
@@ -57,7 +57,7 @@ export async function finalizeBrowserSessionSummary(record: BrowserRecord, close
   }).returning({ id: summaries.id, summary: summaries.summary });
   if (!finished) return;
   const [archive] = await transaction.insert(agentChatArchive).values({
-    userEmail, agentId, role: "assistant", contextEligible: true, createdAt: closedAt,
+    userEmail, agentId, sessionId: conversation.sessionId, role: "assistant", contextEligible: true, createdAt: closedAt,
     content: `${browserNames[provider]} session ended ${closedAt.toISOString()} (${closeReason})\n${finished.summary}`,
   }).returning({ id: agentChatArchive.id });
   await transaction.update(summaries).set({ archiveId: archive.id })

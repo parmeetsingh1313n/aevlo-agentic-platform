@@ -1,12 +1,17 @@
 "use client";
-import { CalendarClock, Globe, PanelRight, PanelRightClose, Play, SquarePen } from "lucide-react";
+import { CalendarClock, Globe, PanelRight, PanelRightClose, Play, Plus } from "lucide-react";
 import styles from "./agent-space.module.css";
 import { useBrowser } from "./browser-provider";
 import { Button } from "@/components/ui/button";
 import type { AgentDraft } from "@/lib/agent-preview";
+import { MemoryManager } from "./memory-manager";
+import { KnowledgeManager } from "./knowledge-manager";
 import { AgentAvatar } from "./agent-avatar";
 export function ChatHeader({
   agent,
+  agentId,
+  memoryReview,
+  onMemoryReview,
   dirty,
   active,
   onToggle,
@@ -17,6 +22,9 @@ export function ChatHeader({
   wideChat = false,
 }: {
   agent: AgentDraft;
+  agentId?: string;
+  memoryReview?: boolean;
+  onMemoryReview?: (pending: boolean) => void;
   dirty: boolean;
   active: boolean;
   onToggle: () => void;
@@ -47,6 +55,9 @@ export function ChatHeader({
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        {agentId && <KnowledgeManager key={"knowledge-" + agentId} agentId={agentId} name={agent.name} />}
+        {agentId && <MemoryManager key={agentId} agentId={agentId} name={agent.name} className={styles.memoryButton}
+          pending={memoryReview} onReview={onMemoryReview} />}
         {browser && <Button variant="ghost" size="icon-lg" className={styles.browserLink} data-running={Boolean(live)} onClick={() => {
           if (live) browser.inspect(live);
           browser.setOpen(true);
@@ -63,7 +74,7 @@ export function ChatHeader({
           aria-label="New conversation"
           title="New conversation — earlier chats stay available as context and in History"
         >
-          <SquarePen />
+          <Plus />
         </Button>
         <Button
           variant="outline"

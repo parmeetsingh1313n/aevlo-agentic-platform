@@ -34,7 +34,20 @@ credentials*.json
 next-env.d.ts
 
 # local notes, editor settings, and assistant tooling
-/docs/
+/docs/*
+!/docs/ai/
+/docs/ai/*
+!/docs/ai/ROADMAP.md
+!/docs/ai/PROGRESS.md
+
+# Python AI service
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+/services/ai/.coverage
+/services/ai/.local/
 /.claude/
 /.firecrawl/
 /.impeccable/

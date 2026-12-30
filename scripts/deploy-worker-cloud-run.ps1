@@ -6,7 +6,7 @@ Preview the dedicated Aevlo worker deployment. Only -Deploy builds, pushes and d
 Requires Docker with linux/amd64 support and gcloud authenticated to the target project.
 Enable Cloud Run, Artifact Registry and Secret Manager, create the regional Docker
 repository and configure Docker authentication for REGION-docker.pkg.dev beforehand.
-Create a dedicated runtime service account and grant it access to the seven secrets
+Create a dedicated runtime service account and grant it access to the nine secrets
 named below. The deployer needs permission to push, deploy, allow public HTTPS and
 act as that account. Use a dedicated service because its environment and secret
 references are replaced. App configuration and Inngest registration are separate.
@@ -43,7 +43,8 @@ $image = "$Region-docker.pkg.dev/$ProjectId/$Repository/${Service}:$ImageTag"
 $account = "$ServiceAccountId@$ProjectId.iam.gserviceaccount.com"
 $secretNames = @(
     'DATABASE_URL', 'INNGEST_EVENT_KEY', 'INNGEST_SIGNING_KEY', 'OMNI_API_KEY',
-    'STEEL_API_KEY', 'COMPOSIO_API_KEY', 'BROWSER_SESSION_ENCRYPTION_KEY'
+    'STEEL_API_KEY', 'COMPOSIO_API_KEY', 'BROWSER_SESSION_ENCRYPTION_KEY',
+    'AI_SERVICE_URL', 'AEVLO_AI_TOKEN'
 )
 $references = ($secretNames | ForEach-Object { "$_=${_}:$SecretVersion" }) -join ','
 $settings = 'AEVLO_INNGEST_OWNER=worker,AEVLO_WORKER_SCHEDULE=compact,INNGEST_DEV=0,BROWSER_LOCAL_ENABLED=0'

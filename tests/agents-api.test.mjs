@@ -9,6 +9,12 @@ const { getAgentAvatarUrl } = loadModule("lib/workspace-ui.ts");
 
 const session = { user: { email: "owner@example.test", name: "Workspace Owner" } };
 const plain = (value) => JSON.parse(JSON.stringify(value));
+const starters = [
+  { title: "Compare sources", prompt: "Compare the evidence from my two sources and explain where their conclusions differ." },
+  { title: "Prepare my research plan", prompt: "Help me plan my investigation. Ask about my research question and suggest credible sources." },
+  { title: "Review the evidence", prompt: "Review the evidence behind my claims and highlight gaps to address before publication." },
+];
+const generateStarters = async () => ({ source: "model", starters });
 
 function details(overrides = {}) {
   return {
@@ -20,20 +26,24 @@ function details(overrides = {}) {
   };
 }
 
-function request(body) {
+function request(body, signal) {
   return new Request("http://localhost/api/agent", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(body), signal,
   });
 }
 
-function workspace(initialSession = session) {
+function workspace(initialSession = session, generate = generateStarters) {
   let currentSession = initialSession;
   const saved = new Map();
-  const calls = { create: [], list: [] };
+  const calls = { create: [], list: [], generate: [] };
   const handlers = createAgentHandlers({
     getSession: async () => currentSession,
+    generateStarters: async (details, signal) => {
+      calls.generate.push(plain(details));
+      return generate(details, signal);
+    },
     create: async (input, owner) => {
       calls.create.push({ input: plain(input), owner: plain(owner) });
       const email = owner.email.toLowerCase();
@@ -69,6 +79,7 @@ test("anonymous and email-less sessions cannot list, parse, or save agents", asy
     assert.equal(write.headers.get("Cache-Control"), "no-store");
     assert.equal(parse.mock.callCount(), 0);
     assert.equal(calls.create.length, 0);
+    assert.equal(calls.generate.length, 0);
     assert.equal(calls.list.length, 0);
     assert.deepEqual(Object.keys(await read.json()), ["error"]);
     assert.deepEqual(Object.keys(await write.json()), ["error"]);
@@ -93,7 +104,9 @@ test("creation uses the session owner and validated fields, then safely replays 
   assert.equal(first.status, 201);
   assert.equal(first.headers.get("Cache-Control"), "no-store");
   const result = await first.json();
-  assert.deepEqual(Object.keys(result).sort(), ["agent", "message"]);
+  assert.deepEqual(Object.keys(result).sort(), ["agent", "message", "starters"]);
+  assert.deepEqual(result.starters, starters);
+  assert.deepEqual(store.calls.generate, [{ name: "Research Assistant", description: "Check the sources before answering." }]);
   assert.equal(result.agent.agentId, agentId);
   assert.equal(result.agent.name, "Research Assistant");
   assert.equal(result.agent.description, "Check the sources before answering.");
@@ -121,6 +134,37 @@ test("creation uses the session owner and validated fields, then safely replays 
   const otherOwner = await store.handlers.POST(request(incoming));
   assert.equal(otherOwner.status, 409);
   assert.ok(!JSON.stringify(await otherOwner.json()).includes("owner@example.test"));
+});
+
+test("no creation writes occur until three validated model starters are ready", async () => {
+  const started = Promise.withResolvers();
+  const generation = Promise.withResolvers();
+  const store = workspace(session, () => { started.resolve(); return generation.promise; });
+  const pending = store.handlers.POST(request(details({ name: "Agent", description: null, starters })));
+  await started.promise;
+  assert.deepEqual(store.calls.generate, [{ name: "Agent", description: "" }]);
+  assert.equal(store.calls.create.length, 0);
+  generation.resolve({ source: "model", starters });
+  assert.equal((await pending).status, 201);
+  assert.equal(store.calls.create.length, 1);
+});
+
+test("model, malformed output and cancellation failures cannot create an agent", async () => {
+  for (const generate of [
+    async () => { throw new Error("private provider error"); },
+    async () => ({ source: "model", starters: starters.slice(1) }),
+    async () => ({ source: "fallback", starters }),
+  ]) {
+    const store = workspace(session, generate);
+    const failed = await store.handlers.POST(request(details({ starters })));
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), { error: "Unable to create agent due to a problem with Aevlo AI. Please try again." });
+    assert.equal(store.calls.create.length, 0);
+  }
+  const controller = new AbortController();
+  const cancelled = workspace(session, async () => { controller.abort(); return generateStarters(); });
+  assert.equal((await cancelled.handlers.POST(request(details(), controller.signal))).status, 499);
+  assert.equal(cancelled.calls.create.length, 0);
 });
 
 test("the authenticated list returns a direct no-store array for the session email", async () => {
@@ -227,6 +271,7 @@ test("database and session failures produce sanitized 500 responses and static l
   t.mock.method(console, "error", (...args) => { logged.push(args.map(String).join(" ")); });
   const failing = createAgentHandlers({
     getSession: async () => session,
+    generateStarters,
     create: async () => { throw new Error(privateDetail); },
     list: async () => { throw new Error(privateDetail); },
   });

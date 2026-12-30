@@ -14,6 +14,36 @@ const message = (id, role, text, extra = {}) => ({ id, role, text, example: fals
 const history = (messages = [], extra = {}) => ({ revision, messages, pending: false, error: "", retryable: true, ...extra });
 const flush = async () => { await setImmediate(); await setImmediate(); };
 
+test("session selection fences a delayed history poll and prevents overlapping writes", async () => {
+  const poll = Promise.withResolvers(), change = Promise.withResolvers();
+  const prior = history([], { sessionId: revision });
+  const next = history([], { revision: nextRevision, sessionId: runId });
+  let calls = 0;
+  const session = createAgentChatSession(agentId, async (_url, options) => {
+    calls++;
+    if (calls === 1) return Response.json({ history: prior });
+    if (calls === 2) return poll.promise;
+    assert.equal(options.method, "PATCH");
+    assert.deepEqual(JSON.parse(options.body), { agentId, expectedRevision: revision, resumeSessionId: runId });
+    return change.promise;
+  }, true);
+  await session.loadHistory();
+  const oldRead = session.loadHistory(true);
+  const switchRequest = session.switchSession(runId);
+  assert.equal(session.getSnapshot().historyLoading, true);
+  assert.equal(await session.switchSession(runId), false);
+  assert.equal(await session.newSession(), false);
+  assert.equal(session.send("Wait until the correct session loads."), false);
+  change.resolve(Response.json({ history: next }));
+  assert.equal(await switchRequest, true);
+  poll.resolve(Response.json({ history: prior }));
+  assert.equal(await oldRead, false);
+  assert.equal(session.getSnapshot().sessionId, runId);
+  assert.equal(session.getSnapshot().revision, nextRevision);
+  assert.equal(session.getSnapshot().historyLoading, false);
+  assert.equal(calls, 3);
+});
+
 test("persistent session blocks dispatch until owned history finishes loading", async () => {
   let resolve;
   const requests = [];

@@ -3,7 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node --require ./scripts/development-env.cjs ./node_modules/next/dist/bin/next dev",
+    "dev": "node --require ./scripts/development-env.cjs ./scripts/dev.mjs",
+    "ai:setup": "node scripts/ai-uv.mjs sync --locked",
+    "ai:serve": "node --require ./scripts/development-env.cjs scripts/ai-uv.mjs run --locked uvicorn app.main:app --host 127.0.0.1 --port 8042 --no-access-log",
+    "ai:test": "node scripts/ai-uv.mjs run --locked pytest -q",
+    "ai:eval": "node scripts/ai-uv.mjs run --locked python -m evals.run",
+    "ai:lint": "node scripts/ai-uv.mjs run --locked ruff check .",
+    "ai:smoke": "node scripts/smoke-ai.mjs",
     "build": "next build",
     "build:worker": "node scripts/build-worker.mjs",
     "start:worker": "node build/worker/index.mjs",
@@ -27,7 +33,11 @@
     "inngest:dev": "npx --yes inngest-cli@latest dev --host 127.0.0.1 --no-discovery --persist -u http://localhost:3000/api/inngest",
     "db:migrate:website-monitors": "node --require ./scripts/development-env.cjs scripts/apply-website-monitors-schema.mjs",
     "db:migrate:chat-history": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs",
-    "db:migrate:browser-summaries": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --browser-summaries"
+    "db:migrate:browser-summaries": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --browser-summaries",
+    "db:migrate:chat-sessions": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --chat-sessions",
+    "db:migrate:agent-memory": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --agent-memory",
+    "db:migrate:knowledge": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --knowledge",
+    "db:migrate:knowledge-vectors": "node --require ./scripts/development-env.cjs scripts/apply-chat-history-schema.mjs --knowledge-vectors"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -70,6 +80,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.3.14",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/node": "^20.14.10",
     "@types/react": "^19.0.10",

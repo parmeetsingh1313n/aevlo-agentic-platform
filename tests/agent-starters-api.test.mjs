@@ -6,9 +6,9 @@ const agentId = "6d1e14a9-a5f4-46ea-bb9b-027f15721bc2";
 const otherId = "3d5f01a9-a5f4-46ea-bb9b-027f15721bc2";
 const stored = { agentId, userEmail: "owner@example.test", name: "GLA Attendance", description: "Read my university attendance." };
 const starters = [
-  { title: "Check attendance", prompt: "Check my attendance by course." },
-  { title: "Create a routine", prompt: "Help me schedule attendance checks." },
-  { title: "Understand my report", prompt: "Explain my attendance report." },
+  { title: "Check attendance", prompt: "Check my attendance by course and show the missing classes." },
+  { title: "Create a routine", prompt: "Help me schedule attendance checks. Ask for my preferred timing." },
+  { title: "Understand my report", prompt: "Explain my attendance report and point out low attendance." },
 ];
 function request(body, signal) {
   return new Request("https://app.example.test/api/agent/starters", {
@@ -57,19 +57,22 @@ test("anonymous, malformed and unavailable-agent requests do not generate sugges
   assert.equal((await fixture({ getSession: async () => ({ user: { email: "other@example.test" } }), generate: noModel }).post(request({ agentId }))).status, 404);
 });
 
-test("generic saved agents and provider failures still return safe default suggestions", async () => {
-  const { DEFAULT_AGENT_STARTERS } = loadModule("lib/agent-starters.ts");
-  const expected = { starters: JSON.parse(JSON.stringify(DEFAULT_AGENT_STARTERS)), source: "fallback" };
+test("all saved agents request model starters and failures return retryable errors", async () => {
   const generic = fixture({ get: async () => ({ ...stored, name: "Agent", description: null }),
-    generate: async () => { throw new Error("Generic agents must skip generation."); } });
-  assert.deepEqual(await (await generic.post(request({ agentId }))).json(), expected);
-  const failed = fixture({ generate: async () => { throw new Error("private-provider-content"); } });
-  const response = await failed.post(request({ agentId }));
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), expected);
-  const unavailable = fixture({ generate: async () => expected });
-  assert.deepEqual(await (await unavailable.post(request({ agentId }))).json(), expected,
-    "Provider fallback must preserve the established default composer prompts.");
+    generate: async details => {
+      assert.deepEqual({ ...details }, { name: "Agent", description: "" });
+      return { starters, source: "model" };
+    } });
+  assert.deepEqual(await (await generic.post(request({ agentId }))).json(), { starters, source: "model" });
+  for (const generate of [
+    async () => { throw new Error("private-provider-content"); },
+    async () => ({ starters, source: "fallback" }),
+    async () => ({ starters: starters.slice(0, 2), source: "model" }),
+  ]) {
+    const response = await fixture({ generate }).post(request({ agentId }));
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "Aevlo AI couldn’t prepare conversation starters." });
+  }
 });
 
 test("request cancellation returns a stopped response and cannot turn into successful starters", async () => {

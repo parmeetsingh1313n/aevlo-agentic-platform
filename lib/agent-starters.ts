@@ -1,17 +1,8 @@
 export type AgentStarter = { title: string; prompt: string };
 export type AgentStarterDetails = { name: string; description: string };
 
-export const DEFAULT_AGENT_STARTERS: AgentStarter[] = [
-  { title: "Plan my day", prompt: "Help me turn today’s priorities into a practical plan." },
-  { title: "Make a clear brief", prompt: "Help me turn these notes into a concise brief:\n\n" },
-  { title: "Explore an idea", prompt: "Help me explore an idea and identify the best next step." },
-];
-
-export function hasAgentStarterContext({ name, description }: AgentStarterDetails): boolean {
-  if (description.trim()) return true;
-  const normalized = name.trim().toLowerCase().replace(/\s+/g, " ");
-  return Boolean(normalized) && !/^(?:(?:new|my|ai|untitled|test) )?(?:agent|assistant)(?:[\s#-]*\d+)?$/.test(normalized);
-}
+export const starterCreationError = "Unable to create agent due to a problem with Aevlo AI. Please try again.";
+export const starterLoadError = "Aevlo AI couldn’t prepare conversation starters.";
 
 export function agentStarterSignature({ name, description }: AgentStarterDetails): string {
   return JSON.stringify([name.trim(), description.trim()]);
@@ -23,16 +14,26 @@ export function parseAgentStarters(value: unknown): AgentStarter[] | null {
   const starters: AgentStarter[] = [];
   const titles = new Set<string>();
   const prompts = new Set<string>();
-  const normalize = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
+  const normalize = (text: string) => text.toLowerCase().replace(/[\p{P}\s]+/gu, " ").trim();
   for (const item of value) {
-    if (!item || typeof item !== "object" || typeof item.title !== "string" || typeof item.prompt !== "string") return null;
+    if (!item || typeof item !== "object" || Object.keys(item).length !== 2 || typeof item.title !== "string" || typeof item.prompt !== "string") return null;
     const title = item.title.trim();
-    const prompt = item.prompt.trimStart();
-    if (!title || title.length > 64 || /[\r\n]/.test(title) || !prompt.trim() || prompt.length > 600 ||
-      titles.has(normalize(title)) || prompts.has(normalize(prompt))) return null;
-    titles.add(normalize(title));
-    prompts.add(normalize(prompt));
+    const prompt = item.prompt.trim();
+    // Cosmetic edits such as "Plan my garden" and "Plan a garden" do not
+    // give the user a new action. Apply the same check to local cache reads.
+    const label = normalize(title).split(" ").filter(word => !/^(a|an|the|my|our|your)$/.test(word)).join(" ");
+    const message = normalize(prompt);
+    if (!label || title.length > 56 || /[\r\n]/.test(title) || message.length < 40 || prompt.length > 600 ||
+      /^(plan day|make clear brief|explore idea)$/.test(label) ||
+      normalize(title) === message || titles.has(label) || prompts.has(message)) return null;
+    titles.add(label);
+    prompts.add(message);
     starters.push({ title, prompt });
   }
   return starters;
+}
+
+export function parseGeneratedStarters(result: unknown) {
+  if (!result || typeof result !== "object" || !("source" in result) || result.source !== "model" || !("starters" in result)) return null;
+  return parseAgentStarters(result.starters);
 }

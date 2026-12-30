@@ -6,6 +6,8 @@ import { getAgentApiKey, getAgentModelConfig, type AgentModelConfig } from "@/li
 import { createModelRetryFetch } from "@/lib/model-request-retry";
 import { MAX_AGENT_MEMORY_LENGTH, redactConversationDetails } from "./agent-memory-context";
 import { MAX_CHAT_HISTORY_LENGTH, MAX_PREVIEW_MESSAGES } from "./agent-preview";
+import type { AgentMemoryData } from "./agent-memory-profile";
+import { memoryFilter } from "./memory-exclusions";
 
 const MAX_SUMMARY_LENGTH = 9_000;
 const MAX_SUMMARY_TOKENS = 2_200;
@@ -61,9 +63,12 @@ export async function summarizeArchivedConversation(previous: string, messages: 
 export function createAgentChatMemoryLoader(options: {
   repository: MemoryRepository;
   summarize?: (previous: string, messages: MemoryMessage[], signal: AbortSignal) => Promise<string>;
-}): (email: string, agentId: string, signal: AbortSignal) => Promise<string> {
-  return async (email, agentId, signal) => {
+}): (email: string, agentId: string, signal: AbortSignal, profile?: AgentMemoryData) => Promise<string> {
+  return async (email, agentId, signal, profile) => {
     const { repository, summarize = summarizeArchivedConversation } = options;
+    const filter = memoryFilter(profile);
+    const clean = (text: string) => redactConversationDetails(filter?.clean(text) ?? text);
+    const browser = (value?: string | null) => value && filter ? filter.clean(value) : value;
     signal.throwIfAborted();
     let state = await repository.readState(email, agentId);
     signal.throwIfAborted();
@@ -74,22 +79,22 @@ export function createAgentChatMemoryLoader(options: {
     let batchLength = 0;
     for (const message of candidates) {
       if (batch.length === MAX_PREVIEW_MESSAGES || batchLength + message.content.length > MAX_CHAT_HISTORY_LENGTH) break;
-      batch.push({ ...message, content: redactConversationDetails(message.content) });
+      batch.push({ ...message, content: clean(message.content) || "[omitted]" });
       batchLength += message.content.length;
     }
-    const previous = state ? redactConversationDetails(state.summary) : "";
+    const previous = state ? clean(state.summary) : "";
     const excerpt = formatMemory(previous, batch);
     // Most requests need no extra model call. Summarize at most one whole
     // active window per turn, only once the verbatim history no longer fits.
     if (!hasMore && batch.length === candidates.length && excerpt.length <= MAX_AGENT_MEMORY_LENGTH) {
-      return state?.latestBrowser ? formatMemory(previous, batch, true, state.latestBrowser) : excerpt;
+      return state?.latestBrowser ? formatMemory(previous, batch, true, browser(state.latestBrowser)) : excerpt;
     }
     if (batch.length) {
       try {
-        const summary = redactConversationDetails(await summarize(previous, batch, signal));
+        const summary = clean(await summarize(previous, batch, signal));
         signal.throwIfAborted();
         if (!summary || summary.length > MAX_SUMMARY_LENGTH) throw new Error("Invalid conversation summary.");
-        const next = { throughId: batch.at(-1)!.id, summary: retainBrowserResult(summary, previous, batch, state?.latestBrowser) };
+        const next = { throughId: batch.at(-1)!.id, summary: retainBrowserResult(summary, previous, batch, browser(state?.latestBrowser)) };
         const saved = await repository.save(email, agentId, state?.throughId ?? null, next);
         state = saved ? { ...next, latestBrowser: state?.latestBrowser } : await repository.readState(email, agentId);
       } catch {
@@ -100,10 +105,10 @@ export function createAgentChatMemoryLoader(options: {
     }
     signal.throwIfAborted();
     const recent = hasMore || batch.length !== candidates.length
-      ? (await repository.readRecent(email, agentId)).map(row => ({ ...row, content: redactConversationDetails(row.content) }))
+      ? (await repository.readRecent(email, agentId)).map(row => ({ ...row, content: clean(row.content) }))
       : batch;
     signal.throwIfAborted();
-    return formatMemory(state ? redactConversationDetails(state.summary) : "", recent, true, state?.latestBrowser);
+    return formatMemory(state ? clean(state.summary) : "", recent, true, browser(state?.latestBrowser));
   };
 }
 

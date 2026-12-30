@@ -1,0 +1,86 @@
+.bar {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  background: color-mix(in srgb, var(--muted) 55%, var(--background));
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.strip {
+  display: flex;
+  flex: 1;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: min(16rem, 60cqi);
+  padding-inline-end: .375rem;
+  border-inline-end: 1px solid var(--border);
+}
+.tab[data-current="true"] {
+  box-shadow: inset 0 2px var(--primary);
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 550;
+}
+.label {
+  min-height: 2.625rem;
+  min-width: 0;
+  padding: .5rem .5rem .5rem 1rem;
+  font-size: .8125rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+.close, .history {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.close {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: .375rem;
+  color: var(--muted-foreground);
+}
+.history { width: 2.875rem; border-inline-start: 1px solid var(--border); }
+.bar button:focus-visible, .historyList button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+.bar button:enabled, .historyList button:enabled { cursor: pointer; }
+.tab:hover, .history:hover, .historyList button:hover, .historyList [aria-current] {
+  color: var(--foreground);
+  background-color: var(--muted);
+}
+.close:enabled:hover { background: var(--border); color: var(--foreground); }
+.historyList {
+  overflow-y: auto;
+  max-height: min(55dvh, 24rem, calc(var(--available-height, 100dvh) - 3rem));
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.historyList button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .875rem;
+  width: 100%;
+  padding: .6rem .75rem;
+  text-align: start;
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+  border-radius: .5rem;
+}
+.historyList time { display: block; font-size: .6875rem; color: var(--muted-foreground); margin-top: .125rem; }
+@media (pointer: coarse) {
+  .close { width: 2.5rem; height: 2.75rem; }
+  .tab { padding-inline-end: 0; }
+  .label { min-height: 2.875rem; }
+}

@@ -23,6 +23,7 @@ import { browserToolNames, checkedBrowserTaskReceipt, browserReceiptText, browse
 import { DEFAULT_AGENT_BASE_URL, DEFAULT_AGENT_MODEL, getAgentApiKey, getAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
 import { createModelRetryFetch } from "./model-request-retry";
 import { buildRoutineRunDetails, type RoutineRunDetails, type RoutineRunUsage } from "./routine-run-details";
+import { SAVED_MEMORY_RULES, type SavedMemoryReference } from "./agent-memory-profile";
 import { PREVIOUS_CONVERSATION_RULES, previousConversationContext } from "./agent-memory-context";
 
 export const AGENT_MODEL = DEFAULT_AGENT_MODEL;
@@ -31,7 +32,7 @@ export const AGENT_TIMEOUT_MS = 960_000;
 export const SCHEDULED_AGENT_MAX_TURNS = 20;
 const readOnlyDiscoveryTools = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 export type ExecutableAgent = { name: string; description: string | null };
-export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; memory?: string; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; routinePlanningOnly?: boolean; routinePlanningSource?: string; steering?: boolean };
+export type AgentPlanningContext = { toolCatalog: ToolCatalogItem[]; timezone: string; memory?: string; savedMemories?: SavedMemoryReference[]; browserAvailability?: AgentCapabilityContext["browserAvailability"]; toolReadiness?: AgentToolReadiness[]; editingRoutine?: RoutineRecordSummary; routineEditFeedback?: RoutineEditFeedback; resumingTask?: { requiredTools: string[] }; executionTask?: ExecutionTask; executionPreference?: AgentCapabilityContext["executionPreference"]; routinePlanningOnly?: boolean; routinePlanningSource?: string; steering?: boolean };
 export type AgentExecutorReply = AgentReply & { executionStatus?: ScheduledAgentResult["status"]; executionCode?: string; executionDetails?: RoutineRunDetails; awaitingBrowserInput?: true; browserWorkflowComplete?: true; browserTaskReceipt?: BrowserTaskReceipt };
 
 type Options = {
@@ -191,6 +192,7 @@ export function createAgentExecutor(options: Options = {}) {
       instructions: emailRouting.routeText(planning.editingRoutine.instructions) } : undefined;
     const routedFeedback = feedback ? JSON.parse(emailRouting.routeText(JSON.stringify(feedback))) as RoutineEditFeedback : undefined;
     const previousConversation = previousConversationContext(planning?.memory);
+    const savedMemories = !scheduled && planning?.savedMemories?.length ? planning.savedMemories : undefined;
     const serverTime = (options.now?.() ?? new Date()).toISOString();
     const browserTimezone = planning && validTimezone(planning.timezone) ? planning.timezone : "UTC";
     // Carry the user's zone through timing answers, without borrowing one from
@@ -276,7 +278,8 @@ export function createAgentExecutor(options: Options = {}) {
           ...(planning ? { routinePlanning: { catalog: planning.toolCatalog, timezone: browserTimezone,
             toolReadiness: planning.toolReadiness, editingRoutine: routedEditingRoutine, routineEditFeedback: routedFeedback, planningOnly,
             ...(planningOnly && planning.routinePlanningSource ? { source: emailRouting.routeText(planning.routinePlanningSource) } : {}), serverTime } } : {}) }),
-          previousConversation && PREVIOUS_CONVERSATION_RULES, emailRouting.instructions].filter(Boolean).join("\n\n"),
+          previousConversation && PREVIOUS_CONVERSATION_RULES,
+          savedMemories && SAVED_MEMORY_RULES, emailRouting.instructions].filter(Boolean).join("\n\n"),
         tools: [...executableTools.map((external) => external.type === "function" ? { ...external, invoke: async (...args: Parameters<typeof external.invoke>) => {
           // Once a prerequisite or acknowledgement fails, only completion may
           // continue. In particular, an uncertain send cannot be replayed.
@@ -341,7 +344,9 @@ export function createAgentExecutor(options: Options = {}) {
         return browserExecutorReply(browserReceipt);
       }
       const input = [
-        ...(previousConversation ? [user(JSON.stringify({ previousConversation }))] : []),
+        ...(previousConversation || savedMemories ? [user(JSON.stringify({
+          ...(previousConversation ? { previousConversation } : {}), ...(savedMemories ? { savedMemories } : {}),
+        }))] : []),
         ...emailRouting.messages.map((message) => message.role === "user" ? user(message.content) : assistant(message.content)),
       ];
       let result = await runner.run(agent, input, { signal: combinedSignal, maxTurns: scheduled ? SCHEDULED_AGENT_MAX_TURNS : 8 });

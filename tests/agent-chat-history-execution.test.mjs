@@ -23,7 +23,8 @@ const choice = { id: randomUUID(), summary: "Check the supplied portal.", option
 // storage boundary. No configured database, environment file or service runs.
 function storage(changes = {}) {
   const archive = [];
-  let row = { agentId, userEmail: email, revision: randomUUID(), messages: [], pendingRequestId: null, pendingStartedAt: null,
+  const checkpoints = [];
+  let row = { agentId, userEmail: email, revision: randomUUID(), sessionId: randomUUID(), memoryHead: null, messages: [], pendingRequestId: null, pendingStartedAt: null,
     lastRequestId: null, lastReply: null, lastReplyAt: null, editRoutineId: null, waitingForTools: null,
     error: "", retryable: true, updatedAt: now, ...changes };
   const query = resolve => {
@@ -32,9 +33,22 @@ function storage(changes = {}) {
     return result;
   };
   const database = {
-    select: () => ({ from: table => query(() => table === schema.agentConfig ? [{ agentId }] : table === schema.agentChatArchive ? [] : [structuredClone(row)]) }),
+    select: fields => ({ from: table => query(() => {
+      if (table === schema.agentConfig) return [{ agentId }];
+      if (table === schema.agentChatArchive) return [];
+      if (table === schema.agentChatCheckpoints) {
+        const head = checkpoints.find(item => item.id === row.memoryHead && item.sessionId === row.sessionId);
+        return fields?.through && head ? [{ through: head.throughMessageId }] : [];
+      }
+      return [structuredClone(row)];
+    }) }),
     insert: table => ({ values: values => {
       if (table === schema.agentChatArchive) { archive.push(...structuredClone(values)); return; }
+      if (table === schema.agentChatCheckpoints) return { returning: async () => {
+        const id = checkpoints.length + 1;
+        checkpoints.push({ id, ...structuredClone(values) });
+        return [{ id }];
+      } };
       return { onConflictDoNothing: async () => undefined };
     } }),
     update: table => ({ set: patch => ({ where: () => ({ returning: async () => {
@@ -43,7 +57,7 @@ function storage(changes = {}) {
     delete: () => ({ where: async () => undefined }),
     transaction: async run => run(database),
   };
-  return { database, archive, get row() { return structuredClone(row); } };
+  return { database, archive, checkpoints, get row() { return structuredClone(row); } };
 }
 
 test("older conversations and completed request receipts survive years without reissuing work", async () => {
@@ -95,6 +109,11 @@ test("saved chat archives complete displaced turns, rejects edits, and archives 
   assert.equal(cleared.messages.length, 0);
   assert.deepEqual(fixture.archive.map(m => m.content), [...messages.map(m => m.text), "One more question", "Final answer"]);
   assert.ok(fixture.archive.every(m => m.agentId === agentId && m.userEmail === email && m.contextEligible));
+  assert.ok(fixture.archive.every(m => m.sessionId === saved.sessionId));
+  assert.notEqual(saved.sessionId, cleared.sessionId);
+  assert.deepEqual(fixture.checkpoints.map(item => item.throughMessageId), [2, 102]);
+  assert.deepEqual(fixture.checkpoints[0].delta.map(item => item.content), ["Question 0", "Reply 0"]);
+  assert.deepEqual(fixture.checkpoints[1].delta.map(item => item.content), [...remaining.map(item => item.content), "One more question", "Final answer"]);
   assert.equal(fixture.row.lastReply, null);
 });
 
@@ -107,6 +126,7 @@ test("archived login prompts, automatic selections and routine results carry no 
   assert.deepEqual(fixture.archive.map(m => m.contextEligible), [true, false, false, false, false]);
   assert.ok(fixture.archive.every(m => !m.executionContext && !m.browserLogin && !m.executionChoice));
   assert.ok(!JSON.stringify(fixture.archive).includes(browserLogin.id));
+  assert.doesNotMatch(JSON.stringify(fixture.checkpoints), /Local Playwright|Routine result|executionContext|browserLogin|executionChoice/);
   assert.equal(fixture.archive.at(-1).runId, source.runId);
 });
 

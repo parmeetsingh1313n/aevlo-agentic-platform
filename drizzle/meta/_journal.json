@@ -113,6 +113,27 @@
       "when": 1798329600000,
       "tag": "0015_browser_session_summaries",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798416000000,
+      "tag": "0016_chat_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798502400000,
+      "tag": "0017_agent_memory_profiles",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798588800000,
+      "tag": "0018_agent_knowledge",
+      "breakpoints": true
     }
   ]
 }
