@@ -4,6 +4,7 @@ import { and, asc, count, desc, eq, ilike, or, sql } from "drizzle-orm";
 import { db, agentConfig, agentKnowledgeChunks as chunks, agentKnowledgeDocuments as documents } from "@/db";
 import type { KnowledgeDocumentMetadata } from "@/lib/knowledge-ingestion";
 import type { ParsedKnowledge } from "@/lib/knowledge-parser";
+import { documentOverview } from "@/lib/knowledge-query";
 
 type Database = Pick<typeof db, "select" | "delete" | "transaction">;
 type Input = ParsedKnowledge & { title: string; metadata: KnowledgeDocumentMetadata; vectors?: number[][] };
@@ -73,9 +74,12 @@ export function knowledgeTerms(query:string) {
 
 export async function searchKnowledge(email: string, agentId: string, query: string, limit = 8,
   database: Pick<Database, "select"> = db, vector?: number[]) {
-  const terms = knowledgeTerms(query);
+  if (query.length > 500) return [];
+  const overview = documentOverview(query);
+  const terms = overview ? [] : knowledgeTerms(query);
   const summary = /\b(?:summary|summari[sz]e|overview|summarise|saar)\b|सारांश/iu.test(query);
-  if ((!terms.length && !vector && !summary) || query.length > 500) return [];
+  if (!terms.length && !vector && !summary && !overview) return [];
+  if (overview) vector = undefined;
   const matching = terms.map(term => {
     const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
     return or(ilike(chunks.content,pattern),ilike(documents.title,pattern))!;
@@ -93,8 +97,12 @@ export async function searchKnowledge(email: string, agentId: string, query: str
   }).from(chunks).innerJoin(documents, relation).$dynamic();
   if (store) selection.leftJoin(sql`${store.table} v`, sql`v."chunkId" = ${chunks.chunkId}`);
   return selection.where(and(scope(email.trim().toLowerCase(), agentId), eq(documents.status, "ready"),
-      summary ? undefined : or(...matching, vector ? sql`${similarity} >= ${vector.length === 384 ? 0.42 : 0.35}` : undefined)))
-    .orderBy(desc(score), desc(documents.updatedAt), asc(chunks.documentId), asc(chunks.chunkIndex)).limit(Math.max(1, Math.min(20, limit)));
+      overview === "pdf" ? eq(documents.sourceType,"pdf") : undefined,
+      overview || summary ? undefined : or(...matching, vector ? sql`${similarity} >= ${vector.length === 384 ? 0.42 : 0.35}` : undefined)))
+    .orderBy(...(overview
+      ? [asc(chunks.chunkIndex), desc(documents.updatedAt), asc(chunks.documentId)]
+      : [desc(score), desc(documents.updatedAt), asc(chunks.documentId), asc(chunks.chunkIndex)]))
+    .limit(Math.max(1, Math.min(20, limit)));
 }
 
 export async function deleteKnowledgeDocument(email: string, agentId: string, documentId: string, database: Pick<Database, "delete"> = db) {

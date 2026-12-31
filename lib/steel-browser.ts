@@ -7,7 +7,8 @@ import { BROWSER_HEIGHT, BROWSER_IDLE_SECONDS, BROWSER_WIDTH, BrowserRuntimeErro
 import type { BrowserProviderAdapter, BrowserProviderHandle, BrowserProviderInfo } from "./browser-runtime";
 import type { SteelBrowserRecord, SteelBrowserCleanupRecord, SteelBrowserRegistry } from "./browser-store";
 
-export const STEEL_BROWSER_TIMEOUT_MS = 1_200_000;
+// Steel launch plans currently cap browser sessions at fifteen minutes.
+export const STEEL_BROWSER_TIMEOUT_MS = 900_000;
 export const STEEL_REQUEST_TIMEOUT_MS = 20_000;
 export const STEEL_CLOSE_MARGIN_MS = 180_000;
 export const STEEL_INACTIVITY_TIMEOUT_MS = 1_080_000;

@@ -1,4 +1,12 @@
 /** Public routing metadata may be shown to the planner; account/token parameters may not. */
+export const BROWSER_SEARCH_URL = "https://www.bing.com/search";
+
+export function browserSearchUrl(query: string): string {
+  const url = new URL(BROWSER_SEARCH_URL);
+  url.searchParams.set("q", query);
+  return url.href;
+}
+
 export function publicBrowserNavigationUrl(raw: unknown): string {
   if (typeof raw !== "string" || raw.length > 2048 || /[\u0000-\u001f\u007f]/.test(raw)) return "";
   try {
@@ -12,7 +20,7 @@ export function publicBrowserNavigationUrl(raw: unknown): string {
       // Preserve the legacy GLA ?Login route and small, non-account page selectors.
       const route = ["login", "page", "p", "tab", "view", "section", "action", "controller", "lang", "semester", "term"].includes(name) &&
         value.length <= 80 && /^[a-z0-9_.-]*$/i.test(value);
-      const search = name === "q" && /(^|\.)google\.[a-z.]+$/i.test(url.hostname) && url.pathname === "/search" &&
+      const search = name === "q" && (/((^|\.)google\.[a-z.]+$|^www\.bing\.com$)/i.test(url.hostname)) && url.pathname === "/search" &&
         value.length <= 500 && !/[\u0000-\u001f\u007f@]/.test(value) && !/\b(password|token|otp|captcha|secret|api[_ -]?key)\s*[:=]/i.test(value);
       if (route || search) url.searchParams.append(key, value);
     }

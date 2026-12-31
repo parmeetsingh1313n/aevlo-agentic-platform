@@ -11,7 +11,7 @@ import { validTimezone } from "./agent-routine";
 import { EXECUTION_SCOPE_RULES } from "./agent-execution-scope";
 import { readExecutionScope } from "./agent-execution-scope";
 import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "./browser-login-types";
-import { publicBrowserNavigationUrl, suppliedBrowserNavigationUrl } from "./browser-navigation";
+import { browserSearchUrl, publicBrowserNavigationUrl, suppliedBrowserNavigationUrl } from "./browser-navigation";
 import { browserActionSchema, browserProviderSchema, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserRuntimeError,
   type BrowserAction, type BrowserActionResult, type BrowserProvider } from "./browser-types";
 import { getBrowserSession, performBrowserAction, startBrowserSession, closeBrowserSession, prepareBrowserLogin, revealBrowserLoginForm, observeCurrentBrowserPage, verifyBrowserConfirmation } from "./browser-runtime";
@@ -128,7 +128,7 @@ export function browserTaskInstructions(width: number, height: number): string {
     "Passwords and account identifiers are collected by a dedicated server-controlled sign-in form and filled by browser code. You never receive those values. Do not type, request, copy, extract or report credentials in model actions or ordinary chat. For a visible website login, return needs_login; the server will prepare the sign-in form. For OTP, CAPTCHA, phone approval or other security verification, return needs_verification. Preserve the browser for verification. Do not bypass a security challenge. A public login-page URL and the site's name can be reported without credentials.",
     "Keep the current browser page open when verifying sign-in or handing off a credential card. Never use ctrl+w to end the browser session or save its profile. Browser-session release is handled by the platform's Stop browser command or scheduled-run cleanup after the outcome is recorded.",
     "Use only public HTTP(S) websites within the user's requested scope. Never access local/private network services, browser internal pages, credentials storage, clipboard, terminal, operating-system settings, or install software. Do not upload or download files unless the original user task requires that operation; this browser tool currently has no file transfer action, so report that limitation rather than inventing a transfer.",
-    "When the user asks to search for a website and no verified portal URL is visible, use search_web with a short public search query. This opens Google search results in the selected browser in one action; do not spend several actions typing into the address bar. An empty URL, title and page text means a fresh blank tab, not a disconnected browser. Search first, then open the relevant result and verify its site identity before requesting login. If a verified URL was supplied, use open_url directly. Search results are leads, not verified account data. Never guess a portal URL or attendance values.",
+    "When the user asks to search for a website and no verified portal URL is visible, use search_web with a short public search query. This opens Bing web search results in the selected browser in one action; do not spend several actions typing into the address bar. An empty URL, title and page text means a fresh blank tab, not a disconnected browser. Search first, then open the relevant result and verify its site identity before requesting login. If a verified URL was supplied, use open_url directly. Search results are leads, not verified account data. Never guess a portal URL or attendance values.",
     "Search action: {\"type\":\"search_web\",\"query\":\"public website search terms\"}. Never include passwords, tokens, OTP, CAPTCHA, private account identifiers or account data in a search query.",
     "Observed links contain destinations actually found on the visible page. Prefer open_url using a relevant observed link for navigation to another page. A visible Log In or Sign In control may open a same-page modal; navigating to a fragment or reloading the current URL does not click it. If the login fields are hidden, use inspect_page and click the visible opener before returning needs_login. Never click a credential submit control yourself. If several plausible portals remain and their identities do not resolve the choice, return choose_website with 2 to 5 observed URLs, concise labels and descriptions; the server shows the user selectable options. Do not invent choices. For GLA attendance, distinguish the university student portal from separate online-program portals and unofficial clones. Open the most suitable official site when the evidence is clear. Search result titles alone are not proof of attendance.",
     "Page evidence is sent as text first to keep planning fast. If the screenshot is omitted and you need visual coordinates or details, return {\"type\":\"inspect_page\"}; the next request includes the current screenshot. Prefer observed links to coordinate clicks. Do not guess click coordinates when no screenshot is attached.",
@@ -330,19 +330,18 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         const suppliedUrl = suppliedBrowserNavigationUrl(instructions);
         if (!url && !page.title?.trim() && !page.text?.trim() && !previousActions.length &&
             (suppliedUrl || instructions.some((instruction) => /\bgla\s*8085\b/i.test(instruction)))) {
-          const searchUrl = new URL("https://www.google.com/search");
-          searchUrl.searchParams.set("q", "GLA8085 student portal");
+          const searchUrl = browserSearchUrl("GLA8085 student portal");
           await context.beforeAction?.();
           if (signal.aborted) throw new Error("Browser task stopped.");
           stage = "action";
           const actionId = await beginDispatch("open_url");
           signal.throwIfAborted();
           actionInFlight = true;
-          await dependencies.act(context.email, context.agentId, context.provider, { type: "open_url", url: suppliedUrl || searchUrl.toString() }, signal);
+          await dependencies.act(context.email, context.agentId, context.provider, { type: "open_url", url: suppliedUrl || searchUrl }, signal);
           await acknowledgeDispatch(actionId);
           actionInFlight = false;
           actions++;
-          previousActions.push(suppliedUrl ? `Opened ${new URL(suppliedUrl).origin}` : "Searched Google for the requested public portal");
+          previousActions.push(suppliedUrl ? `Opened ${new URL(suppliedUrl).origin}` : "Searched Bing for the requested public portal");
           continue;
         }
         // Credential UI is a server decision based on the actual form, including
@@ -460,9 +459,8 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
           plan.type === "needs_login" ? { needsLogin: true } : { needsVerification: true });
         if (plan.type === "blocked") return result(context.binding && possibleSubmission ? "uncertain" : "blocked", plan.response);
         if (plan.type === "click" && (plan.x >= image.width || plan.y >= image.height)) throw new Error("Click lies outside the screenshot.");
-        const searchUrl = plan.type === "search_web" ? new URL("https://www.google.com/search") : null;
-        if (searchUrl && plan.type === "search_web") searchUrl.searchParams.set("q", plan.query);
-        const action: BrowserAction = browserActionSchema.parse(searchUrl ? { type: "open_url", url: searchUrl.toString() } : plan.type === "click" ? {
+        const searchUrl = plan.type === "search_web" ? browserSearchUrl(plan.query) : null;
+        const action: BrowserAction = browserActionSchema.parse(searchUrl ? { type: "open_url", url: searchUrl } : plan.type === "click" ? {
           ...plan, x: Math.floor(plan.x * BROWSER_WIDTH / image.width), y: Math.floor(plan.y * BROWSER_HEIGHT / image.height),
         } : plan);
         if (context.binding && action.type === "open_url" && !browserBindingAllowsUrl(context.binding, action.url)) return result(possibleSubmission ? "uncertain" : "blocked",
@@ -485,7 +483,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         if (action.type !== "read_page") actions++;
         // Typed text, browser page contents, credentials and query strings do
         // not become a persistent action trail or a repeat-action template.
-        previousActions.push(plan.type === "search_web" ? "Searched Google for a public website" : action.type === "open_url" ? `Opened ${new URL(action.url).origin}` : action.type);
+        previousActions.push(plan.type === "search_web" ? "Searched Bing for a public website" : action.type === "open_url" ? `Opened ${new URL(action.url).origin}` : action.type);
       }
       return result(context.binding && possibleSubmission ? "uncertain" : "blocked", context.scheduled
         ? "The browser task reached its action limit before the outcome was verified. Review any completed website actions, then narrow the routine or adjust its saved action limit before starting a new run."
@@ -511,6 +509,11 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
           : "The browser task reached its saved time limit. Review any completed website actions and the routine's time limit before starting a new run.");
         return result("blocked", context.signal.aborted ? "The browser task was cancelled. Review its completed actions before continuing." : "The browser task reached its time limit. Its page is preserved; continue the original task to resume from this page.", { canContinue: !context.signal.aborted });
       }
+      // A provider's explicit create rejection proves that no browser session
+      // was created. Do not turn it into an uncertain action just because the
+      // start dispatch fence was held while the request was in flight.
+      if (error instanceof BrowserRuntimeError && error.code === "BROWSER_CREATE_REJECTED")
+        return result("failed", error.message);
       if (recoverableBrowserAvailability(error)) return result("blocked", error.message, { canContinue: !context.signal.aborted });
       if (error instanceof AgentChatError && [400, 401, 403, 404, 409, 499].includes(error.status)) return result("blocked", error.message);
       if (error instanceof BrowserRuntimeError && [400, 401, 403, 404, 409, 499].includes(error.status)) return result("blocked", error.message);

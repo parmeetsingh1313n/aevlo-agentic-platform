@@ -232,7 +232,7 @@ test("workspace opens a live browser, sends commands, minimizes and folds the en
   assert.ok(summaryReads >= 2);
   assert.equal(await summary.count(), 1);
   await summary.getByText("View browser chat").click();
-  await summary.getByText("Compare January and February").waitFor();
+  await page.getByRole("dialog").getByText("Compare January and February").waitFor();
   await page.reload();
   await summary.waitFor();
   await capture("summary");

@@ -63,6 +63,21 @@ test("isolated PostgreSQL verifies the knowledge installer, retrieval, ownership
     (await tx.query(sql, params)).rows, vectorSource, true));
   assert.equal(await installLocal(), "created");
   assert.equal(await installLocal(), "existing");
+  await t.test("overview questions retrieve PDF pages without keyword or embedding overlap", async () => {
+    const pdf = await save(email,agentId,{...input,title:"Registration.pdf",sourceType:"pdf",
+      metadata:{pageCount:2},chunks:input.chunks.map((chunk,i)=>({...chunk,metadata:{...chunk.metadata,page:i+1}}))},db);
+    const text = await save(email,agentId,{...input,contentHash:"c".repeat(64)},db);
+    for (const question of ["what is present in pdf","What's in this PDF?", "PDF mein kya hai?", "What does the uploaded PDF contain?"]) {
+      const hits = await search(email,agentId,question,8,db);
+      assert.deepEqual(Array.from(hits,row=>row.metadata.page),[1,2],question);
+      assert.equal((await search(other,agentId,question,8,db)).length,0);
+      assert.equal((await search(email,second,question,8,db)).length,0);
+    }
+    assert.equal((await search(email,agentId,"What is the tuition in this PDF?",8,db)).length,0);
+    await remove(email,agentId,pdf.documentId,db);
+    assert.equal((await search(email,agentId,"what is present in pdf",8,db)).length,0);
+    await remove(email,agentId,text.documentId,db);
+  });
   await t.test("PDF upload, local multilingual search, chat citation and deletion", {
     skip: !existsSync("services/ai/.local/minilm-v1/model_quantized.onnx"),
   }, async t => {
@@ -106,8 +121,14 @@ test("isolated PostgreSQL verifies the knowledge installer, retrieval, ownership
       method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({agentId,messages:[{role:"user",content}]}),
     }))).json()).response;
-    assert.match(await ask("Last?"), /Handbook\.pdf \(page 3\).*Last/);
-    assert.match(await ask("/docs Last?"), /Handbook\.pdf \(page 3\)/);
+    assert.match(await ask("Last?"), /Handbook\.pdf · page 3[\s\S]*Last/);
+    assert.match(await ask("/docs Last?"), /Handbook\.pdf · page 3/);
+    assert.match(await ask("/docs what is present in pdf"), /Handbook\.pdf · page 1[\s\S]*First/);
+    const overview = await createKnowledgeHandlers(store).PATCH(new Request("http://localhost/api/agent/knowledge", {
+      method:"PATCH",headers:{"content-type":"application/json"},
+      body:JSON.stringify({agentId,question:"what is present in pdf"}),
+    }));
+    assert.equal((await overview.json()).citations[0].page,1);
     await remove(email,agentId,receipt.documentId,db);
     assert.equal((await pg.query('select * from "agentKnowledgeLocalVectors"')).rows.length,0);
     assert.match(await ask("/docs Last?"), /No documents/);

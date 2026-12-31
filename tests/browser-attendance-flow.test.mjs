@@ -82,7 +82,7 @@ function fixture(selectedProvider) {
           calls.push({ name: "action", provider, id, action: clone(action) });
           assert.equal(action.type, "open_url", "This read-only journey must never submit credentials or a form.");
           const destination = new URL(action.url);
-          if (destination.hostname === "www.google.com") {
+          if (destination.hostname === "www.bing.com") {
             assert.equal(destination.pathname, "/search");
             assert.equal(destination.searchParams.get("q"), query, "Search terms must survive URL escaping.");
             assert.deepEqual([...destination.searchParams.keys()], ["q"]);
@@ -145,7 +145,7 @@ function fixture(selectedProvider) {
     }
     let plan;
     if (!observed.url) assert.fail("The explicit GLA8085 task must search from a blank page without waiting for a planner reply.");
-    else if (new URL(observed.url).origin + new URL(observed.url).pathname === "https://www.google.com/search") plan = { type: "open_url", url: loginUrl };
+    else if (new URL(observed.url).origin + new URL(observed.url).pathname === "https://www.bing.com/search") plan = { type: "open_url", url: loginUrl };
     else if (observed.url === loginUrl) plan = { type: "needs_login", response: "The GLA8085 portal requires your sign-in." };
     else if (observed.url === dashboardUrl) plan = { type: "open_url", url: attendanceUrl };
     else if (observed.url === attendanceUrl) { assert.equal(observed.text, attendanceText); plan = { type: "complete", response: answer, evidence: [{ url: attendanceUrl, detail: attendanceText }] }; }
@@ -174,7 +174,7 @@ for (const provider of ["playwright", "steel"]) {
     assert.ok(f.requests.every(request => request.scope === scope));
     assert.ok(f.requests.every(request => request.model === "gpt-6.3-astra"));
     assert.equal(f.calls.find(call => call.name === "read_page").url, "about:blank");
-    assert.equal(f.requests[0].page.url, `https://www.google.com/search?q=${encodeURIComponent(query).replace(/%20/g, "+")}`);
+    assert.equal(f.requests[0].page.url, `https://www.bing.com/search?q=${encodeURIComponent(query).replace(/%20/g, "+")}`);
     assert.deepEqual(f.requests[0].page.links, [{ url: loginUrl, label: "GLA University student portal" }], "The browser planner receives actual observed link destinations.");
     assert.ok(f.requests.every(request => request.page.url));
     assert.ok(!JSON.stringify(f.requests.map(request => request.previousActions)).includes(query), "Search query is not persisted in the action trail.");
@@ -201,7 +201,7 @@ for (const provider of ["playwright", "steel"]) {
     assert.equal(f.calls.filter(call => call.name === "profile").length, 1); assert.equal(f.calls.filter(call => call.name === "create").length, 1);
     assert.ok(f.calls.every(call => call.provider === provider));
     assert.deepEqual(f.calls.filter(call => call.name === "action").map(call => call.action.type), ["open_url", "open_url", "open_url"]);
-    assert.deepEqual(f.resolvedHosts, ["www.google.com", "student.example.com", "student.example.com"]);
+    assert.deepEqual(f.resolvedHosts, ["www.bing.com", "student.example.com", "student.example.com"]);
     assert.equal(f.leases.size, 0); assert.equal(f.timers.size, 1);
     assert.deepEqual(await invoke(), completed); assert.equal(f.requests.length, pauseRequests + 2, "Successful same-scope results are cached as well.");
   });
