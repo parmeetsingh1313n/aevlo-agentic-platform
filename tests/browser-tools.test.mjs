@@ -76,6 +76,30 @@ test("session summaries preserve evidence and uncertainty without retaining cred
   assert.doesNotMatch(blocked, /private-login/);
 });
 
+test("session summaries preserve Markdown tables in verified browser reports", () => {
+  const { browserTaskNote } = loadModule("lib/browser-session-journal.ts");
+  const note = browserTaskNote("Read Immersion attendance", {
+    actions: 0,
+    resultType: "completed",
+    response: "**Immersion attendance: 0%**\n\n| Subject | Attended | Held | Attendance |\n|---|---:|---:|---:|\n| Communication | 0 | 12 | 0% |\n| **Total** | **0** | **104** | **0%** |",
+    evidence: [{ url: "https://student.glauniversity.in/Main/Index", detail: "Emersion Details - Current term - Total 0/104 (0%)." }],
+  });
+  assert.match(note, /### Browser task/);
+  assert.match(note, /\| Subject \| Attended \| Held \| Attendance \|/);
+  assert.match(note, /\n\| Communication \| 0 \| 12 \| 0% \|/);
+  assert.match(note, /### Verified sources/);
+});
+
+test("legacy browser summaries regain collapsed table rows at display time", () => {
+  const { restoreBrowserSummaryMarkdown } = loadModule("lib/browser-summary-format.ts");
+  const legacy = "Immersion attendance: 0% | Subject | Attended | Held | Attendance | |---|---:|---:|---:| | Communication | 0 | 12 | 0% | | **Total** | **0** | **104** | **0%** |";
+  const formatted = restoreBrowserSummaryMarkdown(legacy);
+  assert.match(formatted, /Immersion attendance: 0%\n\n\| Subject \|/);
+  assert.match(formatted, /\n\|---\|---:\|---:\|---:\|/);
+  assert.match(formatted, /\n\| Communication \| 0 \| 12 \| 0% \|/);
+  assert.equal(restoreBrowserSummaryMarkdown("No attendance table here"), "No attendance table here");
+});
+
 test("a busy interactive browser reports its observed page without starting another task", async () => {
   for (const provider of ["playwright", "steel"]) {
     const f = fixture(); const observed = [];
@@ -616,6 +640,24 @@ test("scheduled browser failures require status and website review before a new 
     assert.doesNotMatch(result.response, /current browser|preserved|resume|continue|fixture-private/i);
     assert.match(result.response, /review.*website.*new run/i);
   }
+});
+
+test("a definitive Steel create rejection reports its cause without implying a browser action may have completed", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const message = "Steel rejected this browser request. Check its API key and server configuration before retrying.";
+  let rejectedStarts = 0;
+  const rejected = fixture([], { start: async () => { rejectedStarts++; throw new BrowserRuntimeError(message, 503, "BROWSER_CREATE_REJECTED"); } });
+  const result = await rejected.execute("Go to GLA 8085 portal and fetch the emmersion attendance", context({ provider: "steel" }));
+  assert.equal(result.resultType, "failed");
+  assert.equal(result.response, message);
+  assert.equal(result.actions, 0);
+  assert.equal(rejectedStarts, 1);
+  assert.equal(rejected.calls.some(([name]) => name === "act"), false);
+
+  const uncertain = fixture([], { start: async () => { throw new BrowserRuntimeError("Recover this creation before starting another session.", 503, "BROWSER_CREATE_UNCERTAIN"); } });
+  const unknown = await uncertain.execute("Go to GLA 8085 portal and fetch the emmersion attendance", context({ provider: "steel" }));
+  assert.equal(unknown.resultType, "uncertain", "A lost create acknowledgment remains uncertain and must not be replayed");
+  assert.match(unknown.response, /could not be confirmed/i);
 });
 
 test("scheduled sessions close inside the task fence and cleanup failures preserve evidence as uncertainty", async () => {
@@ -1184,7 +1226,7 @@ test("a recognized login modal is opened before waiting for model planning on ei
 });
 
 test("search pages without a login modal do not consume portal login discovery", async () => {
-  let url = 'https://www.google.com/search?q=student+portal', opened = false;
+  let url = 'https://www.bing.com/search?q=student+portal', opened = false;
   const checked = [];
   const portal = 'https://example.com/portal';
   const challenge = { id: agentId, provider: 'steel', origin: 'https://example.com', siteLabel: 'example.com' };
@@ -1199,7 +1241,7 @@ test("search pages without a login modal do not consume portal login discovery",
   };
   const result = await f.execute('Find the student portal and check attendance.', context({ provider: 'steel' }));
   assert.deepEqual(result.browserLogin, challenge);
-  assert.deepEqual(checked, ['https://www.google.com/search?q=student+portal', portal]);
+  assert.deepEqual(checked, ['https://www.bing.com/search?q=student+portal', portal]);
   assert.equal(f.calls.filter(([name]) => name === 'model').length, 1);
 });
 

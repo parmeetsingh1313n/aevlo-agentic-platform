@@ -9,6 +9,7 @@ import {
   FileText,
   ListTodo,
   Lightbulb,
+  MessageSquareText,
   RotateCcw,
 } from "lucide-react";
 import { LoadingMark } from "@/components/brand-loader";
@@ -31,9 +32,12 @@ import { getExecutionChoiceHistoryState, getExecutionSelectionMode } from "./exe
 import styles from "./agent-space.module.css";
 import type { BrowserSessionSummary } from "@/lib/browser-session-summary";
 import { browserTimeline } from "@/lib/browser-conversation";
+import { restoreBrowserSummaryMarkdown } from "@/lib/browser-summary-format";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 function BrowserSummary({ summary, turns }: { summary: BrowserSessionSummary; turns: PreviewMessage[] }) {
   const Icon = summary.provider === "steel" ? Cloud : Monitor;
+  const [chatOpen, setChatOpen] = useState(false);
   return <li className={styles.summary} data-browser-summary={summary.id}>
     <header>
       <Icon size={18} aria-hidden="true" />
@@ -44,14 +48,28 @@ function BrowserSummary({ summary, turns }: { summary: BrowserSessionSummary; tu
     </header>
     <div>
       <h3>Session summary</h3>
-      <AgentMarkdown text={summary.summary} copyable />
-      {turns.length > 0 && <details>
-        <summary>View browser chat</summary>
-        {turns.map(turn => <section key={turn.id}>
-          <h4>{turn.role === "user" ? "You" : "Agent"}</h4>
-          {turn.role === "user" ? <p>{turn.text}</p> : <AgentMarkdown text={turn.text} />}
-        </section>)}
-      </details>}
+      <AgentMarkdown text={restoreBrowserSummaryMarkdown(summary.summary)} copyable />
+      {turns.length > 0 && <Dialog open={chatOpen} onOpenChange={setChatOpen}>
+        <button type="button" className={styles.summaryDialogTrigger} onClick={() => setChatOpen(true)}>
+          <MessageSquareText size={15} aria-hidden="true" />
+          <span>View browser chat</span>
+        </button>
+        <DialogContent layout="viewport" showCloseButton={false} className={styles.summaryDialog} aria-describedby={`browser-summary-description-${summary.id}`}>
+          <DialogHeader>
+            <DialogTitle>Browser chat</DialogTitle>
+            <DialogDescription id={`browser-summary-description-${summary.id}`}>The conversation captured during this browser session.</DialogDescription>
+          </DialogHeader>
+          <div className={styles.summaryDialogTurns} aria-label="Browser chat messages">
+            {turns.map(turn => <section key={turn.id}>
+              <h4>{turn.role === "user" ? "You" : "Agent"}</h4>
+              {turn.role === "user" ? <p>{turn.text}</p> : <AgentMarkdown text={turn.text} />}
+            </section>)}
+          </div>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>Close</DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
     </div>
   </li>;
 }

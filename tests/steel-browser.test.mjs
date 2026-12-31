@@ -47,7 +47,7 @@ test("first Steel session reserves ownership before create and persists the gene
   const f = fixture(), p = f.provider(); assert.equal(await p.createProfile(owner), null);
   const h = await p.create(null, meta);
   assert.equal(h.profileId, profileId); assert.equal(f.rows.get(meta.creation).profileId, profileId); assert.equal(f.rows.get(meta.creation).sessionId, id);
-  assert.deepEqual(f.calls[0][1], { timeout: 1200000, inactivityTimeout: 1080000, persistProfile: true, dimensions: { width: 1280, height: 800 }, useProxy: false, solveCaptcha: false, credentials: { enabled: false }, metadata: meta });
+  assert.deepEqual(f.calls[0][1], { timeout: 900000, inactivityTimeout: 1080000, persistProfile: true, dimensions: { width: 1280, height: 800 }, useProxy: false, solveCaptcha: false, credentials: { enabled: false }, metadata: meta });
   assert.equal(f.calls[0][2].maxRetries, 0); assert.equal(f.calls[0][2].timeout, 20000);
   assert.ok(!JSON.stringify([...f.rows.values()]).includes("synthetic-"), "Connection and viewer bearer URLs never enter durable storage.");
   assert.ok(!f.calls.some(([name]) => name === "connect"), "Acknowledgement does not implicitly begin CDP work.");
@@ -107,28 +107,28 @@ test("Steel created and reconnected reads forward exact confirmation bindings un
   });
 });
 
-test("Steel session budget leaves confirmation and cleanup time after a fifteen-minute routine", async () => {
+test("Steel session stays within its fifteen-minute plan and reserves cleanup time", async () => {
   const f = fixture(), p = f.provider(), handle = await p.create(null, meta);
-  assert.equal(f.sessions.get(id).timeout, 1200000); assert.equal(f.sessions.get(id).inactivityTimeout, 1080000);
-  assert.equal(handle.closeAt.getTime(), start.getTime() + 1020000);
-  f.setTime(new Date(start.getTime() + 900000)); await p.recordActivity(id, new Date(start.getTime() + 900000));
-  assert.equal((await p.reconcile()).closed, 0, 'A full fifteen-minute task retains its confirmation/cleanup window.');
-  f.setTime(new Date(start.getTime() + 1019999)); assert.equal((await p.reconcile()).closed, 0);
-  f.setTime(new Date(start.getTime() + 1020000)); assert.equal((await p.reconcile()).closed, 1);
+  assert.equal(f.sessions.get(id).timeout, 900000); assert.equal(f.sessions.get(id).inactivityTimeout, 1080000);
+  assert.equal(handle.closeAt.getTime(), start.getTime() + 720000);
+  f.setTime(new Date(start.getTime() + 660000)); await p.recordActivity(id, new Date(start.getTime() + 660000));
+  assert.equal((await p.reconcile()).closed, 0, 'Recent activity keeps the browser available before the cleanup window.');
+  f.setTime(new Date(start.getTime() + 719999)); assert.equal((await p.reconcile()).closed, 0);
+  f.setTime(new Date(start.getTime() + 720000)); assert.equal((await p.reconcile()).closed, 1);
 });
 
-test("Steel keeps an existing shorter provider expiry when reconnecting under the larger routine budget", async () => {
+test("Steel keeps an existing shorter provider expiry and cannot extend it on reconnect", async () => {
   const f = fixture(), create = f.client.sessions.create;
   f.client.sessions.create = async (...args) => {
-    const item = await create(...args); item.timeout = 900000; f.sessions.get(id).timeout = item.timeout; return item;
+    const item = await create(...args); item.timeout = 600000; f.sessions.get(id).timeout = item.timeout; return item;
   };
   const p = f.provider(), created = await p.create(null, meta);
-  assert.equal(f.rows.get(meta.creation).expiresAt.getTime(), start.getTime() + 900000);
-  assert.equal(created.closeAt.getTime(), start.getTime() + 720000);
+  assert.equal(f.rows.get(meta.creation).expiresAt.getTime(), start.getTime() + 600000);
+  assert.equal(created.closeAt.getTime(), start.getTime() + 420000);
   assert.equal((await p.connect(id)).closeAt.getTime(), created.closeAt.getTime());
-  f.sessions.get(id).timeout = 1200000;
+  f.sessions.get(id).timeout = 900000;
   assert.equal((await f.provider().inspect(id)).closeAt.getTime(), created.closeAt.getTime(), 'Later status data cannot extend an acknowledged lifetime.');
-  f.setTime(new Date(start.getTime() + 720000)); await p.recordActivity(id, new Date(start.getTime() + 719999));
+  f.setTime(new Date(start.getTime() + 420000)); await p.recordActivity(id, new Date(start.getTime() + 419999));
   assert.equal((await p.reconcile()).closed, 1);
 });
 
@@ -418,10 +418,10 @@ test("attached viewer never outlives the durable ownership of its session", asyn
 });
 
 test("idle cleanup and hard deadline release only registered sessions under an available operation lease", async () => {
-  const f = fixture(), p = f.provider(); const h = await p.create(null, meta); assert.equal(h.closeAt.getTime(), start.getTime() + 1020000);
+  const f = fixture(), p = f.provider(); const h = await p.create(null, meta); assert.equal(h.closeAt.getTime(), start.getTime() + 720000);
   f.setTime(new Date(start.getTime() + 599999)); assert.equal((await p.reconcile()).closed, 0);
   f.setTime(new Date(start.getTime() + 600000)); assert.equal((await p.reconcile()).closed, 1);
-  const g = fixture(), q = g.provider({ withCleanupLease: async () => false }); await q.create(null, meta); g.setTime(new Date(start.getTime() + 1020000));
+  const g = fixture(), q = g.provider({ withCleanupLease: async () => false }); await q.create(null, meta); g.setTime(new Date(start.getTime() + 720000));
   const outcome = await q.reconcile(); assert.equal(outcome.closed, 0); assert.equal(g.rows.get(meta.creation).lastActivityAt.getTime(), start.getTime());
   const r = g.provider(); await r.recordActivity(id, new Date(start.getTime() + 1019999)); assert.equal((await r.reconcile()).closed, 1);
 });

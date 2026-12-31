@@ -16,10 +16,12 @@ test("public navigation retains login and semester routing while discarding acco
   assert.equal(publicBrowserNavigationUrl("https://example.com/?view=student%40example.com"), "https://example.com/");
 });
 
-test("Google discovery keeps a bounded search query without sensitive query content", () => {
+test("web search discovery keeps a bounded query without sensitive query content", () => {
   assert.equal(publicBrowserNavigationUrl("https://www.google.com/search?q=GLA8085+student+portal&authuser=private&sourceid=chrome"),
     "https://www.google.com/search?q=GLA8085+student+portal");
   assert.equal(publicBrowserNavigationUrl("https://www.google.co.in/search?q=GLA8085"), "https://www.google.co.in/search?q=GLA8085");
+  assert.equal(publicBrowserNavigationUrl("https://www.bing.com/search?q=GLA8085+student+portal&form=QBLH"),
+    "https://www.bing.com/search?q=GLA8085+student+portal");
   for (const query of ["student@example.com", "password=private", "api_key:private", "x".repeat(501)]) {
     assert.equal(publicBrowserNavigationUrl(`https://www.google.com/search?q=${encodeURIComponent(query)}`), "https://www.google.com/search");
   }
@@ -47,7 +49,7 @@ test("initial navigation requires one unique safe URL from supplied current inst
 });
 
 test("safe URL serialization differences do not block explicitly supplied navigation", () => {
-  for (const raw of ["https://student.glauniversity.in/Main/Index?Login", "https://www.google.com/search?q=GLA8085%20student%20portal"]) {
+  for (const raw of ["https://student.glauniversity.in/Main/Index?Login", "https://www.google.com/search?q=GLA8085%20student%20portal", "https://www.bing.com/search?q=GLA8085%20student%20portal"]) {
     const normalized = publicBrowserNavigationUrl(raw);
     assert.equal(suppliedBrowserNavigationUrl([`Open ${raw}`]), normalized);
   }

@@ -6,6 +6,7 @@ import { isAgentId } from "./agent-validation";
 import { answerKnowledge } from "./knowledge-answer";
 import type { createKnowledgeWorkflow } from "./agent-workflow";
 import { knowledgeMetadata, knowledgeTitle } from "./knowledge-ingestion";
+import { documentOverview } from "./knowledge-query";
 import { MAX_UPLOAD_BYTES, type parseKnowledge, type KnowledgeUpload } from "./knowledge-parser";
 
 type Dependencies = {
@@ -77,7 +78,7 @@ export function createKnowledgeHandlers(store: Dependencies) {
         if (query && (query.length > 500 || query.includes("\0"))) return fail("Check your search terms.", 400);
         if (!query) return Response.json(await store.list(email, agentId), { headers });
         if (!await store.owns(email, agentId)) return fail("This agent is unavailable.", 404);
-        const vector = (await store.embed?.([query], request.signal))?.[0];
+        const vector = documentOverview(query) ? undefined : (await store.embed?.([query], request.signal))?.[0];
         return Response.json(await store.search(email, agentId, query, 8, undefined, vector), { headers });
       }
       if (method === "PATCH") {
@@ -90,7 +91,7 @@ export function createKnowledgeHandlers(store: Dependencies) {
           if (!store.workflow) return fail("Review is unavailable. Ask again.", 409);
           return Response.json(await store.workflow.transition(email, body.data, request.signal), { headers });
         }
-        const vector = (await store.embed?.([question], request.signal))?.[0];
+        const vector = documentOverview(question) ? undefined : (await store.embed?.([question], request.signal))?.[0];
         const results = await store.search(email, agentId, question, 8, undefined, vector);
         if (store.workflow && results.length) {
           return Response.json(await store.workflow.prepare(email, body.data, results, request.signal), { headers });

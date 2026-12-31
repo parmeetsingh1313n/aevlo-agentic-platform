@@ -276,9 +276,33 @@
 .summary time { font-size: .6875rem; color: var(--muted-foreground); margin-left: auto; }
 .summary > div { padding: 1.125rem; }
 .summary h3 { font-size: 1.175rem; font-weight: 630; margin-bottom: .625rem; }
-.summary details { margin-top: .5rem; border-top: 1px solid var(--border); padding-top: .5rem; font-size: .8rem; }
-.summary summary { padding-block: .375rem; font-weight: 620; }
-.summary section { margin-top: 1rem; }
+.summaryDialogTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  margin-top: .5rem;
+  padding: .65rem 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  width: 100%;
+  background: transparent;
+  color: var(--link);
+  font-size: .8rem;
+  font-weight: 650;
+  text-align: start;
+  cursor: pointer;
+}
+.summaryDialogTrigger:hover { color: var(--foreground); }
+.summaryDialogTrigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 4px; }
+.summaryDialog { top: 50%; left: 50%; transform: translate(-50%, -50%); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(760px, calc(100% - 2rem)); max-height: min(780px, calc(100dvh - 2rem)); padding: 0; border-radius: 16px; overflow: hidden; }
+.summaryDialog > [data-slot="dialog-header"] { padding: 1.25rem 1.25rem .9rem; border-bottom: 1px solid var(--border); }
+.summaryDialog > [data-slot="dialog-footer"] { margin-inline: 0; margin-bottom: 0; }
+.summaryDialogTurns { min-height: 0; overflow: auto; padding: 1.25rem; }
+.summaryDialogTurns section { padding: 1rem 0; border-bottom: 1px solid var(--border); }
+.summaryDialogTurns section:first-child { padding-top: 0; }
+.summaryDialogTurns section:last-child { border-bottom: 0; }
+.summaryDialogTurns h4 { margin-bottom: .4rem; color: var(--muted-foreground); font-size: .75rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.summaryDialogTurns > section > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .summary h4 { color: var(--muted-foreground); margin-bottom: .25rem; }
 .summary section > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 @container (max-width: 47rem) {
