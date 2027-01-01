@@ -1,4 +1,5 @@
 import { isAgentId } from "./agent-validation";
+import { isDocumentSelection } from "./knowledge-files";
 import { browserTargetSchema } from "./browser-types";
 import { getPreviewMessageContent, MAX_ASSISTANT_MESSAGE_LENGTH, MAX_CHAT_HISTORY_LENGTH, MAX_PREVIEW_MESSAGES, MAX_PREVIEW_MESSAGE_LENGTH, type PreviewMessage } from "./agent-preview";
 import { parseAgentInteraction } from "./agent-interaction";
@@ -106,6 +107,8 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     const browserLogin = m.browserLogin === undefined ? undefined : parseHistoricalBrowserLoginChallenge(m.browserLogin);
     const target = browserTargetSchema.optional().safeParse(m.browserTarget);
     if (!target.success || target.data && m.role !== "user") return null;
+    if (m.documentIds !== undefined && (m.role !== "user" || target.data ||
+      !/^\/docs(?:\s|$)/i.test(m.text.trim()) || !isDocumentSelection(m.documentIds))) return null;
     if (interaction === null || routine === null || routineCapture === null || suggestedTools === null || routineEditFeedback === null || executionChoice === null || executionTask === null || executionContext === null || executionPreference && !executionPreference.success || browserLogin === null ||
       routineCapture && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice || browserLogin || m.source) ||
       browserLogin && (m.role !== "assistant" || interaction || routine || suggestedTools || executionChoice) ||
@@ -127,6 +130,7 @@ export function parseChatHistorySnapshot(value: unknown): ChatHistorySnapshot | 
     }
     const message: SavedChatMessage = { id: m.id as number, role: m.role as "user" | "assistant", text: m.text, example: false, createdAt: m.createdAt,
       ...(target.data ? { browserTarget: target.data } : {}),
+      ...(m.documentIds ? { documentIds: m.documentIds } : {}),
       ...(m.automatic ? { automatic: true } : {}), ...(routineEditFeedback ? { routineEditFeedback } : {}),
       ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(routineCapture ? { routineCapture } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(executionTask ? { executionTask } : {}), ...(executionContext ? { executionContext } : {}), ...(executionPreference?.success ? { executionPreference: executionPreference.data } : {}), ...(browserLogin ? { browserLogin } : {}), ...(source ? { source } : {}) };
     length += getPreviewMessageContent(message).length;

@@ -6,6 +6,7 @@ import { isAgentId } from "./agent-validation";
 import { answerKnowledge } from "./knowledge-answer";
 import type { createKnowledgeWorkflow } from "./agent-workflow";
 import { knowledgeMetadata, knowledgeTitle } from "./knowledge-ingestion";
+import { knowledgeMediaTypes, MAX_DOCUMENT_QUESTION } from "./knowledge-files";
 import { documentOverview } from "./knowledge-query";
 import { MAX_UPLOAD_BYTES, type parseKnowledge, type KnowledgeUpload } from "./knowledge-parser";
 
@@ -30,7 +31,7 @@ const inline = z.object({
   metadata: z.object({ language: z.string().optional(), sourceName: z.string().optional() }).strict().optional(),
 }).strict();
 const deletion = z.object({ agentId: id, documentId: id }).strict();
-const question = z.string().trim().min(1).max(500).refine(s => !/[\p{Cs}\u0000]/u.test(s));
+const question = z.string().trim().min(1).max(MAX_DOCUMENT_QUESTION).refine(s => !/[\p{Cs}\u0000]/u.test(s));
 const ask = z.union([
   z.strictObject({ agentId: id, question, runId: id.optional() }),
   z.strictObject({ agentId: id, question, runId: id, revision: z.number().int().nonnegative(),
@@ -75,7 +76,7 @@ export function createKnowledgeHandlers(store: Dependencies) {
         const agentId = agentIdFrom(request);
         if (!agentId) return fail("Choose a valid agent.", 400);
         const query = new URL(request.url).searchParams.get("q")?.trim();
-        if (query && (query.length > 500 || query.includes("\0"))) return fail("Check your search terms.", 400);
+        if (query && (query.length > MAX_DOCUMENT_QUESTION || query.includes("\0"))) return fail("Check your search terms.", 400);
         if (!query) return Response.json(await store.list(email, agentId), { headers });
         if (!await store.owns(email, agentId)) return fail("This agent is unavailable.", 404);
         const vector = documentOverview(query) ? undefined : (await store.embed?.([query], request.signal))?.[0];
@@ -130,7 +131,7 @@ export function createKnowledgeHandlers(store: Dependencies) {
         const target = agentIdFrom(request);
         if (!target) return fail("Choose a valid agent.", 400);
         agentId = target;
-        if (!mediaType || !["application/pdf", "text/plain", "text/markdown"].includes(mediaType)) return fail("Choose a PDF, TXT or Markdown file.", 415);
+        if (!mediaType || !Array.from(knowledgeMediaTypes.values()).includes(mediaType)) return fail("Choose a supported document or image.", 415);
         try { title = knowledgeTitle(decodeURIComponent(request.headers.get("x-file-name") ?? "")); }
         catch { return fail("Check the filename.", 400); }
         metadata = { sourceName: title };
@@ -154,7 +155,10 @@ export function createKnowledgeHandlers(store: Dependencies) {
           return fail("Could not verify the answer. Ask again.", error.status);
         }
         if (error.status === 413) return fail("The document exceeds the upload limit.", 413);
-          if (error.status === 422) return fail("Check the document for sensitive instructions, unreadable text, PDF encryption or the 200-page limit.", 422);
+        if (error.status === 422 && request.headers.get("content-type")?.startsWith("image/")) {
+          return fail("Could not read the image. Use a clear photo of text and check that OCR is available.", 422);
+        }
+        if (error.status === 422) return fail("Check the document for sensitive instructions, unreadable text, PDF encryption or the 200-page limit.", 422);
         return fail("Could not process this document.", error.status);
       }
       if (error && typeof error === "object" && "status" in error && error.status === 404) return fail("This agent or document is unavailable.", 404);

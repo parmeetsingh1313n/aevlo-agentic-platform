@@ -14,6 +14,25 @@ const message = (id, role, text, extra = {}) => ({ id, role, text, example: fals
 const history = (messages = [], extra = {}) => ({ revision, messages, pending: false, error: "", retryable: true, ...extra });
 const flush = async () => { await setImmediate(); await setImmediate(); };
 
+test("a saved retry uses the original document selection and the next prompt starts clean", async () => {
+  const documentIds = [runId];
+  const text = "/docs Summarize this document";
+  const first = message(1, "user", text, { documentIds });
+  const calls = [];
+  const session = createAgentChatSession(agentId, async (url, options) => {
+    if (!options?.body) return Response.json({ history: history([first], { error: "Please retry" }) });
+    calls.push(JSON.parse(options.body));
+    return Response.json({ history: history([first, message(2, "assistant", "Summary")], { revision: nextRevision }) });
+  }, true);
+  await session.loadHistory();
+  assert.ok(session.retry());
+  await flush();
+  assert.deepEqual(calls[0].documentIds, documentIds);
+  assert.ok(session.send("New task"));
+  await flush();
+  assert.equal(calls[1].documentIds, undefined);
+});
+
 test("session selection fences a delayed history poll and prevents overlapping writes", async () => {
   const poll = Promise.withResolvers(), change = Promise.withResolvers();
   const prior = history([], { sessionId: revision });

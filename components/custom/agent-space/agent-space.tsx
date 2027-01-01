@@ -167,7 +167,7 @@ function AgentSpaceContent() {
           setBrowserDrafts(drafts => ({ ...drafts, [draftKey]: value }));
           chat.consumeRecoveredDraft(live);
         } : updateMessageDraft}
-        onSend={text => !otherTask && chat.send(text, live)}
+        onSend={(text, documentIds) => !otherTask && chat.send(text, live, documentIds)}
         onChooseExecution={chat.chooseExecution}
         onSubmitBrowserLogin={chat.submitBrowserLogin}
         getBrowserLoginResult={chat.getBrowserLoginResult}

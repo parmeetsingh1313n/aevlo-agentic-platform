@@ -50,21 +50,87 @@
   padding: .625rem clamp(.875rem, 4cqi, 2rem) .875rem;
 }
 .wrap[data-live="true"] { padding: .5rem .875rem .875rem; }
-.wrap > div:first-child { border-radius: 1.25rem; box-shadow: var(--workspace-shadow); }
-.wrap textarea { display: block; padding: 1rem 1.15rem .35rem; }
-.controls { display:flex; align-items:center; flex-wrap: wrap; gap: .5rem; padding: .35rem .75rem .75rem 1.125rem; }
-.controls .send {
+.wrap > div:first-child {
+  border-radius: 1.8125rem;
+  box-shadow: var(--workspace-shadow);
+}
+.wrap > .withQuestions:first-child { border-radius: 1.25rem; }
+
+.inputRow {
+  display: flex;
+  align-items: flex-end;
+  min-width: 0;
+  gap: .25rem;
+  padding: .375rem;
+}
+.inputRow button {
+  flex: none;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  border-radius: 50%;
+}
+.inputRow textarea {
+  display: block;
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 2.75rem;
+  max-height: 12rem;
+  padding: .625rem .25rem;
+  line-height: 1.5rem;
+  resize: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.inputRow textarea:first-child { padding-left: 1rem; }
+.inputRow textarea::placeholder { white-space: nowrap; text-overflow: ellipsis; }
+.inputRow .send {
   width: 2.75rem;
   height: 2.75rem;
   border: none;
   background: var(--primary);
   color: var(--primary-foreground);
-  border-radius: 50%;
   transition: background 180ms, transform 200ms cubic-bezier(.2,.8,.3,1);
 }
-.controls .send:disabled { background: var(--muted); color: var(--muted-foreground); opacity: 1; }
-.controls .send:not(:disabled):hover { transform: translateY(-2px); background: color-mix(in srgb,var(--primary) 88%,white); }
-.controls .send:not(:disabled):active { transform: scale(.94); }
+.inputRow .send:disabled { background: var(--muted); color: var(--muted-foreground); opacity: 1; }
+.inputRow .send:not(:disabled):hover { background: color-mix(in srgb,var(--primary) 88%,white); }
+.inputRow .send:not(:disabled):active { transform: scale(.94); }
+.attachments {
+  display: flex;
+  gap: .5rem;
+  min-width: 0;
+  overflow-x: auto;
+  padding: .75rem .875rem .25rem;
+  scrollbar-width: thin;
+}
+.attachment {
+  display: inline-flex;
+  flex: none;
+  max-width: min(100%, 18rem);
+  align-items: center;
+  gap: .5rem;
+  padding-left: .75rem;
+  border: 1px solid var(--border);
+  border-radius: .875rem;
+  background: var(--muted);
+  font-size: .8125rem;
+}
+.attachment > svg { flex: none; color: var(--muted-foreground); }
+.attachment > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment button { width: 2.75rem; height: 2.75rem; border-radius: 50%; }
+.notice {
+  margin: .375rem .875rem 0;
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.notice[role="alert"] { color: var(--destructive); }
 .hint {
   text-align: center;
   margin-top: .75rem;
@@ -78,20 +144,13 @@
   .keys { display: flex; flex: none; align-items: center; gap: .175rem; }
 }
 @container (max-width: 27rem) {
-  .controls { padding: .3rem .625rem .625rem; }
-  .controls button { min-height: 44px; min-width: 44px; }
-  .controls > span { font-size: .6875rem; }
-  .controls:has(button[aria-label="Stop and send"]) > span { position: absolute; clip-path: inset(50%); }
-  .wrap textarea { min-height: 3rem; max-height: 6rem; padding: .75rem .875rem 0; }
-}
-@media (max-width: 480px) {
-  .controls button { min-height: 44px; min-width: 44px; }
+  .inputRow { gap: 0; }
 }
 @media (max-height: 620px) {
   .wrap { padding-block: .25rem .5rem; }
   .hint { display: none; }
-  .wrap textarea { min-height: 2.5rem; height: 2.5rem; padding-top: .375rem; }
+  .inputRow textarea { max-height: min(12rem, 27dvh); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .controls .send { transition: none; transform: none !important; }
+  .inputRow .send { transition: none; transform: none !important; }
 }

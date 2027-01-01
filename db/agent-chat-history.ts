@@ -251,6 +251,8 @@ export async function reserveAgentChatTurn(email: string, input: AgentChatInput,
     const turns = row.messages.filter(item => !item.source && !item.example);
     // Matching text alone cannot move a failed command to another browser or main chat.
     const previousTarget = turns.at(-1)?.browserTarget;
+    if (retry && turns.at(-1)?.documentIds?.join() !== input.documentIds?.join())
+      throw new ChatHistoryConflict(chatHistorySnapshot(row));
     if (retry && (previousTarget?.provider !== input.browserTarget?.provider || previousTarget?.sessionId !== input.browserTarget?.sessionId))
       throw new ChatHistoryConflict(chatHistorySnapshot(row));
     // A saved method click must be retried by its identity, never as task text.
@@ -260,6 +262,7 @@ export async function reserveAgentChatTurn(email: string, input: AgentChatInput,
     if (input.continuationId && row.waitingForTools?.id !== input.continuationId) throw new ChatHistoryConflict(chatHistorySnapshot(row));
     const user: SavedChatMessage = { id: await nextMessageId(row, transaction), role: "user", text: incoming.at(-1)!.content, example: false, createdAt: now.toISOString(),
       ...(input.browserTarget ? { browserTarget: input.browserTarget } : {}),
+      ...(input.documentIds ? { documentIds: input.documentIds } : {}),
       ...(input.continuationId || input.executionChoiceId || input.routineEditFeedback ? { automatic: true } : {}), ...(input.routineEditFeedback ? { routineEditFeedback: input.routineEditFeedback } : {}) };
     // Recompute the exact bounded context from the locked row. A client cannot
     // omit, edit or inject historical turns when the conversation rolls over.

@@ -30,7 +30,7 @@ import { createBrowserRoutineCapture } from "./routine-capture";
 import { answerMethodPicker, methodPicker } from "./agent-method-picker";
 
 type Dependencies = {
-  answerFromKnowledge?: (email:string, agentId:string, text:string, signal:AbortSignal, previous?:string) => Promise<string|null>;
+  answerFromKnowledge?: (email:string, agentId:string, text:string, signal:AbortSignal, previous?:string, documentIds?:string[]) => Promise<string|null>;
   getSession: () => Promise<Session | null>;
   get: typeof getAgentForUser;
   execute: (agent: ExecutableAgent, messages: ChatMessage[], signal: AbortSignal, tools?: Tool[], planning?: AgentPlanningContext) => Promise<AgentExecutorReply | string>;
@@ -95,7 +95,7 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       if (!email) return Response.json({ error: "Sign in to chat with your agent." }, { status: 401, headers });
       const input = validateAgentChatInput(await readAgentChatBody(request));
       if (!input) return Response.json({ error: "Send a valid conversation ending with your message." }, { status: 400, headers });
-      const allowClose = !input.editRoutineId && !input.continuationId && !input.executionChoiceId;
+      const allowClose = !input.documentIds && !input.editRoutineId && !input.continuationId && !input.executionChoiceId;
       const closeFollowup = allowClose ? explicitBrowserCloseFollowup(input.messages.at(-1)?.content ?? "") : null;
       const closeRequest = allowClose ? explicitBrowserCloseRequest(input.messages.at(-1)?.content ?? "") ?? closeFollowup : null;
       const savedAgent = await dependencies.get(email, input.agentId);
@@ -388,8 +388,11 @@ export function createAgentChatHandler(dependencies: Dependencies) {
       }
       const question = input.messages.at(-1)?.content.trim() ?? "";
       const canRead = !stored && !editingRoutine && !selected && !executionTask && !input.steeringRequestId && !closeFollowup;
+      if (input.documentIds && (!canRead || !dependencies.answerFromKnowledge)) {
+        throw new AgentChatError("Finish the current task before asking about attached files.", 409, false);
+      }
       if (canRead && dependencies.answerFromKnowledge && /^\/docs(?:\s|$)/i.test(question)) {
-        const answer = await dependencies.answerFromKnowledge(email,input.agentId,question,signal);
+        const answer = await dependencies.answerFromKnowledge(email,input.agentId,question,signal,undefined,input.documentIds);
         return await respond({response:answer ?? "No supporting passage found."});
       }
       // Explicit browser execution needs only that provider. Unrelated account

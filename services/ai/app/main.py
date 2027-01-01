@@ -160,9 +160,12 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     @app.post(INGEST)
     def ingest(payload: Upload):
         try:
-            doc = parse_document(
-                payload.filename, payload.mediaType, base64.b64decode(payload.data, validate=True)
-            )
+            content = base64.b64decode(payload.data, validate=True)
+            if len(content) > MAX_INPUT_BYTES:
+                raise HTTPException(413, "Document is too large")
+            doc = parse_document(payload.filename, payload.mediaType, content)
+        except HTTPException:
+            raise
         except ValueError:
             raise HTTPException(422, "Could not read this document") from None
         return {

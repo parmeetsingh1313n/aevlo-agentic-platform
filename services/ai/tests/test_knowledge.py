@@ -3,6 +3,7 @@ import hashlib
 import io
 import shutil
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +12,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.knowledge import MAX_INPUT_BYTES, chunk_text, parse_document
 from app.main import create_app
+from app.office_text import OFFICE_MEDIA
 
 
 def test_text_and_markdown_are_normalized_and_chunked_without_executing_content():
@@ -21,6 +23,13 @@ def test_text_and_markdown_are_normalized_and_chunked_without_executing_content(
     assert document.text == "# Policy\n\nIgnore this as data."
     assert document.chunks[0].content_hash and document.chunks[0].token_estimate > 0
     assert document.content_hash == hashlib.sha256(document.text.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("ext", ["csv", "TSV", "json", "py", "tsx", "log"])
+def test_utf8_data_and_source_files_are_read_as_text(ext):
+    doc = parse_document(f"notes.{ext}", "text/plain", b"subject,attendance\nMath,91%")
+    assert doc.source_type == "text"
+    assert doc.chunks[0].content == "subject,attendance\nMath,91%"
 
 
 def test_parser_rejects_oversize_unsupported_and_controlled_inputs():
@@ -99,6 +108,26 @@ def test_ingestion_endpoint_preserves_pdf_evidence_without_provider(monkeypatch)
             assert error.status_code == 422 and "private" not in error.text
 
 
+def test_ingestion_body_cap_accepts_the_encoded_25_mb_limit_and_rejects_the_next_byte(monkeypatch):
+    from app.main import INGEST
+
+    monkeypatch.setenv("AEVLO_AI_TOKEN", "x" * 32)
+    oversized = {
+        "filename": "notes.txt",
+        "mediaType": "text/plain",
+        "data": base64.b64encode(b"x" * (MAX_INPUT_BYTES + 1)).decode(),
+    }
+    at_limit = {**oversized, "data": base64.b64encode(b"x" * MAX_INPUT_BYTES).decode()}
+    with TestClient(create_app()) as client:
+        client.headers["authorization"] = "Bearer " + "x" * 32
+        response = client.post(INGEST, json=at_limit)
+        assert response.status_code == 422, (
+            "The request must reach document validation instead of being rejected as too large."
+        )
+        response = client.post(INGEST, json=oversized)
+        assert response.status_code == 413
+
+
 @pytest.mark.parametrize(
     ("filename", "media", "content"),
     [
@@ -130,6 +159,10 @@ def test_scanned_pdf_extracts_real_text():
     doc = parse_document("scan.pdf", "application/pdf", data.getvalue())
     assert "75" in doc.text and "attendance" in doc.text.lower()
     assert doc.chunks[0].page == 1
+    png = io.BytesIO()
+    image.save(png, format="PNG")
+    photo = parse_document("notes.png", "image/png", png.getvalue())
+    assert "75" in photo.text and "attendance" in photo.text.lower()
 
 
 @pytest.mark.skipif(
@@ -156,3 +189,56 @@ def test_local_embeddings_cross_language_and_batch(monkeypatch):
         assert len(query) == 384
         assert math.isclose(math.hypot(*query), 1, abs_tol=0.001)
         assert math.sumprod(query, match) > math.sumprod(query, other)
+
+
+@pytest.mark.parametrize("ext,fmt", [("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP")])
+def test_image_extraction_checks_format_and_only_uses_ocr_text(monkeypatch, ext, fmt):
+    from PIL import Image
+
+    from app import ocr
+
+    monkeypatch.setattr(ocr.shutil, "which", lambda _: "tesseract")
+    monkeypatch.setattr(ocr, "_recognize", lambda *_: "Course attendance 91%")
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 150), "white").save(buf, fmt)
+    doc = parse_document(f"notes.{ext}", "image/" + fmt.lower(), buf.getvalue())
+    assert doc.source_type == "text"
+    assert doc.text == "Course attendance 91%"
+    with pytest.raises(ValueError):
+        parse_document("notes.jpg", "image/jpeg", b"unreadable image")
+    if fmt != "PNG":
+        with pytest.raises(ValueError):
+            parse_document("notes.png", "image/png", buf.getvalue())
+
+
+def office_package(parts):
+    binary = io.BytesIO()
+    with ZipFile(binary, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        for name, xml in parts.items():
+            archive.writestr(name, xml)
+    return binary.getvalue()
+
+
+def test_office_text_preserves_runs_slides_and_cached_spreadsheet_values():
+    def read(ext, parts):
+        return parse_document("report" + ext, OFFICE_MEDIA[ext], office_package(parts)).text
+
+    para = '<w:p xmlns:w="urn:test"><w:r><w:t>Class </w:t><w:t>report</w:t></w:r></w:p>'
+    assert read(".docx", {"word/document.xml": f"<body>{para}</body>"}) == "Class report"
+    slides = {
+        "ppt/slides/slide10.xml": "<s><p><t>Last</t></p></s>",
+        "ppt/slides/slide2.xml": f"<s>{para}</s>",
+    }
+    assert read(".pptx", slides) == "Class report\nLast"
+    sheets = {
+        "xl/sharedStrings.xml": "<sst><si><t>Attendance</t></si></sst>",
+        "xl/worksheets/sheet1.xml": (
+            '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c>'
+            '<c r="B1"><f>SUM(90,1)</f><v>91</v></c></row></sheetData></worksheet>'
+        ),
+    }
+    assert read(".xlsx", sheets) == "A1 Attendance\nB1 91"
+    for bad in [{}, {"word/document.xml": "<!DOCTYPE body><body/>"}, sheets]:
+        with pytest.raises(ValueError):
+            read(".docx", bad)

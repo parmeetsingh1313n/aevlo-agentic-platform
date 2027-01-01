@@ -74,6 +74,10 @@ test("isolated PostgreSQL verifies the knowledge installer, retrieval, ownership
       assert.equal((await search(email,second,question,8,db)).length,0);
     }
     assert.equal((await search(email,agentId,"What is the tuition in this PDF?",8,db)).length,0);
+    const selected = await search(email, agentId, "one", 8, db, undefined, [text.documentId]);
+    assert.deepEqual(Array.from(selected, row => row.documentId), [text.documentId, text.documentId]);
+    assert.equal((await search(other, agentId, "one", 8, db, undefined, [text.documentId])).length, 0);
+    assert.equal((await search(email, second, "one", 8, db, undefined, [text.documentId])).length, 0);
     await remove(email,agentId,pdf.documentId,db);
     assert.equal((await search(email,agentId,"what is present in pdf",8,db)).length,0);
     await remove(email,agentId,text.documentId,db);
@@ -103,7 +107,7 @@ test("isolated PostgreSQL verifies the knowledge installer, retrieval, ownership
     const { parseKnowledge } = loadModule("lib/knowledge-parser.ts");
     const store = {
       getSession:async()=>({user:{email}}),owns:async()=>true,
-      list:(e,id)=>list(e,id,db), search:(e,id,q,n,_,v)=>search(e,id,q,n,db,v),
+      list:(e,id)=>list(e,id,db), search:(e,id,q,n,_,v,ids)=>search(e,id,q,n,db,v,ids),
       ingest:(e,id,input)=>save(e,id,input,db), parse:parseKnowledge,
       embed:embedLocalKnowledge, answer:answerKnowledge,
       hasDocuments:async(e,id)=>(await list(e,id,db)).length>0,
@@ -117,10 +121,12 @@ test("isolated PostgreSQL verifies the knowledge installer, retrieval, ownership
     const chat = createAgentChatHandler({getSession:store.getSession,get:async()=>({name:"Knowledge",agentId,userEmail:email}),
       assessTask:async()=>({kind:"conversation",matchingTools:[],summary:"Question"}),
       execute:async()=>"general answer",answerFromKnowledge:createChatKnowledge(store)});
-    const ask = async content => (await (await chat(new Request("http://localhost/api/agent/chat",{
+    const ask = async (content, documentIds) => (await (await chat(new Request("http://localhost/api/agent/chat",{
       method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify({agentId,messages:[{role:"user",content}]}),
+      body:JSON.stringify({agentId,documentIds,messages:[{role:"user",content}]}),
     }))).json()).response;
+    assert.match(await ask("/docs Last?", [receipt.documentId]), /Handbook\.pdf · page 3/);
+    assert.match(await ask("/docs Last?", [randomUUID()]), /no longer available/);
     assert.match(await ask("Last?"), /Handbook\.pdf · page 3[\s\S]*Last/);
     assert.match(await ask("/docs Last?"), /Handbook\.pdf · page 3/);
     assert.match(await ask("/docs what is present in pdf"), /Handbook\.pdf · page 1[\s\S]*First/);

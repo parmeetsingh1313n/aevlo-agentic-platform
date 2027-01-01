@@ -6,6 +6,7 @@ import { AgentChatError } from "./agent-chat-validation";
 import { createKnowledgeWorkflow } from "./agent-workflow";
 import { answerKnowledge } from "./knowledge-answer";
 import { configuredKnowledgeEmbedding } from "./knowledge-embeddings";
+import { MAX_DOCUMENT_QUESTION } from "./knowledge-files";
 import { documentOverview } from "./knowledge-query";
 import { formatKnowledgeChatAnswer } from "./knowledge-chat-format";
 
@@ -26,11 +27,11 @@ export function createChatKnowledge(store = {
     return Boolean(found);
   },
 }) {
-  return async (email:string, agentId:string, text:string, signal:AbortSignal, previous?:string) => {
+  return async (email:string, agentId:string, text:string, signal:AbortSignal, previous?:string, documentIds?:string[]) => {
     const explicit = /^\/docs(?:\s|$)/i.test(text);
     const strict = explicit || /\b(?:uploaded|pdf|knowledge base|my documents?|my files?)\b/i.test(text);
     let question = text.replace(/^\/docs(?:\s+|$)/i,"").trim();
-    const decision = explicit && /^(approve|cancel) ([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}) ([\s\S]+)$/i.exec(question);
+    const decision = explicit && !documentIds && /^(approve|cancel) ([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}) ([\s\S]+)$/i.exec(question);
     if (decision) {
       if (!store.workflow) return "This review is no longer available.";
       const run = await store.workflow.transition(email,{agentId,runId:decision[2],revision:0,
@@ -38,26 +39,32 @@ export function createChatKnowledge(store = {
       return "answer" in run ? cited(run) : "Review cancelled.";
     }
     if (!question) return "Which question should I look up in your documents?";
-    if (question.length > 500) return strict ? "Please shorten your document question to 500 characters." : null;
+    if (question.length > MAX_DOCUMENT_QUESTION) return strict ? "Please shorten your document question to 500 characters." : null;
     if (!strict && /^(hi|hey|hello|thanks|ok|thank you|namaste)[!. ]*$/i.test(question)) return null;
     if (previous && /^(?:and |what about |aur |usme |isme |explain (?:it|that)|tell me more)/i.test(question)) {
       const combined = previous.replace(/^\/docs\s+/i,"") + "\n" + question;
-      if (combined.length <= 500) question = combined;
+      if (combined.length <= MAX_DOCUMENT_QUESTION) question = combined;
     }
     const overview = documentOverview(question);
     if (!strict && !overview && !knowledgeTerms(question).length) return null;
     signal.throwIfAborted();
     let rows:Awaited<ReturnType<typeof searchKnowledge>>;
     try {
-      if (!await store.hasDocuments(email,agentId)) return strict ? "No documents are uploaded for this agent." : null;
+      if (documentIds) {
+        const available = await store.list(email, agentId);
+        if (!documentIds.every(id => available.some(doc => doc.documentId === id && doc.status === "ready"))) {
+          return "An attached file is no longer available. Attach the files again and retry.";
+        }
+      } else if (!await store.hasDocuments(email,agentId)) return strict ? "No documents are uploaded for this agent." : null;
       const vector = overview ? undefined : (await store.embed?.([question],signal))?.[0];
-      rows = await store.search(email,agentId,question,8,undefined,vector);
+      rows = await store.search(email,agentId,question,8,undefined,vector,documentIds);
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof AgentChatError && error.status === 422) throw error;
       if (!strict) return null;
       throw new AgentChatError("Document search is unavailable. Please retry.",503);
     }
+    if (!rows.length && documentIds) return "I couldn't find supporting evidence in the attached files.";
     if (!rows.length) return overview === "pdf" ? "No ready PDF found for this agent." : strict ? missing : null;
     if (store.workflow) {
       const review = await store.workflow.prepare(email,{agentId,question},rows,signal);

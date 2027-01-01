@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { db, agentConfig, agentKnowledgeChunks as chunks, agentKnowledgeDocuments as documents } from "@/db";
 import type { KnowledgeDocumentMetadata } from "@/lib/knowledge-ingestion";
 import type { ParsedKnowledge } from "@/lib/knowledge-parser";
@@ -73,7 +73,7 @@ export function knowledgeTerms(query:string) {
 }
 
 export async function searchKnowledge(email: string, agentId: string, query: string, limit = 8,
-  database: Pick<Database, "select"> = db, vector?: number[]) {
+  database: Pick<Database, "select"> = db, vector?: number[], documentIds?: string[]) {
   if (query.length > 500) return [];
   const overview = documentOverview(query);
   const terms = overview ? [] : knowledgeTerms(query);
@@ -97,6 +97,7 @@ export async function searchKnowledge(email: string, agentId: string, query: str
   }).from(chunks).innerJoin(documents, relation).$dynamic();
   if (store) selection.leftJoin(sql`${store.table} v`, sql`v."chunkId" = ${chunks.chunkId}`);
   return selection.where(and(scope(email.trim().toLowerCase(), agentId), eq(documents.status, "ready"),
+      documentIds ? inArray(documents.documentId, documentIds) : undefined,
       overview === "pdf" ? eq(documents.sourceType,"pdf") : undefined,
       overview || summary ? undefined : or(...matching, vector ? sql`${similarity} >= ${vector.length === 384 ? 0.42 : 0.35}` : undefined)))
     .orderBy(...(overview

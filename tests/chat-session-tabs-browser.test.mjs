@@ -91,6 +91,10 @@ test("workspace preserves chat tabs and centers the welcome artwork", { timeout:
       const memory = memoryEndpoint(agentId);
       const guide = { documentId: randomUUID(), title: "Handbook.txt", sourceType: "text", metadata: {} };
       let uploaded = false;
+      const posts = [];
+      const sent = [];
+      const answer = "**91 percent**\n\n**Source**\n\nHandbook.txt\n\n> Attendance is 91%.";
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
       const first = { id: randomUUID(), title: "Quarterly revenue", answer: "Revenue rose by nine percent." };
       const second = { id: randomUUID(), title: "Supplier review", answer: "Three suppliers met the criteria." };
       const fresh = { id: randomUUID(), title: "New conversation" };
@@ -111,24 +115,39 @@ test("workspace preserves chat tabs and centers the welcome artwork", { timeout:
         if (pathname === "/api/agent/knowledge") {
           if (request.method() === "GET") return route.fulfill({ json: uploaded ? [guide] : [] });
           if (request.method() === "POST") {
+            assert.equal(searchParams.get("agentId"), agentId);
+            const title = decodeURIComponent(request.headers()["x-file-name"]);
+            posts.push(title);
+            if (title === "Unavailable.pdf") return route.fulfill({ json: {} });
+            if (title === "Sample.pdf") {
+              assert.equal(request.headers()["content-type"], "application/pdf");
+              assert.equal(request.postData(), "%PDF-test");
+              return route.fulfill({ json: { created: true, documentId: randomUUID() } });
+            }
+            assert.equal(title, guide.title);
+            assert.equal(request.headers()["content-type"], "text/plain");
             assert.equal(request.postData(), "Attendance is 91%.");
+            const created = !uploaded;
             uploaded = true;
-            return route.fulfill({ json: { created: true, documentId: guide.documentId } });
+            return route.fulfill({ json: { created, documentId: guide.documentId } });
           }
-          if (request.method() === "PATCH" && request.postDataJSON().question === "Reviewed attendance?") {
-            const { action, runId } = request.postDataJSON();
-            return route.fulfill({json: action === "approve" ? {
-              answer: "Reviewed answer", citations: [{title:guide.title,quote:"91%",chunkIndex:0}]
-            } : {status:"waiting_approval", runId, revision:0, expiresAt:new Date(Date.now()+600000).toISOString(),
-              sources:[{title:guide.title,chunkIndex:0}]}});
-          }
-          if (request.method() === "PATCH") return route.fulfill({ json: {
-            answer: "91 percent", citations: [{ title: guide.title, quote: "Attendance is 91%.", chunkIndex: 0 }],
-          } });
           if (request.method() === "DELETE") {
             uploaded = false;
             return route.fulfill({ json: { deleted: true } });
           }
+        }
+        if (pathname === "/api/agent/chat") {
+          const body = request.postDataJSON();
+          assert.equal(body.agentId, agentId);
+          const text = body.messages.at(-1).content;
+          sent.push(text);
+          assert.deepEqual(body.documentIds, [guide.documentId]);
+          revision = randomUUID();
+          return route.fulfill({ json: { history: { sessionId: current.id, revision,
+            messages: [
+              { id: 3, role: "user", text, documentIds: body.documentIds, example: false, createdAt: updatedAt },
+              { id: 4, role: "assistant", text: answer, example: false, createdAt: updatedAt },
+            ], pending: false, retryable: true, error: "" } } });
         }
         if (pathname === "/api/agent/chat/history") {
           if (request.method() === "GET") {
@@ -218,23 +237,91 @@ test("workspace preserves chat tabs and centers the welcome artwork", { timeout:
       assert.deepEqual(changes, [second.title, first.title, second.title, first.title, fresh.title, first.title]);
       assert.deepEqual(starterReads, [fresh.id], "Only a new, empty conversation needs starters");
       await scope.test("manage memories and correct a recap", () => exerciseMemory(page, memory));
-      await scope.test("upload a document, ask for evidence and confirm deletion", async () => {
-        await page.getByRole("button", { name: "Knowledge", exact: true }).click();
+      const form = page.getByRole("form", { name: "Agent conversation" });
+      const plus = button(form, "Upload file");
+      const send = button(form, "Send message");
+      await scope.test("one compact row grows with typing and scrolls only past the cap", async () => {
+        await composer.fill("");
+        const initial = await form.boundingBox();
+        assert.ok(initial.height >= 52 && initial.height <= 64, JSON.stringify(initial));
+        for (const control of [plus, composer, send]) {
+          const box = await control.boundingBox();
+          assert.ok(Math.abs((box.y + box.height / 2) - (initial.y + initial.height / 2)) <= 1);
+          assert.ok(box.width >= 44 && box.height >= 44);
+        }
+        await composer.fill("A short message");
+        assert.equal((await form.boundingBox()).height, initial.height);
+        await composer.press("Shift+Enter");
+        await composer.pressSequentially("Next line");
+        const two = (await form.boundingBox()).height;
+        assert.ok(two > initial.height);
+        await composer.fill("Multiline draft ".repeat(120));
+        const dims = await composer.evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+          return { height: el.clientHeight, width: el.clientWidth, scroll: el.scrollHeight,
+            x: el.scrollWidth, y: el.scrollTop, overflow: getComputedStyle(el).overflowY };
+        });
+        assert.ok(dims.height <= 192 && dims.height > two && dims.scroll > dims.height, JSON.stringify(dims));
+        assert.ok(dims.x <= dims.width + 1 && dims.y > 0 && dims.overflow === "auto", JSON.stringify(dims));
+        assert.ok(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await composer.fill("");
+        assert.equal((await form.boundingBox()).height, initial.height);
+      });
+      await scope.test("upload with plus, send in main chat, copy the cited reply and manage Knowledge", async () => {
         const panel = page.getByRole("dialog", { name: "Knowledge" });
+        await button(page, "Knowledge").click();
         await panel.getByText("No documents yet").waitFor();
-        await panel.locator('input[type="file"]').setInputFiles({ name: guide.title, mimeType: "text/plain",
-          buffer: Buffer.from("Attendance is 91%.") });
+        assert.equal(await panel.getByRole("textbox").count(), 0);
+        const file = { name: guide.title, mimeType: "text/plain", buffer: Buffer.from("Attendance is 91%.") };
+        await panel.locator('input[type="file"]').setInputFiles(file);
         await panel.getByText("Document added.").waitFor();
-        await panel.getByPlaceholder("Ask your documents").fill("Attendance?");
-        await panel.getByRole("button", { name: "Ask" }).click();
-        await panel.getByText("Attendance is 91%.").waitFor();
-        await panel.getByPlaceholder("Ask your documents").fill("Reviewed attendance?");
-        await panel.getByRole("button", { name: "Ask" }).click();
-        const approve = panel.getByRole("button", { name:"Approve and ask" });
-        await approve.waitFor({timeout:2500});
-        assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-        await approve.click();
-        await panel.getByText("Reviewed answer").waitFor();
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "hidden" });
+        const upload = async files => {
+          const chooser = page.waitForEvent("filechooser");
+          await plus.click();
+          const picker = await chooser;
+          assert.ok(picker.isMultiple());
+          await picker.setFiles(files);
+        };
+        await composer.fill("Attendance?");
+        const pdf = { name: "Sample.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-test") };
+        await upload([{ ...file, name: "program.exe" }]);
+        await page.getByRole("alert").filter({ hasText: "Choose a PDF" }).waitFor();
+        assert.ok(await send.isEnabled());
+        assert.deepEqual(posts, [guide.title]);
+        await upload([{ ...pdf, name: "Unavailable.pdf" }, pdf, file, file]);
+        await page.getByRole("alert").filter({ hasText: "could not be confirmed" }).waitFor();
+        assert.equal(await composer.inputValue(), "Attendance?");
+        assert.deepEqual(posts, [guide.title, "Unavailable.pdf", "Sample.pdf", guide.title, guide.title]);
+        assert.equal(await form.getByRole("listitem").count(), 2);
+        await button(form, "Remove Sample.pdf from message").click();
+        assert.equal(await form.getByRole("listitem").count(), 1);
+        await composer.fill("   /docs " + "A".repeat(501));
+        assert.ok(await send.isDisabled());
+        await composer.press("Enter");
+        assert.deepEqual(sent, []);
+        await composer.fill("Attendance?");
+        await send.click();
+        await messages.getByText("91 percent", { exact: true }).waitFor();
+        await messages.getByText("Attendance is 91%.", { exact: true }).waitFor();
+        assert.deepEqual(sent, ["/docs Attendance?"]);
+        assert.equal(await composer.inputValue(), "");
+        assert.equal(await form.getByRole("listitem").count(), 0);
+        const copy = button(messages, "Copy reply").last();
+        assert.equal((await copy.innerText()).trim(), "");
+        assert.equal(await copy.locator("svg").count(), 1);
+        await copy.click();
+        await button(messages, "Copied").waitFor();
+        assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll("\r\n", "\n"), answer);
+        const longDraft = "Keep this wrapped draft. ".repeat(28);
+        await composer.fill(longDraft);
+        await composer.press("ArrowUp");
+        assert.equal(await composer.inputValue(), longDraft);
+        await composer.fill("");
+        await button(page, "Knowledge").click();
+        await panel.getByText(guide.title, { exact: true }).waitFor();
+        assert.equal(await panel.getByRole("textbox").count(), 0);
         assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         await panel.getByRole("button", { name: "Delete Handbook.txt" }).click();
         await panel.getByRole("button", { name: "Delete", exact: true }).click();

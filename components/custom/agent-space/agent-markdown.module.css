@@ -194,7 +194,7 @@
   .prose h2 { font-size: 1.35em; }
 }
 @media (pointer: coarse) {
-  .action { min-height: 2.75rem; }
+  .action { min-width: 2.75rem; min-height: 2.75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .prose [data-word-enter="true"] { animation: none; }

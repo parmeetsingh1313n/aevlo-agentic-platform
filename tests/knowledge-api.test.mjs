@@ -3,6 +3,8 @@ import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createKnowledgeHandlers } = loadModule("lib/agent-knowledge-api.ts");
+const { MAX_UPLOAD_BYTES } = loadModule("lib/knowledge-parser.ts");
+const { uploadKnowledgeFile } = loadModule("components/custom/agent-space/knowledge-upload.ts");
 const agentId = "11111111-1111-4111-8111-111111111111";
 const documentId = "22222222-2222-4222-8222-222222222222";
 function handlers(overrides = {}) {
@@ -59,6 +61,55 @@ test("file parsing follows ownership, ignores no failures and stores only the pa
   assert.equal(response.status, 503);
   assert.doesNotMatch(await response.text(), /private SQL/);
   assert.equal(failed.calls.length, 0);
+});
+
+test("the upload endpoint rejects a declared body over the 25 MB per-file cap before reading it", async () => {
+  assert.equal(MAX_UPLOAD_BYTES, 25 * 1024 * 1024);
+  await assert.rejects(uploadKnowledgeFile(agentId, new File([Buffer.alloc(MAX_UPLOAD_BYTES + 1)], "Notes.txt"), new AbortController().signal), /25 MB/);
+  const input = Buffer.alloc(MAX_UPLOAD_BYTES, 97);
+  const accepted = await handlers({
+    parse: async file => {
+      assert.equal(Buffer.from(file.data, "base64").length, MAX_UPLOAD_BYTES);
+      return { sourceType: "text", pageCount: null, chunks: [] };
+    },
+  }).POST(new Request(`http://localhost/api/agent/knowledge?agentId=${agentId}`, {
+    method: "POST",
+    headers: { "content-type": "text/plain", "content-length": String(input.length), "x-file-name": "Notes.txt" },
+    body: input,
+  }));
+  assert.equal(accepted.status, 201);
+  const response = await handlers().POST(new Request(`http://localhost/api/agent/knowledge?agentId=${agentId}`, {
+    method: "POST",
+    headers: { "content-type": "text/plain", "content-length": String(MAX_UPLOAD_BYTES + 1), "x-file-name": "Notes.txt" },
+    body: "small fixture",
+  }));
+  assert.equal(response.status, 413);
+});
+
+test("the upload client accepts a 25 MB file and rejects the next byte before network access", async () => {
+  const file = new File([Buffer.alloc(MAX_UPLOAD_BYTES)], "Handbook.txt", { type: "text/plain" });
+  const documentId = "33333333-3333-4333-8333-333333333333";
+  let requested = false;
+  const receipt = await uploadKnowledgeFile(agentId, file, new AbortController().signal, async (url, options) => {
+    requested = true;
+    assert.equal(url, `/api/agent/knowledge?agentId=${agentId}`);
+    assert.equal(options.headers["content-type"], "text/plain");
+    assert.equal(options.headers["x-file-name"], "Handbook.txt");
+    assert.equal(options.body, file);
+    return Response.json({ created: true, documentId }, { status: 201 });
+  });
+  assert.equal(receipt.documentId, documentId);
+  assert.equal(receipt.created, true);
+  assert.equal(requested, true);
+  requested = false;
+  await assert.rejects(
+    uploadKnowledgeFile(agentId, new File([Buffer.alloc(MAX_UPLOAD_BYTES + 1)], "Huge.txt"), new AbortController().signal, async () => {
+      requested = true;
+      return Response.json({ created: true, documentId });
+    }),
+    /25 MB/,
+  );
+  assert.equal(requested, false);
 });
 
 test("knowledge API rejects cross-site writes and invalid identity before storage", async () => {

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentChatError } from "./agent-chat-validation";
 import { configuredAiServiceOptions, createAiServiceClient, type AiServiceOptions } from "./ai-service";
 
-export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+export { MAX_UPLOAD_BYTES } from "./knowledge-files";
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const page = z.number().int().min(1).max(200);
 const offset = z.number().int().min(0).max(1_000_000);

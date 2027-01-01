@@ -217,12 +217,13 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       .map((message) => ({ role: message.role, content: getPreviewMessageContent(message) }));
     try {
       const timezone = browserTimezone();
-      const browserTarget = context.findLast(message => !message.source)?.browserTarget;
+      const { browserTarget, documentIds } = context.findLast(message => !message.source) ?? {};
       const response = await fetcher("/api/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(selection ? { agentId, executionChoiceId: selection.choiceId, executionMode: selection.mode } : continuationId ? { agentId, continuationId } : { agentId, messages, timezone,
           ...(browserTarget ? { browserTarget } : {}),
+          ...(documentIds ? { documentIds } : {}),
           ...(state.editRoutineId ? { editRoutineId: state.editRoutineId } : {}), ...(steeringRequestId && !state.editRoutineId ? { steeringRequestId } : {}),
           ...(state.messages.at(-1)?.routineEditFeedback ? { routineEditFeedback: state.messages.at(-1)?.routineEditFeedback } : {}) }),
           requestId, ...(persistHistory ? { historyRevision } : {}) }),
@@ -580,7 +581,8 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    send: (text: string, browserTarget?: BrowserTarget) => {
+    send: (text: string, browserTarget?: BrowserTarget, documentIds?: string[]) => {
+      if (documentIds && (browserTarget || state.editRoutineId || request || state.pending || activeRequestId)) return false;
       if (browserTarget && state.editRoutineId) return false;
       const trimmed = text.trim();
       if (!trimmed || trimmed.length > 4000 || !state.active || state.capacityReached || state.historyLoading || state.historyError || loginRequest || state.browserLoginPending || stopRequest || state.stopping) return false;
@@ -596,7 +598,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         });
         return true;
       }
-      const started = begin({ type: "send", text, browserTarget });
+      const started = begin({ type: "send", text, browserTarget, documentIds });
       if (started) { reportedRoutineIssues.clear(); queuedRoutineFeedback = undefined; }
       return started;
     },

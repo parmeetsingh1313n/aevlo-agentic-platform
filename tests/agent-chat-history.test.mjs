@@ -38,6 +38,21 @@ test("history schema has exactly one document per agent, an owner-composite casc
   }
 });
 
+test("attachment scope survives restoration and is limited to valid document questions", () => {
+  const documentIds = [randomUUID(), randomUUID()];
+  const content = "/docs What does the report say?";
+  const body = { agentId, documentIds, messages: [{ role: "user", content }] };
+  assert.deepEqual(plain(validateAgentChatInput(body).documentIds), documentIds);
+  const history = snapshot({ messages: [{ ...user(1, content), documentIds }] });
+  assert.deepEqual(plain(parseChatHistorySnapshot(history)), history);
+  for (const ids of [[], ["bad"], Array.from({ length: 9 }, () => randomUUID()), [...documentIds, documentIds[0]]]) {
+    assert.equal(validateAgentChatInput({ ...body, documentIds: ids }), null);
+    assert.equal(parseChatHistorySnapshot(snapshot({ messages: [{ ...user(1, content), documentIds: ids }] })), null);
+  }
+  assert.equal(validateAgentChatInput({ ...body, messages: [{ role: "user", content: "Ordinary chat" }] }), null);
+  assert.equal(validateAgentChatInput({ ...body, editRoutineId: randomUUID() }), null);
+});
+
 test("restoration preserves safe question metadata and standalone routine output without breaking turn ordering", () => {
   const interaction = { id: randomUUID(), questions: [{ id: "detail", prompt: "What should I summarize?", mode: "single",
     options: [{ id: "notes", label: "Notes" }, { id: "report", label: "Report" }] }] };

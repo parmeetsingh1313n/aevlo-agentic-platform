@@ -20,6 +20,7 @@ export type AgentDraft = {
   agentImage: string;
 };
 export type PreviewMessage = {
+  documentIds?: string[];
   browserTarget?: import("./browser-types").BrowserTarget;
   id: number;
   role: "user" | "assistant";
@@ -51,7 +52,7 @@ export type AgentPreviewState = {
 };
 export type AgentPreviewAction =
   | { type: "toggle" | "clear" | "example" | "retry" }
-  | { type: "send"; text: string; browserTarget?: PreviewMessage["browserTarget"]; automatic?: boolean; executionMode?: ExecutionMode; routineEditFeedback?: RoutineEditFeedback }
+  | { type: "send"; text: string; documentIds?: string[]; browserTarget?: PreviewMessage["browserTarget"]; automatic?: boolean; executionMode?: ExecutionMode; routineEditFeedback?: RoutineEditFeedback }
   | { type: "reply"; text: string; interaction?: AgentInteraction; routine?: RoutineProposal; routineCapture?: BrowserRoutineCapture; suggestedTools?: ToolSuggestion[]; executionChoice?: ExecutionChoice; browserLogin?: BrowserLoginChallenge }
   | { type: "fail"; error: string; retryable?: boolean };
 export const MAX_PREVIEW_MESSAGE_LENGTH = 4000;
@@ -182,6 +183,7 @@ export function agentPreviewReducer(
             text,
             example: false,
             ...(action.automatic ? { automatic: true } : {}),
+            ...(action.documentIds ? { documentIds: action.documentIds } : {}),
             ...(action.browserTarget ? { browserTarget: action.browserTarget } : {}),
             ...(action.routineEditFeedback ? { routineEditFeedback: action.routineEditFeedback } : {}),
           },

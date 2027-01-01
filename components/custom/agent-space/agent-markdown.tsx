@@ -24,9 +24,9 @@ function CopyAction({ text, label }: { text: string; label: string }) {
     }
   }
   const Icon = status === "Copied" ? Check : Copy;
-  return <button type="button" className={styles.action} aria-label={label} title={label} onClick={copy}>
+  return <button type="button" className={styles.action} aria-label={status || label} title={status || label} onClick={copy}>
     <Icon size={15} role="presentation" />
-    <span role="status">{status || "Copy"}</span>
+    <span className="sr-only" role="status">{status}</span>
   </button>;
 }
 

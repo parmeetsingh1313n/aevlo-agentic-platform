@@ -16,9 +16,10 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-from .ocr import read_image_page
+from .ocr import read_image_page, read_uploaded_image
+from .office_text import OFFICE_MEDIA, read_office_text
 
-MAX_INPUT_BYTES = 8 * 1024 * 1024
+MAX_INPUT_BYTES = 25 * 1024 * 1024
 MAX_DOCUMENT_CHARS = 1_000_000
 MAX_PAGES = 200
 CHUNK_CHARS = 1_800
@@ -117,17 +118,33 @@ def parse_document(filename: str, media_type: str, content: bytes) -> ParsedDocu
     media = media_type.split(";", 1)[0].strip().lower()
     suffix = Path(filename).suffix.lower()
     formats = {
-        ".txt": {"text/plain"},
+        **dict.fromkeys(
+            (
+                ".txt .csv .tsv .json .jsonl .xml .yaml .yml .log .html .css .js .ts .jsx "
+                ".tsx .py .sql .java .c .cpp .go .rs .rb .sh"
+            ).split(),
+            {"text/plain"},
+        ),
         ".md": {"text/markdown", "text/plain"},
         ".markdown": {"text/markdown", "text/plain"},
+        **{suffix: {media} for suffix, media in OFFICE_MEDIA.items()},
         ".pdf": {"application/pdf"},
+        ".png": {"image/png"},
+        ".jpg": {"image/jpeg"},
+        ".jpeg": {"image/jpeg"},
+        ".webp": {"image/webp"},
     }
     if media not in formats.get(suffix, set()) or content.startswith(b"%PDF-") != (
         suffix == ".pdf"
     ):
         raise ValueError("unsupported document type")
     if suffix != ".pdf":
-        text = _clean(content.decode("utf-8-sig"))
+        if suffix in OFFICE_MEDIA:
+            text = _clean(read_office_text(content, suffix, MAX_DOCUMENT_CHARS))
+        elif media.startswith("image/"):
+            text = _clean(read_uploaded_image(content, media))
+        else:
+            text = _clean(content.decode("utf-8-sig"))
         source_type = (
             "markdown" if media == "text/markdown" or suffix in {".md", ".markdown"} else "text"
         )

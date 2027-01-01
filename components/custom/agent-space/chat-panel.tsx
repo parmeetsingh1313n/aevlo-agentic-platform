@@ -141,7 +141,7 @@ export function ChatPanel({
   waitingForTools?: AgentContinuation;
   onCancelWaiting?: () => void;
   onDraft: (text: string) => void;
-  onSend: (text: string) => boolean;
+  onSend: (text: string, documentIds?: string[]) => boolean;
   onChooseExecution?: (choiceId: string, mode: ExecutionMode) => boolean;
   onSubmitBrowserLogin?: SubmitBrowserLogin;
   getBrowserLoginResult?: import("@/hooks/use-agent-chat").GetBrowserLoginResult;
@@ -463,6 +463,8 @@ export function ChatPanel({
         <ArrowDown size={17} aria-hidden="true" />
       </button>}
       <ChatComposer
+        agentId={agentId}
+        allowUploads={!browserSession && !example && !editRoutineId}
         browserSession={browserSession}
         key={agentId}
         active={active}
