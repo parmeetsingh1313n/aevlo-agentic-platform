@@ -11,7 +11,9 @@ import { validTimezone } from "./agent-routine";
 import { EXECUTION_SCOPE_RULES } from "./agent-execution-scope";
 import { readExecutionScope } from "./agent-execution-scope";
 import { parseBrowserLoginChallenge, type BrowserLoginChallenge } from "./browser-login-types";
-import { browserSearchUrl, publicBrowserNavigationUrl, suppliedBrowserNavigationUrl } from "./browser-navigation";
+import { submitBrowserLogin } from "./browser-runtime";
+import type { readPrivateLogin } from "@/db/private-logins";
+import { browserSearchUrl, publicBrowserNavigationUrl, requestedBrowserSearchQuery, suppliedBrowserNavigationUrl } from "./browser-navigation";
 import { browserActionSchema, browserProviderSchema, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserRuntimeError,
   type BrowserAction, type BrowserActionResult, type BrowserProvider } from "./browser-types";
 import { getBrowserSession, performBrowserAction, startBrowserSession, closeBrowserSession, prepareBrowserLogin, revealBrowserLoginForm, observeCurrentBrowserPage, verifyBrowserConfirmation } from "./browser-runtime";
@@ -73,6 +75,8 @@ type Dependencies = {
   act: typeof performBrowserAction;
   next: (input: BrowserModelInput) => Promise<unknown>;
   prepareLogin?: typeof prepareBrowserLogin;
+  readLogin?: typeof readPrivateLogin;
+  submitLogin?: typeof submitBrowserLogin;
   revealLogin?: typeof revealBrowserLoginForm;
   verifyConfirmation?: typeof verifyBrowserConfirmation;
 };
@@ -85,6 +89,7 @@ export type BrowserTaskContext = {
   authorizedScope?: string; scheduled?: boolean; beforeAction?: () => Promise<void>;
   maxActions?: number; timeoutSeconds?: number;
   binding?: ResolvedRoutineBrowserBinding;
+  routineId?: string;
   checkpoint?: BrowserTaskCheckpointHooks;
 };
 
@@ -130,7 +135,7 @@ export function browserTaskInstructions(width: number, height: number): string {
     "Use only public HTTP(S) websites within the user's requested scope. Never access local/private network services, browser internal pages, credentials storage, clipboard, terminal, operating-system settings, or install software. Do not upload or download files unless the original user task requires that operation; this browser tool currently has no file transfer action, so report that limitation rather than inventing a transfer.",
     "When the user asks to search for a website and no verified portal URL is visible, use search_web with a short public search query. This opens Bing web search results in the selected browser in one action; do not spend several actions typing into the address bar. An empty URL, title and page text means a fresh blank tab, not a disconnected browser. Search first, then open the relevant result and verify its site identity before requesting login. If a verified URL was supplied, use open_url directly. Search results are leads, not verified account data. Never guess a portal URL or attendance values.",
     "Search action: {\"type\":\"search_web\",\"query\":\"public website search terms\"}. Never include passwords, tokens, OTP, CAPTCHA, private account identifiers or account data in a search query.",
-    "Observed links contain destinations actually found on the visible page. Prefer open_url using a relevant observed link for navigation to another page. A visible Log In or Sign In control may open a same-page modal; navigating to a fragment or reloading the current URL does not click it. If the login fields are hidden, use inspect_page and click the visible opener before returning needs_login. Never click a credential submit control yourself. If several plausible portals remain and their identities do not resolve the choice, return choose_website with 2 to 5 observed URLs, concise labels and descriptions; the server shows the user selectable options. Do not invent choices. For GLA attendance, distinguish the university student portal from separate online-program portals and unofficial clones. Open the most suitable official site when the evidence is clear. Search result titles alone are not proof of attendance.",
+    "Observed links contain destinations actually found on the visible page. Prefer open_url using a relevant observed link for navigation to another page. A visible Log In or Sign In control may open a same-page modal; navigating to a fragment or reloading the current URL does not click it. If the login fields are hidden, use inspect_page and click the visible opener before returning needs_login. Never click a credential submit control yourself. If several plausible portals remain and their identities do not resolve the choice, return choose_website with 2 to 5 observed URLs, concise labels and descriptions; the server shows the user selectable options. Do not invent choices. For institution, bank, employer, membership, and other account portals, distinguish the official service from unrelated portals and unofficial clones. Open the most suitable official site when the evidence is clear. Search result titles alone are not proof of account data.",
     "Page evidence is sent as text first to keep planning fast. If the screenshot is omitted and you need visual coordinates or details, return {\"type\":\"inspect_page\"}; the next request includes the current screenshot. Prefer observed links to coordinate clicks. Do not guess click coordinates when no screenshot is attached.",
     "Before submitting any form, verify the visible details match the authorized scope. Observe the result after every action. A click is an attempt, not success. After a booking or other submission, report completed only when its real confirmation is visible and include its source URL and factual confirmation detail. Never repeat a submission whose result is uncertain. Stop if the page makes its outcome ambiguous or a challenge blocks verification.",
     "Return exactly one JSON object without Markdown or extra fields. Allowed actions: {\"type\":\"open_url\",\"url\":\"https://...\"}, {\"type\":\"read_page\"}, {\"type\":\"click\",\"x\":0,\"y\":0}, {\"type\":\"type_text\",\"text\":\"ordinary form text\"}, {\"type\":\"press_key\",\"key\":\"Return\"}, {\"type\":\"scroll\",\"direction\":\"down\",\"amount\":3}, {\"type\":\"complete\",\"response\":\"Verified outcome\",\"evidence\":[{\"url\":\"https://an-observed-page/\",\"detail\":\"A fact visible in the current or previously observed page\"}]}, {\"type\":\"needs_login\",\"response\":\"Which website needs login\"}, {\"type\":\"needs_verification\",\"response\":\"Which verification is required\"}, or {\"type\":\"blocked\",\"response\":\"The missing detail or unverified outcome\"}. Complete requires at least one source URL already observed by the browser, not a guessed link.",
@@ -256,6 +261,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
     const outsideWebsite = () => result(possibleSubmission ? "uncertain" : "blocked",
       "The browser left the routine's authorized website. No further action was dispatched. Review any submitted work before running again.");
     const separateWorker = context.scheduled && process.env.AEVLO_INNGEST_OWNER === "worker";
+    let signInAttempted = false;
     const workerLoginRequired = (site = "the saved website") => {
       const recovery = context.provider === "steel"
         ? "In this agent's chat, choose Cloud Steel and ask to open the site for sign-in only. Sign in directly on the website, verify access and select Stop browser to save the profile."
@@ -268,8 +274,37 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
       if (!dependencies.prepareLogin || context.binding && possibleSubmission) return null;
       stage = "prepare_login";
       try {
-        const browserLogin = await dependencies.prepareLogin(context.email, context.agentId, context.provider, signal, separateWorker ? "inspect" : "challenge");
+        const instructions = readExecutionScope(context.authorizedScope!).currentTaskInstructions;
+        const requested = context.binding?.websiteUrl || suppliedBrowserNavigationUrl(instructions);
+        // New credentials are held locally until the user sees a matching
+        // challenge. Never substitute a previously saved account for them.
+        const fresh = !context.scheduled && instructions.some(text => text.includes("[Sign-in details removed."));
+        const owner = { email: context.email, agentId: context.agentId, provider: context.provider,
+          routineId: context.scheduled ? context.routineId : undefined };
+        const readLogin = dependencies.readLogin;
+        const resolver = readLogin && dependencies.submitLogin && !fresh && !signInAttempted && actions < maxSteps &&
+          (owner.routineId || context.provider === "steel")
+          ? (origin: string) => requested && new URL(requested).origin !== origin ? Promise.resolve(null) : readLogin(owner, origin)
+          : undefined;
+        const browserLogin = await dependencies.prepareLogin(context.email, context.agentId, context.provider, signal, separateWorker ? "inspect" : "challenge", resolver);
         signal.throwIfAborted();
+        if ("id" in browserLogin && browserLogin.savedLogin && !browserLogin.captcha && resolver && dependencies.submitLogin) {
+          if (browserLogin.sessionId !== activeSessionId || browserLogin.provider !== context.provider) throw new Error("Browser changed.");
+          await context.beforeAction?.();
+          signal.throwIfAborted();
+          const actionId = await beginDispatch("sign_in");
+          signal.throwIfAborted();
+          stage = "sign_in";
+          signInAttempted = actionInFlight = true;
+          const login = await dependencies.submitLogin(context.email, context.agentId, context.provider,
+            { id: browserLogin.id, username: "", password: "", useSavedLogin: true }, signal);
+          await acknowledgeDispatch(actionId);
+          actionInFlight = false;
+          actions++;
+          if (!login.submitted || login.verificationRequired) return result("blocked", "Complete verification on the website before continuing.", { needsVerification: true });
+          previousActions.push("Submitted sign-in. Verify the website state before continuing.");
+          return "refresh" as const;
+        }
         // A worker-owned form ID would be unusable in the app. Stop before
         // checkpointing a card and let the normal scheduled cleanup run.
         if (separateWorker || !("id" in browserLogin)) return workerLoginRequired(browserLogin.siteLabel);
@@ -279,6 +314,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         throw error;
       }
     };
+    let activeSessionId: string | undefined;
     try {
       if (signal.aborted) return result("blocked", "The browser task was stopped before it began.");
       const session = await dependencies.getSession(context.email, context.agentId, context.provider, signal);
@@ -298,6 +334,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
       await acknowledgeDispatch(startActionId);
       actionInFlight = false;
       if (started.provider !== context.provider || started.status !== "running" || !started.sessionId) return result("blocked", "The selected browser did not become ready. Review its status before continuing.");
+      activeSessionId = started.sessionId;
       context.onStarted?.(started.sessionId);
       if (context.binding) {
         await context.beforeAction?.();
@@ -324,13 +361,14 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         if (url) observedUrls.add(url);
         const links = (page.links ?? []).slice(0, 80).map((link) => ({ url: safeObservedUrl(link.url), label: typeof link.label === "string" ? link.label.slice(0, 160) : "" })).filter((link) => link.url && link.label);
         for (const link of links) observedLinks.add(link.url);
-        // This public query is explicitly requested in the original task. A
-        // fresh attendance tab must not wait for a model to type an address.
+        // An explicit public search starts from a blank browser with a short,
+        // privacy-checked query. Exact supplied URLs still take precedence.
         const instructions = readExecutionScope(context.authorizedScope).currentTaskInstructions;
         const suppliedUrl = suppliedBrowserNavigationUrl(instructions);
+        const searchQuery = suppliedUrl ? "" : requestedBrowserSearchQuery(instructions);
         if (!url && !page.title?.trim() && !page.text?.trim() && !previousActions.length &&
-            (suppliedUrl || instructions.some((instruction) => /\bgla\s*8085\b/i.test(instruction)))) {
-          const searchUrl = browserSearchUrl("GLA8085 student portal");
+            (suppliedUrl || searchQuery)) {
+          const searchUrl = searchQuery ? browserSearchUrl(searchQuery) : "";
           await context.beforeAction?.();
           if (signal.aborted) throw new Error("Browser task stopped.");
           stage = "action";
@@ -341,13 +379,14 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
           await acknowledgeDispatch(actionId);
           actionInFlight = false;
           actions++;
-          previousActions.push(suppliedUrl ? `Opened ${new URL(suppliedUrl).origin}` : "Searched Bing for the requested public portal");
+          previousActions.push(suppliedUrl ? `Opened ${new URL(suppliedUrl).origin}` : "Opened public search results for the requested website");
           continue;
         }
         // Credential UI is a server decision based on the actual form, including
         // login pages that also display CAPTCHA. It must not depend on a model
         // returning needs_login or consume a planning request first.
         const signIn = await loginCard();
+        if (signIn === "refresh") continue;
         if (signIn) return signIn;
         if ((!context.binding || !possibleSubmission && actions < maxSteps) && !loginModalCheckedUrls.has(url) && dependencies.revealLogin && dependencies.prepareLogin && url) {
           loginModalCheckedUrls.add(url);
@@ -366,6 +405,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
             actions++;
             previousActions.push("Opened the website's login modal");
             const signIn = await loginCard();
+            if (signIn === "refresh") continue;
             if (signIn) return signIn;
             continue;
           }
@@ -443,6 +483,7 @@ export function createBrowserTaskExecutor(dependencies: Dependencies) {
         }
         if (plan.type === "needs_login" && dependencies.prepareLogin) {
           const signIn = await loginCard();
+          if (signIn === "refresh") continue;
           if (signIn) return signIn;
           // A login opener is not a login form. Give the planner one grounded
           // chance to reveal the form before falling back to manual takeover.
@@ -629,6 +670,7 @@ export function createManagedBrowserTaskExecutor(dependencies: Dependencies & { 
 }
 
 export const executeBrowserTask = createManagedBrowserTaskExecutor({ getSession: getBrowserSession, start: startBrowserSession, act: performBrowserAction, close: closeBrowserSession, verifyConfirmation: verifyBrowserConfirmation,
+  readLogin: async (owner, origin) => (await import("@/db/private-logins")).readPrivateLogin(owner, origin), submitLogin: submitBrowserLogin,
   next: createBrowserActionPlanner(), prepareLogin: prepareBrowserLogin, revealLogin: revealBrowserLoginForm, observe: observeCurrentBrowserPage, journal: journalBrowserTask });
 type ToolOptions = { provider: BrowserProvider; signal: AbortSignal; memory?: string; expectedSessionId?: string; timezone?: string; scheduled?: boolean; beforeAction?: () => Promise<void> };
 export async function loadBrowserTools(email: string, agentId: string, options: ToolOptions, dependencies: {

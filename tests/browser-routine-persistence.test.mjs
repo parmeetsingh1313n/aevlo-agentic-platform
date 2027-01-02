@@ -20,7 +20,7 @@ const browser = { provider: 'playwright', maxActions: 40, timeoutSeconds: 300 };
 const definition = { name: 'Submit fixture form', goal: 'Submit and verify the fixture receipt', instructions: 'Submit status Available at https://example.test/status. Return the confirmation.',
   schedule: { frequency: 'weekly', startDate: '2030-01-01', time: '09:00', timezone: 'UTC', days: [1], monthDay: null }, tools: [], browser };
 const plain = value => JSON.parse(JSON.stringify(value));
-const routineRow = (value = browser, active = false) => [routineId, agentId, email, definition.name, definition.goal, definition.instructions, definition.schedule, [], active, routineTimestamp, routineTimestamp, '43', value];
+const routineRunRow = (value = browser, active = false) => [routineId, agentId, email, definition.name, definition.goal, definition.instructions, definition.schedule, [], active, routineTimestamp, routineTimestamp, '43', value];
 const receipt = { runId, routineId, agentId, userEmail: email, trigger: 'manual', scheduledFor: now.toISOString(), schedule: definition.schedule,
   status: 'running', definition, cancelRequested: false, createdAt: now.toISOString(), executionId,
   executionLeaseExpiresAt: new Date(now.getTime() + 1_200_000).toISOString() };
@@ -37,9 +37,9 @@ test('owned browser CRUD stores and clears optional JSONB while new routines rem
   const f = fixture(query => {
     if (query.includes('from "agentConfig"')) return [[agentId]];
     if (query.startsWith('update "routineRuns"')) return [];
-    if (query.startsWith('update "routines"')) return [[routineId, agentId, definition.name, definition.goal, definition.instructions, definition.schedule, [], false, routineTimestamp, routineTimestamp, '44', savedBrowser]];
+    if (query.startsWith('update "routines"')) return [[routineId, agentId, definition.name, definition.goal, false, definition.instructions, definition.schedule, [], false, routineTimestamp, routineTimestamp, '44', savedBrowser]];
     assert.match(query, /^insert into "routines"/);
-    return [[routineId, agentId, definition.name, definition.goal, definition.instructions, definition.schedule, [], false, routineTimestamp, routineTimestamp, '43', browser]];
+    return [[routineId, agentId, definition.name, definition.goal, false, definition.instructions, definition.schedule, [], false, routineTimestamp, routineTimestamp, '43', browser]];
   });
   const created = await crud.createRoutineForUser({ ...definition, agentId, routineId }, email, now, f.database);
   assert.equal(created.routine.isActive, false);
@@ -60,7 +60,7 @@ test('owned browser CRUD stores and clears optional JSONB while new routines rem
 test('saving a browser workflow pauses its active schedule until reactivation', async () => {
   const f = fixture(query => {
     if (query.startsWith('update "routineRuns"')) return [];
-    return [[routineId, agentId, definition.name, definition.goal, definition.instructions, definition.schedule, [], false, routineTimestamp, routineTimestamp, '44', browser]];
+    return [[routineId, agentId, definition.name, definition.goal, false, definition.instructions, definition.schedule, [], false, routineTimestamp, routineTimestamp, '44', browser]];
   });
   await crud.updateRoutineForUser({ agentId, routineId, expectedVersion: '43', routine: definition }, email, now, f.database);
   const update = f.queries.find(({ query }) => query.startsWith('update "routines"'));
@@ -71,7 +71,7 @@ test('saving a browser workflow pauses its active schedule until reactivation', 
 test('manual and scheduled occurrence snapshots retain reviewed browser settings before dispatch', async () => {
   for (const manual of [true, false]) {
     const f = fixture(query => {
-      if (query.startsWith('select') && query.includes('from "routines"')) return [routineRow(browser, true)];
+      if (query.startsWith('select') && query.includes('from "routines"')) return [routineRunRow(browser, true)];
       if (query.startsWith('select') || query.startsWith('update')) return [];
       assert.match(query, /^insert into "routineRuns"/);
       return [[runId, manual ? 'queued' : routineId]];
@@ -89,7 +89,7 @@ test('provider or limit changes stop a captured occurrence before external dispa
   for (const changed of [{ ...browser, provider: 'steel' }, { ...browser, maxActions: 28 }, { ...browser, timeoutSeconds: 180 }, null]) {
     const f = fixture(query => {
       if (query.includes('from "routineRuns"')) return [receiptRow(receipt)];
-      if (query.includes('from "routines"')) return [[...routineRow(changed), []]];
+      if (query.includes('from "routines"')) return [[...routineRunRow(changed), []]];
       assert.fail('A changed definition must not mark an external action as dispatched.');
     });
     assert.equal(await runs.authorizeRoutineRunDispatch(runId, now, 'external', executionId, f.database), false);

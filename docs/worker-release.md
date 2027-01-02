@@ -69,7 +69,7 @@ The worker reads its own runtime environment. Vercel settings and local `.env` f
 | `DATABASE_URL` | Same migrated PostgreSQL database as the app in this environment. |
 | `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | From one environment. The app keeps the event key for manual sends after cutover. |
 | `AI_SERVICE_URL`, `AEVLO_AI_TOKEN` | HTTPS origin and separate shared token for AI website evaluations. Configure FastAPI with the same token and its own provider environment before worker cutover. |
-| `OMNI_API_KEY` | Agent and default browser planner. Mirror any custom browser overrides separately. |
+| `APIXU_API_KEY` | Agent and default browser planner. Mirror any custom browser overrides separately. |
 | `STEEL_API_KEY`, `BROWSER_LOCAL_ENABLED=0` | Same Steel project as the app. Review existing local routines before switching. |
 | `BROWSER_SESSION_ENCRYPTION_KEY` | Same stable 32-byte key on both services for transient login recovery. If the app currently derives its key from `NEXTAUTH_SECRET`, plan a coordinated switch to a dedicated key. Changing the active key makes existing snapshots unreadable and can require a fresh login. |
 | `COMPOSIO_API_KEY` | Same project and connected accounts as the app for Gmail, Slack and other reports. Verify provider delivery separately. |

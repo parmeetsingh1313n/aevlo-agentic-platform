@@ -33,7 +33,7 @@ test("Cloud Run deployment defaults to a dry run with pinned worker secret refer
     "--concurrency=1", "--cpu-throttling", "--ingress=all", "--allow-unauthenticated",
     "--set-env-vars=AEVLO_INNGEST_OWNER=worker,AEVLO_WORKER_SCHEDULE=compact,INNGEST_DEV=0,BROWSER_LOCAL_ENABLED=0",
   ]) assert.ok(args.includes(flag), flag);
-  const secrets = ["DATABASE_URL", "INNGEST_EVENT_KEY", "INNGEST_SIGNING_KEY", "OMNI_API_KEY",
+  const secrets = ["DATABASE_URL", "INNGEST_EVENT_KEY", "INNGEST_SIGNING_KEY", "APIXU_API_KEY",
     "STEEL_API_KEY", "COMPOSIO_API_KEY", "BROWSER_SESSION_ENCRYPTION_KEY",
     "AI_SERVICE_URL", "AEVLO_AI_TOKEN"];
   assert.ok(args.includes("--set-secrets=" + secrets.map(name => `${name}=${name}:1`).join(",")));

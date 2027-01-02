@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { omni, functionResponse } from "./helpers/agent-responses.mjs";
+import { apixu, functionResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatSession } = loadModule("hooks/use-agent-chat.ts");
@@ -35,13 +35,13 @@ test("guided rename flows through the real chat SDK and update API without losin
   let updates = 0;
   const getSession = async () => ({ user: { email: "owner@example.test" } });
   const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-    getModelConfig: () => omni,
+    getModelConfig: () => apixu,
     fetch: async (url, init) => {
       const request = new Request(url, init);
-      assert.equal(request.url, omni.baseURL + "/responses");
+      assert.equal(request.url, apixu.baseURL + "/responses");
       modelRequests++;
       const payload = await request.json();
-      assert.equal(payload.model, omni.model);
+      assert.equal(payload.model, apixu.model);
       assert.ok(!JSON.stringify(payload).includes(recipient), "Private routing values stay out of model input.");
       const alias = payload.instructions.match(/AEVLO_EMAIL_\d+/)?.[0];
       assert.ok(alias, "The saved recipient has server-owned routing authority in a new edit history.");

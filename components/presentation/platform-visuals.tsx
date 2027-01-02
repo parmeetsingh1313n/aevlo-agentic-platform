@@ -24,7 +24,7 @@ function Workspace({ cover = false }: { cover?: boolean }) {
 function Architecture() {
   const stages = [
     ["Workspace", "Sign in · save an agent · submit a task", "Next.js 16 · React 19 · TypeScript", "Tailwind 4 · shadcn / Base UI"],
-    ["Orchestration", "Owner checks · saved context · clarification", "NextAuth · OpenAI Agents SDK", "gpt-6.1-sol (default)"],
+    ["Orchestration", "Owner checks · saved context · clarification", "NextAuth · OpenAI Agents SDK", "gpt-6.2-sol (default)"],
     ["Execution", "Enabled apps or a chosen browser", "Composio · Playwright", "Local app host / Cloud Steel + CDP"],
     ["Recurring work", "Review · save · activate · discover due runs", "Inngest · Drizzle ORM", "PostgreSQL / Neon"],
     ["Results", "Verify output · save receipts · restore history", "PostgreSQL · Drizzle ORM", "Chat + searchable run history"],

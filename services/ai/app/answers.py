@@ -30,6 +30,14 @@ class Answer(StrictModel):
     citations: list[Citation] = Field(max_length=8)
 
 
+ANSWER_FORMAT = {
+    "type": "json_schema",
+    "name": "knowledge_answer",
+    "strict": True,
+    "schema": Answer.model_json_schema(),
+}
+
+
 def format_answer(value: str) -> str:
     """Repair compact AI bullet separators into readable, accessible Markdown."""
     lines: list[str] = []
@@ -69,7 +77,7 @@ async def answer_question(client: AsyncOpenAI | None, payload: Question) -> Answ
             store=False,
             max_output_tokens=2000,
             timeout=40,
-            text={"format": {"type": "json_object"}},
+            text={"format": ANSWER_FORMAT},
             input=[
                 {
                     "role": "system",
@@ -81,8 +89,10 @@ async def answer_question(client: AsyncOpenAI | None, payload: Question) -> Answ
                         "Bold short field labels. Never place several facts in one bullet or separate bullets with inline dots. "
                         "Keep paragraphs short. Use a table only for an actual comparison. "
                         "If useful, state a concise source-grounded note at the end. Do not repeat long passages or invent details. "
-                        "Return JSON with answer (Markdown text) and citations (objects with index, zero-based passage number, "
-                        "and the shortest exact substring, up to 160 characters, that supports the answer). "
+                        "Return JSON with answer (Markdown text) and citations (an array of objects). "
+                        "Each citation has exactly two fields. Use index for the zero-based passage number "
+                        "and quote for the shortest exact substring from that passage supporting the answer, "
+                        "up to 160 characters. Preserve spelling, punctuation and whitespace in quote. "
                         "Cite each used passage once. "
                         "If evidence is insufficient return an empty answer and empty citations."
                     ),

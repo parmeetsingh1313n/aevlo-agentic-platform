@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { omni, textResponse } from "./helpers/agent-responses.mjs";
+import { apixu, textResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatHistoryHandlers } = loadModule("lib/agent-chat-history-api.ts");
@@ -125,7 +125,7 @@ for (const pending of [false, true]) {
       state: async () => null, legacyBatch: unavailable, recentLegacy: unavailable, complete: unavailable,
     }, unavailable);
     const transport = (stage, answer) => ({
-      getApiKey: () => "fixture-only", getModelConfig: () => ({ ...omni, baseURL: "https://fixture.invalid/v1" }),
+      getApiKey: () => "fixture-only", getModelConfig: () => ({ ...apixu, baseURL: "https://fixture.invalid/v1" }),
       fetch: async (input, init) => {
         const request = new Request(input, init);
         calls.push([stage, (await request.json()).input]);

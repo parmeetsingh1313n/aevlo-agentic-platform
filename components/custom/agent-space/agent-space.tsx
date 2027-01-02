@@ -12,6 +12,7 @@ import {
 } from "@/context/agent-config-context";
 import type { PreviewAgent } from "@/lib/agent-preview";
 import type { RoutineProposal } from "@/lib/agent-routine";
+import type { PrivateLogin } from "@/lib/private-login";
 import { createManualRoutineDraft, routineSeed } from "@/lib/routine-draft";
 import { liveBrowserMessages, sameBrowser } from "@/lib/browser-conversation";
 import type { BrowserTarget } from "@/lib/browser-types";
@@ -54,6 +55,8 @@ function AgentSpaceContent() {
   const chatKey = conversation.sessionId ?? config.agentId;
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [routineDraft, setRoutineDraft] = useState<RoutineProposal | null>(null);
+  const takeRoutineLogin = useRef<(() => PrivateLogin | undefined) | null>(null);
+  const [routineLogin, setRoutineLogin] = useState<PrivateLogin>();
   const [routineCapture, setRoutineCapture] = useState<BrowserRoutineCapture | null>(null);
   const [capturePendingId, setCapturePendingId] = useState<number | null>(null);
   const [captureError, setCaptureError] = useState<{ sourceMessageId: number; message: string } | null>(null);
@@ -65,7 +68,7 @@ function AgentSpaceContent() {
       const draft = await chat.captureRoutine(sourceMessageId);
       if (!draft) { setCaptureError({ sourceMessageId, message: "This verified task could not be loaded. Reload history and try again." }); return; }
       const source = chat.getSnapshot().messages.find(message => message.id === sourceMessageId);
-      setRoutineCapture(source?.routineCapture ?? null); setRoutineDraft(draft);
+      setRoutineLogin(undefined); setRoutineCapture(source?.routineCapture ?? null); setRoutineDraft(draft);
     } finally { captureBusy.current = false; setCapturePendingId(null); }
   };
   const composerDraft = drafts[chatKey] || conversation.recoveredDraft;
@@ -81,6 +84,7 @@ function AgentSpaceContent() {
       setBrowserDrafts({});
       setCaptureError(null);
       setRoutineCapture(null);
+      setRoutineLogin(undefined);
       setRoutineDraft(null);
     }
     return changed;
@@ -167,10 +171,12 @@ function AgentSpaceContent() {
           setBrowserDrafts(drafts => ({ ...drafts, [draftKey]: value }));
           chat.consumeRecoveredDraft(live);
         } : updateMessageDraft}
-        onSend={(text, documentIds) => !otherTask && chat.send(text, live, documentIds)}
+        onSend={(text, documentIds, credentials) => !otherTask && chat.send(text, live, documentIds, credentials)}
         onChooseExecution={chat.chooseExecution}
         onSubmitBrowserLogin={chat.submitBrowserLogin}
         getBrowserLoginResult={chat.getBrowserLoginResult}
+        getPrivateLogin={chat.getPrivateLogin}
+        takeRoutineLoginRef={live ? undefined : takeRoutineLogin}
         onContinueBrowserLogin={chat.continueBrowserLogin}
         onCaptureRoutine={live ? undefined : (sourceMessageId) => { void captureRoutine(sourceMessageId); }}
         capturePendingId={capturePendingId}
@@ -201,7 +207,10 @@ function AgentSpaceContent() {
           onToggle={chat.toggle}
           onSchedule={() => {
             const seed = routineSeed(conversation.messages, composerDraft);
-            const provider = seed.provider ?? (browser?.browser?.status === "running" ? browser.provider : undefined);
+            const login = takeRoutineLogin.current?.();
+            const provider = seed.provider ?? (browser?.browser?.status === "running" ? browser.provider : login ? "steel" : undefined);
+            if (login && (seed.text.includes(login.username) || seed.text.includes(login.password))) seed.text = "";
+            setRoutineLogin(login);
             setRoutineCapture(null); setRoutineDraft(createManualRoutineDraft({ ...seed, provider }));
           }}
           onClear={() => void changeSession()}
@@ -261,7 +270,8 @@ function AgentSpaceContent() {
           (conversation.editRoutineId ? <p className="p-5">Exit routine editing to send browser commands.</p> : panel(target))}
       </BrowserOverlay>
       <AgentRoutineComposerDialog agentId={config.agentId} draft={routineDraft} capture={routineCapture} onDraftChange={setRoutineDraft}
-        onOpenChange={(open) => { if (!open) { setRoutineDraft(null); setRoutineCapture(null); } }} />
+        initialPrivateLogin={routineLogin} onClearLogin={() => setRoutineLogin(undefined)}
+        onOpenChange={(open) => { if (!open) { setRoutineDraft(null); setRoutineCapture(null); setRoutineLogin(undefined); } }} />
     </section>
   );
 }

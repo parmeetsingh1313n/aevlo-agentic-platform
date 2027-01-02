@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { omni } from "./helpers/agent-responses.mjs";
+import { apixu } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -19,7 +19,7 @@ function fixture(transport = async (_input, _init, index) => Response.json(respo
   const { createAgentStarterGenerator } = loadModule("lib/agent-starter-generation.ts");
   const requests = [];
   const generate = createAgentStarterGenerator({
-    getApiKey: () => "private-fixture-key", getModelConfig: () => omni, ...options,
+    getApiKey: () => "private-fixture-key", getModelConfig: () => apixu, ...options,
     fetch: async (input, init) => {
       const request = new Request(input, init);
       requests.push({ url: request.url, body: JSON.parse(await request.text()), signal: init.signal });
@@ -29,7 +29,7 @@ function fixture(transport = async (_input, _init, index) => Response.json(respo
   return { generate, requests };
 }
 
-test("three simultaneous Omni calls each receive only the agent details and a distinct assignment", { timeout: 5_000 }, async () => {
+test("three simultaneous APIXU calls each receive only the agent details and a distinct assignment", { timeout: 5_000 }, async () => {
   const pending = starters.map(() => Promise.withResolvers());
   const started = Promise.withResolvers();
   const f = fixture(async (_input, _init, index) => {
@@ -41,8 +41,8 @@ test("three simultaneous Omni calls each receive only the agent details and a di
   assert.equal(f.requests.length, 3);
   assert.equal(new Set(f.requests.map(({ body }) => body.input[0].content[0].text)).size, 3);
   for (const { body, url } of f.requests) {
-    assert.equal(url, omni.baseURL + "/responses");
-    assert.equal(body.model, "gpt-6.3-astra");
+    assert.equal(url, apixu.baseURL + "/responses");
+    assert.equal(body.model, "gpt-6.2-sol");
     assert.equal(body.tools, undefined);
     assert.deepEqual(JSON.parse(body.input[1].content[0].text), details);
     assert.equal(body.store, false);

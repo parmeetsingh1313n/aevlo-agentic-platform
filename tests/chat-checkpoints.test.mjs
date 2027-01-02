@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
-import { omni, textResponse, functionResponse } from "./helpers/agent-responses.mjs";
+import { apixu, textResponse, functionResponse } from "./helpers/agent-responses.mjs";
 
 const { createChatCheckpoints, summarizeChatCheckpoint } = loadModule("lib/chat-checkpoints.ts");
 const { CHECKPOINT_BATCH_SIZE } = loadModule("db/chat-checkpoints.ts");
@@ -181,7 +181,7 @@ test("the first summary seeds only uncovered legacy memory and redacts model inp
   });
   const requests = [];
   const summarize = (input, abort) => summarizeChatCheckpoint(input, abort, {
-    getApiKey: () => "synthetic-key", getModelConfig: () => omni,
+    getApiKey: () => "synthetic-key", getModelConfig: () => apixu,
     fetch: async (url, init) => {
       requests.push(await new Request(url, init).json());
       return Response.json(textResponse(JSON.stringify({ title: "Reports for user@example.test", summary: "Decision. password=private-value" })));
@@ -215,7 +215,7 @@ test("incomplete envelopes, unexpected tools and invalid title or summary cannot
     response({ ...valid, title: "x".repeat(81) }), response({ ...valid, summary: "x".repeat(9001) }), response({ ...valid, summary: " " }),
   ]) {
     await assert.rejects(summarizeChatCheckpoint({ previousSummary: "", previousSessionTitle: null, messages: turn(1).delta }, signal(), {
-      getApiKey: () => "synthetic-key", getModelConfig: () => omni, fetch: async () => Response.json(body),
+      getApiKey: () => "synthetic-key", getModelConfig: () => apixu, fetch: async () => Response.json(body),
     }), /conversation checkpoint/);
   }
 });

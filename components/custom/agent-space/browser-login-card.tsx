@@ -6,6 +6,7 @@ import { ArrowLeft, ArrowRight, ArrowUp, Check, LockKeyhole, X } from "lucide-re
 import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import type { BrowserLoginChallenge, HistoricalBrowserLoginChallenge } from "@/lib/browser-login-types";
+import type { PrivateLogin } from "@/lib/private-login";
 import { executionLabels, isRetiredExecutionMode } from "@/lib/agent-execution-choice";
 import type { BrowserLoginSubmission, SubmitBrowserLogin } from "@/hooks/use-agent-chat";
 import { useBrowser } from "./browser-provider";
@@ -22,7 +23,20 @@ type BrowserLoginCardProps = {
   onSubmit?: SubmitBrowserLogin;
   onContinue?: (id: string) => boolean;
   savedResult?: BrowserLoginSubmission;
+  initialPrivateLogin?: PrivateLogin;
 };
+
+export function RememberSteelLogin({ checked, onChange, disabled }: {
+  checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean;
+}) {
+  return <button type="button" role="checkbox" aria-checked={checked} disabled={disabled}
+    className={styles.remember} onClick={() => onChange(!checked)}>
+    <span className={styles.box} aria-hidden="true">{checked && <Check size={13} />}</span>
+    <span>Remember sign-in for this agent on Cloud Steel
+      <small>Save encrypted credentials for future visits to this site.</small>
+    </span>
+  </button>;
+}
 
 export function BrowserLoginCard(props: BrowserLoginCardProps) {
   const { challenge, docked = false } = props;
@@ -32,10 +46,12 @@ export function BrowserLoginCard(props: BrowserLoginCardProps) {
     <p className={`${questionStyles.hint} ${styles.privacy}`}>{executionLabels[challenge.provider]} · Saved sign-in request</p>
     <p className={styles.status} role="status">This saved sign-in request can no longer be used. Send your task again to choose Cloud Steel and get a fresh sign-in request.</p>
   </section>;
-  return <ActiveBrowserLoginCard {...props} challenge={challenge} />;
+  const initial = challenge.captcha && !props.superseded && props.initialPrivateLogin?.origin === challenge.origin
+    ? props.initialPrivateLogin : undefined;
+  return <ActiveBrowserLoginCard key={`${challenge.id}:${Boolean(initial)}`} {...props} challenge={challenge} initialPrivateLogin={initial} />;
 }
 
-function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = false, docked = false, signInOnly = false, onDismiss, onSubmit, onContinue, savedResult }: Omit<BrowserLoginCardProps, "challenge"> & { challenge: BrowserLoginChallenge }) {
+function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = false, docked = false, signInOnly = false, onDismiss, onSubmit, onContinue, savedResult, initialPrivateLogin }: Omit<BrowserLoginCardProps, "challenge"> & { challenge: BrowserLoginChallenge }) {
   // The workspace and live dialog can display the same challenge together.
   const formId = useId();
   const username = useRef<HTMLInputElement>(null);
@@ -44,13 +60,18 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
   const form = useRef<HTMLFormElement>(null);
   const pending = useRef(false);
   const submitIntent = useRef(false);
-  const focusStep = useRef(false);
-  const [activeStep, setActiveStep] = useState(0);
-  const [validSteps, setValidSteps] = useState([false, false, false]);
+  const [usingSavedLogin, setUsingSavedLogin] = useState(Boolean(challenge.savedLogin && challenge.captcha && !initialPrivateLogin));
+  const startAtCaptcha = Boolean(initialPrivateLogin || usingSavedLogin);
+  const focusStep = useRef(startAtCaptcha);
+  const [activeStep, setActiveStep] = useState(startAtCaptcha ? 2 : 0);
+  const [validSteps, setValidSteps] = useState([startAtCaptcha, startAtCaptcha, false]);
+  const [rememberLogin, setRememberLogin] = useState(initialPrivateLogin?.rememberLogin ?? true);
   const [submitting, setSubmitting] = useState(false);
   const [submissionResult, setResult] = useState<BrowserLoginSubmission | null>(null);
   const result = savedResult ?? submissionResult;
   const hasResult = Boolean(result);
+  const saveNotice = result?.ok && result.page
+    ? result.message?.match(/Sign-in details (?:saved|could not be saved)\b.*/)?.[0] : undefined;
   const [imageState, setImageState] = useState<"loading" | "ready" | "error">("loading");
   const [imageAttempt, setImageAttempt] = useState(0);
   const browser = useBrowser();
@@ -59,12 +80,19 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
   const fieldStep = Math.min(activeStep, lastField);
   const blocked = disabled || submitting || superseded || Boolean(result) || !onSubmit;
   const captchaUnavailable = Boolean(challenge.captcha && imageState !== "ready");
+  const initialUser = initialPrivateLogin?.username;
+  const initialPassword = initialPrivateLogin?.password;
   useEffect(() => {
     const inputs = [username.current, password.current, captcha.current];
+    if (!hasResult && initialUser && initialPassword && username.current && password.current) {
+      // Populate the live controls only. Rendering values into markup would expose them in snapshots.
+      username.current.value = initialUser;
+      password.current.value = initialPassword;
+    }
     // Keep the captured elements so values are cleared even when the result
     // removes the fields or moves this card out of the composer.
     return () => { for (const input of inputs) if (input) input.value = ""; };
-  }, [challenge.id, hasResult]);
+  }, [challenge.id, hasResult, initialUser, initialPassword, usingSavedLogin]);
   useEffect(() => {
     if (!focusStep.current) return;
     const input = [username, password, captcha][Math.min(activeStep, challenge.captcha ? 2 : 1)].current;
@@ -97,7 +125,7 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
       if (inputs[activeStep]?.reportValidity()) navigateStep(activeStep + 1);
       return;
     }
-    const invalidStep = inputs.slice(0, steps.length).findIndex(input => !input?.checkValidity());
+    const invalidStep = inputs.slice(0, steps.length).findIndex((input, index) => (!usingSavedLogin || index === 2) && !input?.checkValidity());
     if (invalidStep !== -1) {
       navigateStep(invalidStep);
       return;
@@ -107,7 +135,8 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
     setActiveStep(steps.length);
     setSubmitting(true);
     try {
-      const outcome = await onSubmit(challenge, username.current?.value ?? "", password.current?.value ?? "", clearCredentials, challenge.captcha ? captcha.current?.value ?? "" : undefined);
+      const outcome = await onSubmit(challenge, username.current?.value ?? "", password.current?.value ?? "", clearCredentials,
+        challenge.captcha ? captcha.current?.value ?? "" : undefined, usingSavedLogin ? false : challenge.provider === "steel" ? rememberLogin : undefined);
       clearCredentials();
       setResult(outcome);
       if (outcome.ok) {
@@ -150,6 +179,7 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
               : result.continued ? "Sign-in submitted. Checking the portal and continuing your task."
               : "Sign-in submitted. Continue to check the portal and finish your task.")}
           </p>
+          {saveNotice && <p className={styles.status}>{saveNotice}</p>}
           {result.ok && result.page && <section aria-label="Page observed after submission">
             <h4 className={styles.destination}>Page observed after submission</h4>
             {result.page.title && <p className={styles.destination}>{result.page.title}</p>}
@@ -164,21 +194,28 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
           </div>}
         </div>
       ) : <>
-        <nav className={questionStyles.questionNav} aria-label="Sign-in steps">
+        {usingSavedLogin ? <div className={styles.saved}>
+          <p>Using saved sign-in for {challenge.siteLabel}</p>
+          <Button type="button" variant="ghost" size="sm" className={styles.button} disabled={blocked} onClick={() => {
+            clearCredentials();
+            setUsingSavedLogin(false);
+            navigateStep(0);
+          }}>Use a different sign-in</Button>
+        </div> : <nav className={questionStyles.questionNav} aria-label="Sign-in steps">
           {steps.map((label, index) => <button key={label} type="button" className={questionStyles.questionTab} disabled={blocked || index > 0 && !validSteps.slice(0, index).every(Boolean)} aria-current={activeStep === index ? "step" : undefined} onClick={() => navigateStep(index)}>
             {validSteps[index] && <Check size={12} aria-hidden="true" />}{label}
           </button>)}
           <button type="button" className={questionStyles.questionTab} disabled={blocked || !validSteps.slice(0, steps.length).every(Boolean) || captchaUnavailable} aria-current={activeStep === steps.length ? "step" : undefined} onClick={() => { submitIntent.current = true; form.current?.requestSubmit(); }}>Submit <ArrowRight size={12} aria-hidden="true" /></button>
-        </nav>
+        </nav>}
         <fieldset className={`${questionStyles.questions} ${styles.fields}`} disabled={disabled || submitting || !onSubmit} aria-describedby={descriptionId}>
-          <div className={styles.field} hidden={fieldStep !== 0}>
-            <label htmlFor={`browser-login-user-${formId}`}>Student ID or username</label>
+          {!usingSavedLogin && <div className={styles.field} hidden={fieldStep !== 0}>
+            <label htmlFor={`browser-login-user-${formId}`}>Username or account ID</label>
             <input className={questionStyles.textInput} ref={username} id={`browser-login-user-${formId}`} type="text" required maxLength={320} autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={event => updateValidity(0, event.currentTarget)} />
-          </div>
-          <div className={styles.field} hidden={fieldStep !== 1}>
+          </div>}
+          {!usingSavedLogin && <div className={styles.field} hidden={fieldStep !== 1}>
             <label htmlFor={`browser-login-password-${formId}`}>Password</label>
             <input className={questionStyles.textInput} ref={password} id={`browser-login-password-${formId}`} type="password" required maxLength={1024} autoComplete="off" onChange={event => updateValidity(1, event.currentTarget)} />
-          </div>
+          </div>}
           {challenge.captcha && <div className={styles.field} hidden={fieldStep !== 2}>
             <label htmlFor={`browser-login-captcha-${formId}`}>CAPTCHA text</label>
             <div className={styles.captchaImage} aria-busy={imageState === "loading"}>
@@ -190,9 +227,10 @@ function ActiveBrowserLoginCard({ challenge, disabled = false, superseded = fals
             <input className={questionStyles.textInput} ref={captcha} id={`browser-login-captcha-${formId}`} type="text" required maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={imageState !== "ready"} aria-describedby={captchaDescriptionId} onChange={event => updateValidity(2, event.currentTarget)} />
           </div>}
         </fieldset>
+        {!usingSavedLogin && challenge.provider === "steel" && <RememberSteelLogin checked={rememberLogin} onChange={setRememberLogin} disabled={blocked} />}
         <div className={`${questionStyles.footer} ${styles.footer}`}>
           <div className={styles.actions}>
-            {fieldStep > 0 && <Button type="button" variant="ghost" size="sm" className={styles.button} disabled={blocked} onClick={() => navigateStep(fieldStep - 1)}><ArrowLeft size={14} aria-hidden="true" /> Back</Button>}
+            {!usingSavedLogin && fieldStep > 0 && <Button type="button" variant="ghost" size="sm" className={styles.button} disabled={blocked} onClick={() => navigateStep(fieldStep - 1)}><ArrowLeft size={14} aria-hidden="true" /> Back</Button>}
             <Button type="submit" size={docked ? "sm" : "lg"} className={`${questionStyles.submit} ${styles.button}`} disabled={blocked || !validSteps[fieldStep] || fieldStep === lastField && captchaUnavailable} aria-label={fieldStep === lastField ? "Sign in and continue" : undefined}>
               {submitting && <LoadingMark />}
               {submitting ? "Signing in…" : fieldStep === lastField ? "Submit" : "Next"}

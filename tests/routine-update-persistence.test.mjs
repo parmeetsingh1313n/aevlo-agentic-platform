@@ -19,7 +19,7 @@ function fixture({ isActive, nextRunAt, input }) {
     queries.push({ sql, params, method });
     if (sql.startsWith('update "routineRuns"')) return { rows: [] };
     assert.match(sql, /^update "routines" set /);
-    return { rows: [[routineId, agentId, routine.name, routine.goal, routine.instructions, routine.schedule, routine.tools,
+    return { rows: [[routineId, agentId, routine.name, routine.goal, false, routine.instructions, routine.schedule, routine.tools,
       input.isActive ?? isActive, timestamp(nextRunAt), "2026-11-01 00:00:00", "43"]] };
   });
   // Keep real SQL generation/row mapping while replacing the unavailable

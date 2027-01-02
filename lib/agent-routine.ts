@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { containsCredentialAssignment } from "./credential-privacy";
 import type { ToolCatalogItem } from "./tool-catalog";
 import { routineBrowserSchema, nativeRoutineBrowserBindingSchema } from "./routine-browser-binding";
 export { routineBrowserSchema } from "./routine-browser-binding";
@@ -38,13 +39,27 @@ export const toolSuggestionInputSchema = z.object({
   slug: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
   reason: z.string().trim().min(1).max(500),
 }).strict();
+const credentialIssue = "Remove credentials from routine details. Use the secure browser sign-in form.";
+const routineText = (max: number) => z.string().trim().min(1).max(max).refine(value => !containsCredentialAssignment(value), credentialIssue);
+function safeBinding(binding?: z.infer<typeof nativeRoutineBrowserBindingSchema> | null) {
+  if (!binding) return true;
+  const fields = [binding.scope, binding.websiteUrl, binding.confirmation.text, binding.confirmation.url ?? "",
+    ...(binding.allowedOrigins ?? [])];
+  for (const input of binding.inputs ?? []) {
+    // Names and values are combined when constructing the browser prompt.
+    fields.push(input.value ?? "", input.name.replaceAll("_", " ") + ": " + (input.value ?? ""));
+  }
+  return !fields.some(containsCredentialAssignment);
+}
+// Keep refinements at the field level. Planning extends this schema with
+// nullable clock defaults and the Agents SDK exports it to JSON Schema.
 export const routineDraftSchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  goal: z.string().trim().min(1).max(1000),
-  instructions: z.string().trim().min(1).max(4000),
+  name: routineText(120),
+  goal: routineText(1000),
+  instructions: routineText(4000),
   schedule: routineScheduleSchema,
-  tools: z.array(toolSuggestionInputSchema).max(7).describe("Always include the required catalog integrations with reasons; use [] when this routine needs none."),
-  browser: routineBrowserSchema.optional().describe("Include for interactive website work. Cloud Steel is the default; Local Playwright runs on the app host. Omit for integration-only routines. Never supply a profile or fallback."),
+  tools: z.array(toolSuggestionInputSchema.extend({ reason: routineText(500) })).max(7).describe("Always include the required catalog integrations with reasons; use [] when this routine needs none."),
+  browser: routineBrowserSchema.refine(browser => safeBinding(browser.binding), credentialIssue).optional().describe("Include for interactive website work. Cloud Steel is the default; Local Playwright runs on the app host. Omit for integration-only routines. Never supply a profile or fallback."),
 }).strict();
 // Some compatible providers omit semantically empty required arguments. Only
 // native tool parsing supplies these empty values; display/text envelopes remain
@@ -54,7 +69,7 @@ export const nativeRoutineDraftSchema = routineDraftSchema.extend({
     provider: routineBrowserSchema.shape.provider.nullable(),
     maxActions: routineBrowserSchema.shape.maxActions.nullable(),
     timeoutSeconds: routineBrowserSchema.shape.timeoutSeconds.nullable(),
-    binding: nativeRoutineBrowserBindingSchema.nullable().optional(),
+    binding: nativeRoutineBrowserBindingSchema.refine(safeBinding, credentialIssue).nullable().optional(),
   }).strict().nullable().optional(),
   schedule: z.object({
     ...routineScheduleSchema.shape,
@@ -111,6 +126,7 @@ export type RoutineDraft = z.infer<typeof routineDraftSchema>;
 export type ToolSuggestion = z.infer<typeof toolSuggestionInputSchema> & { name: string; description: string };
 export type RoutineEditTarget = { routineId: string; expectedVersion: string };
 export type RoutineProposal = Omit<RoutineDraft, "tools"> & { id: string; tools: ToolSuggestion[]; edit?: RoutineEditTarget };
+export { routineSignInNote, withRoutineSignInNote } from "./credential-privacy";
 
 /** A model chooses slugs; the server supplies all integration identity metadata. */
 export function resolveToolSuggestions(value: unknown, catalog: ToolCatalogItem[]): ToolSuggestion[] | null {

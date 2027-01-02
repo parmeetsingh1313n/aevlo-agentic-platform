@@ -43,7 +43,7 @@ def service(monkeypatch):
         )
 
     monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-    monkeypatch.setenv("OMNI_API_KEY", "synthetic-provider-key")
+    monkeypatch.setenv("APIXU_API_KEY", "synthetic-provider-key")
     return TestClient(create_app(transport=httpx.MockTransport(provider))), sent
 
 
@@ -151,7 +151,7 @@ def test_readiness_is_private_and_distinguishes_missing_configuration(monkeypatc
     from app.main import create_app
 
     monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-    monkeypatch.delenv("OMNI_API_KEY", raising=False)
+    monkeypatch.delenv("APIXU_API_KEY", raising=False)
     with TestClient(create_app()) as client:
         assert client.get("/health").status_code == 200
         assert client.get("/ready").status_code == 401

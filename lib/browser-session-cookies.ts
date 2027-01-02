@@ -27,7 +27,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 const validScope = (ownerKey: string, profileId: string) => /^[a-f0-9]{64}$/.test(ownerKey) && UUID.test(profileId);
 const invalidSnapshot = () => new Error("SESSION_COOKIE_SNAPSHOT_INVALID");
 
-function encryptionKey(environment: Environment): Buffer | null {
+export function encryptionKey(environment: Environment): Buffer | null {
   const dedicated = environment.BROWSER_SESSION_ENCRYPTION_KEY?.trim();
   if (dedicated) {
     if (/^[a-f0-9]{64}$/i.test(dedicated)) return Buffer.from(dedicated, "hex");

@@ -7,7 +7,7 @@ import test from "node:test";
 import ts from "typescript";
 import * as composioCore from "@composio/core";
 import { RunContext } from "@openai/agents";
-import { omni, functionResponse } from "./helpers/agent-responses.mjs";
+import { apixu, functionResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const filename = resolve("lib/composio.ts");
@@ -269,7 +269,7 @@ test("the real Agents SDK adapter uses only returned schemas and executes exactl
 });
 
 test("configured provider credentials are redacted from nested tool data and warnings before returning to the model", async () => {
-  for (const name of ["OMNI_API_KEY", "AGENT_API_KEY1"]) {
+  for (const name of ["APIXU_API_KEY", "OMNI_API_KEY", "AGENT_API_KEY1"]) {
     const original = process.env[name];
     const secret = "fixture-provider-secret-" + name;
     try {
@@ -362,11 +362,11 @@ test("unknown external outcomes stop the real SDK before another model request o
     } }), signal());
     const execute = createAgentExecutor({
       getApiKey: () => "fixture-server-key",
-      getModelConfig: () => omni,
+      getModelConfig: () => apixu,
       fetch: async (url, init) => {
         const request = new Request(url, init);
-        assert.equal(request.url, omni.baseURL + "/responses");
-        assert.equal((await request.json()).model, omni.model);
+        assert.equal(request.url, apixu.baseURL + "/responses");
+        assert.equal((await request.json()).model, apixu.model);
         requests++;
         return Response.json(functionResponse("GITHUB_CREATE_AN_ISSUE", { repo: "fixture/repo", title: "Fixture issue" }, `call-${requests}`));
       },
@@ -399,11 +399,11 @@ test("a failed read-only tool lookup stops without claiming that an app action m
         return { resultType: "unknown", data: null, error: "private-provider-credential" };
       } }), signal());
       const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-        getModelConfig: () => omni,
+        getModelConfig: () => apixu,
         fetch: async (url, init) => {
           const request = new Request(url, init);
-          assert.equal(request.url, omni.baseURL + "/responses");
-          assert.equal((await request.json()).model, omni.model);
+          assert.equal(request.url, apixu.baseURL + "/responses");
+          assert.equal((await request.json()).model, apixu.model);
           requests++;
           return Response.json(functionResponse(name, { query: "fixture" }, "call-discovery"));
         } });

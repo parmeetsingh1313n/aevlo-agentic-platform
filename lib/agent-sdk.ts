@@ -140,7 +140,7 @@ export function createAgentExecutor(options: Options = {}) {
     try { modelConfig = (options.getModelConfig ?? getAgentModelConfig)(); }
     catch { throw new AgentChatError("Set AGENT_MODEL_API to responses on the server.", 503); }
     const apiKey = options.getApiKey ? options.getApiKey()?.trim() : getAgentApiKey(modelConfig);
-    if (!apiKey) throw new AgentChatError("Chat is not configured yet. Set OMNI_API_KEY on the server.", 503);
+    if (!apiKey) throw new AgentChatError("Chat is not configured yet. Set APIXU_API_KEY on the server.", 503);
     const timeout = AbortSignal.timeout(AGENT_TIMEOUT_MS);
     const combinedSignal = AbortSignal.any([signal, timeout]);
     let externalInvoked = false;

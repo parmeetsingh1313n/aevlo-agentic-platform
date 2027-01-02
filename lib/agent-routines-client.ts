@@ -3,6 +3,7 @@ import { routineScheduleUpdateProposal } from "./routine-schedule-editor";
 import { sameRoutineBrowser, sameRoutineSchedule, type RoutineSummary } from "./agent-routines-validation";
 import { isAgentId, isAgentVersion } from "./agent-validation";
 import { routineFeedbackDraft, type RoutineFeedbackEvent } from "./agent-routine-feedback-client";
+import type { PrivateLogin } from "./private-login";
 
 export type RoutinesSnapshot = {
   routines: RoutineSummary[];
@@ -14,15 +15,28 @@ export type RoutinesSnapshot = {
 };
 export const INITIAL_ROUTINES_SNAPSHOT: RoutinesSnapshot = { routines: [], loading: true, busy: null, error: "", savedProposals: {} };
 
+function loginSaveError(code: string) {
+  switch (code) {
+    case "INVALID_PRIVATE_LOGIN": return "Check the sign-in website, username and password.";
+    case "PRIVATE_LOGIN_UNAVAILABLE": return "Private login storage is unavailable. Check the server encryption settings or save without a login.";
+    case "ROUTINE_CONFLICT": return "The routine changed while you were editing it. Refresh before saving the login.";
+    case "ROUTINE_TOOLS_NOT_READY": return "Enable and connect all required integrations before saving.";
+    case "INVALID_ROUTINE_SCHEDULE": return "Choose a valid schedule with a future run.";
+    default: return "The private login change could not be confirmed. Refresh your routines to check the saved state.";
+  }
+}
+
 export function parseRoutineSummary(value: unknown): RoutineSummary | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   if (!isAgentId(row.routineId) || !isAgentId(row.agentId) || !isAgentVersion(row.version) ||
+    row.hasPrivateLogin !== undefined && typeof row.hasPrivateLogin !== "boolean" ||
     typeof row.isActive !== "boolean" || typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
     !(row.nextRunAt === null || typeof row.nextRunAt === "string" && Number.isFinite(Date.parse(row.nextRunAt)))) return null;
   const proposal = parseRoutineProposal({ id: row.routineId, name: row.name, goal: row.goal, instructions: row.instructions, schedule: row.schedule, tools: row.tools, ...(row.browser !== undefined ? { browser: row.browser } : {}) });
-  if (!proposal) return null;
+  if (!proposal || row.hasPrivateLogin && !proposal.browser) return null;
   return { routineId: row.routineId, agentId: row.agentId, version: row.version, isActive: row.isActive, createdAt: row.createdAt,
+    ...(row.hasPrivateLogin === undefined ? {} : { hasPrivateLogin: row.hasPrivateLogin }),
     nextRunAt: row.nextRunAt as string | null, name: proposal.name, goal: proposal.goal, instructions: proposal.instructions, schedule: proposal.schedule, tools: proposal.tools, ...(proposal.browser ? { browser: proposal.browser } : {}) };
 }
 
@@ -64,6 +78,7 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
     const controller = new AbortController(); request = controller;
     emit({ ...snapshot, loading: false, busy: { routineId, action }, error: "", editFeedback: undefined });
     let failureCode = "ROUTINE_UPDATE_UNCONFIRMED";
+    const changingLogin = "privateLogin" in payload && payload.privateLogin !== undefined;
     try {
       const response = await fetcher("/api/agent/routines", { method: action === "create" ? "POST" : action === "delete" ? "DELETE" : "PATCH",
         headers: { "Content-Type": "application/json" }, cache: "no-store", signal: controller.signal, body: JSON.stringify({ agentId, ...payload }) });
@@ -94,30 +109,33 @@ export function createAgentRoutinesController(agentId: string, fetcher: typeof f
         if (!routine || routine.agentId !== agentId || routine.routineId !== routineId) throw new Error("The saved routine could not be verified. Refresh your routines before trying again.");
         if (scheduleIntent && !sameRoutineSchedule(routine.schedule, scheduleIntent)) throw new Error("The saved schedule did not match your changes. Refresh the routine to check its saved state.");
         if (routineIntent && !sameRoutineBrowser(routine.browser, routineIntent.browser)) throw new Error("The saved browser settings did not match your reviewed draft. Refresh the routine to check its saved state.");
+        if (changingLogin && Boolean(routine.hasPrivateLogin) !== Boolean(payload.privateLogin)) throw new Error("The private login change could not be confirmed. Refresh your routines to check its saved state.");
         emit({ ...snapshot, routines: upsert(routine), savedProposals: proposalId ? { ...snapshot.savedProposals, [proposalId]: routine.routineId } : snapshot.savedProposals });
       }
       return true;
     } catch (error) {
       if (!controller.signal.aborted) {
-        const message = (error instanceof Error ? error.message : "The change could not be verified. Refresh your routines before trying again.").slice(0, 1000);
-        emit({ ...snapshot, error: message, ...(editProposal ? { editFeedback: { agentId, routineId, proposalId: editProposal.id,
+        // Never forward error text from a request carrying private fields into chat feedback.
+        const message = changingLogin ? loginSaveError(failureCode)
+          : (error instanceof Error ? error.message : "The change could not be verified. Refresh your routines before trying again.").slice(0, 1000);
+        emit({ ...snapshot, error: message, ...(editProposal && !changingLogin ? { editFeedback: { agentId, routineId, proposalId: editProposal.id,
           feedback: { draft: routineFeedbackDraft(editProposal), issues: [{ severity: "error", code: failureCode, message }] } } } : {}) });
       }
       return false;
     } finally { if (request === controller) { request = null; emit({ ...snapshot, busy: null }); } }
   };
-  const save = (proposal: RoutineProposal) => {
+  const save = (proposal: RoutineProposal, privateLogin?: PrivateLogin | null) => {
     const { edit, ...routine } = proposal;
     const routineId = edit?.routineId ?? routine.id;
     if ((!edit && snapshot.routines.some((item) => item.routineId === routineId)) || snapshot.savedProposals[proposal.id]) return Promise.resolve(true);
-    return edit ? mutate("update", routineId, { routineId, expectedVersion: edit.expectedVersion, routine }, proposal.id, proposal, undefined, proposal)
-      : mutate("create", routineId, { routine }, proposal.id, undefined, undefined, proposal);
+    return edit ? mutate("update", routineId, { routineId, expectedVersion: edit.expectedVersion, routine, privateLogin }, proposal.id, proposal, undefined, proposal)
+      : mutate("create", routineId, { routine, privateLogin }, proposal.id, undefined, undefined, proposal);
   };
   return {
     getSnapshot: () => snapshot, refresh, save,
-    updateSchedule: (routine: RoutineSummary, schedule: RoutineSchedule) => {
+    updateSchedule: (routine: RoutineSummary, schedule: RoutineSchedule, privateLogin?: PrivateLogin | null) => {
       const proposal = routineScheduleUpdateProposal(routine, schedule);
-      return mutate("update", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, routine: proposal }, undefined, undefined, schedule, proposal);
+      return mutate("update", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, routine: proposal, privateLogin }, undefined, undefined, schedule, proposal);
     },
     activate: (routine: RoutineSummary, isActive: boolean) => mutate("activate", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version, isActive }),
     remove: (routine: RoutineSummary) => mutate("delete", routine.routineId, { routineId: routine.routineId, expectedVersion: routine.version }),

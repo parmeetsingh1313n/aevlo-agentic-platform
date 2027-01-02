@@ -49,7 +49,8 @@ test("chat capture is assembled from checked receipt provenance before mixed wor
       browserConfigured: () => true, getBrowserTools: async () => [{ type: "function", name: "cloud_browser_task" }],
       execute: async (_agent, _messages, _signal, _tools, planning) => {
         assert.equal(planning.executionTask.workflow, "browser_and_tools");
-        assert.ok(planning.executionTask.scope.includes(task));
+        assert.ok(planning.executionTask.scope.includes("https://portal.example.com/reports"));
+        assert.doesNotMatch(planning.executionTask.scope, /sessionid/);
         return { response: "The report is visible.", routineCapture: forged, executionDetails: { forged: true }, browserWorkflowComplete: true,
           ...(completed ? { browserTaskReceipt: receipt() } : {}) };
       } });

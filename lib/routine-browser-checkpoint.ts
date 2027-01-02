@@ -4,7 +4,7 @@ import { browserLoginChallengeSchema } from "./browser-login-types";
 import { publicBrowserNavigationUrl } from "./browser-navigation";
 
 export const MAX_ROUTINE_BROWSER_DISPATCHES = 64;
-export const routineBrowserDispatchKindSchema = z.enum(["start", "open_url", "click", "type_text", "press_key", "scroll", "open_login"]);
+export const routineBrowserDispatchKindSchema = z.enum(["start", "open_url", "click", "type_text", "press_key", "scroll", "open_login", "sign_in"]);
 export type RoutineBrowserDispatchKind = z.infer<typeof routineBrowserDispatchKindSchema>;
 export const routineBrowserCleanupStateSchema = z.enum(["pending", "confirmed", "retained", "uncertain"]);
 export type RoutineBrowserCleanupState = z.infer<typeof routineBrowserCleanupStateSchema>;

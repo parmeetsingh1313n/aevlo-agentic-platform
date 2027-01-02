@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "db:migrate:private-logins": "node --require ./scripts/development-env.cjs scripts/apply-private-logins.mjs",
     "dev": "node --require ./scripts/development-env.cjs ./scripts/dev.mjs",
     "ai:setup": "node scripts/ai-uv.mjs sync --locked",
     "ai:models": "node services/ai/setup-local-knowledge.mjs",

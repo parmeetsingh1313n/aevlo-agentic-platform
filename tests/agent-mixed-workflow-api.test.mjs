@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { omni, functionResponse, textResponse } from "./helpers/agent-responses.mjs";
+import { apixu, functionResponse, textResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { createAgentChatHandler } = loadModule("lib/agent-chat-api.ts");
@@ -171,10 +171,10 @@ test("real planner asks mentor email, suggests Gmail, and resumes verified conne
   const send = tool({ name: "GMAIL_SEND_EMAIL", description: "Fixture email only; no external delivery", parameters: z.object({ recipient_email: z.string(), subject: z.string(), body: z.string() }), errorFunction: null,
     execute: async args => { sends++; assert.equal(args.recipient_email, "mentor@example.test"); assert.equal(args.body, report); return "Fixture send confirmed"; } });
   const requests = [];
-  const execute = createAgentExecutor({ getApiKey: () => "fixture-key", getModelConfig: () => omni,
+  const execute = createAgentExecutor({ getApiKey: () => "fixture-key", getModelConfig: () => apixu,
     fetch: async (url, init) => {
       const request = new Request(url, init);
-      assert.equal(request.url, omni.baseURL + "/responses");
+      assert.equal(request.url, apixu.baseURL + "/responses");
       providerCalls++; requests.push(await request.json());
       return Response.json(responses.shift());
     } });

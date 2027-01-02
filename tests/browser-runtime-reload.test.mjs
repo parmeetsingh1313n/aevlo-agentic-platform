@@ -192,9 +192,9 @@ test("a native Playwright close records the session even with no open workspace 
   assert.deepEqual(closures, [[email, agentId, "playwright", sessionId]]);
 });
 
-test("version twenty-nine replaces cached runtimes with older reset, observation and confirmation policies", () => {
+test("version thirty replaces cached runtimes with older reset, observation and sign-in policies", () => {
   const loginModule = loadModule("lib/browser-login.ts");
-  for (let legacyVersion = 4; legacyVersion < 29; legacyVersion++) {
+  for (let legacyVersion = 4; legacyVersion < 30; legacyVersion++) {
     const legacySource = readFileSync(resolve("lib/browser-runtime.ts"), "utf8").replace(/const RUNTIME_VERSION = \d+;/, `const RUNTIME_VERSION = ${legacyVersion};`);
     const first = reload({}, {}, loginModule, legacySource);
     delete first.cached.aevloBrowserRuntime.observeCurrentBrowserPage;
@@ -208,7 +208,7 @@ test("version twenty-nine replaces cached runtimes with older reset, observation
     const migrated = reload(legacyCache, {}, loginModule);
     assert.notEqual(migrated.exports.startBrowserSession, first.exports.startBrowserSession, "Current lifecycle and page-observation policies must replace retained browser closures.");
     assert.notEqual(migrated.cached.aevloBrowserRuntime, first.cached.aevloBrowserRuntime);
-    assert.equal(migrated.cached.aevloBrowserRuntimeVersion, 29);
+    assert.equal(migrated.cached.aevloBrowserRuntimeVersion, 30);
     assert.notEqual(migrated.exports.resetBrowserSession, first.exports.resetBrowserSession);
     assert.equal(typeof migrated.exports.revealBrowserLoginForm, "function");
     assert.equal(typeof migrated.exports.observeCurrentBrowserPage, "function");

@@ -7,8 +7,8 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
-const AGENT_MODEL = "gpt-6.3-astra";
-const responsesConfig = () => ({ model: AGENT_MODEL, baseURL: "https://sub.omniai.cc/v1", api: "responses" });
+const AGENT_MODEL = "gpt-6.2-sol";
+const responsesConfig = () => ({ model: AGENT_MODEL, baseURL: "https://apixu.online/v1", api: "responses" });
 const browserEnv = {};
 const filename = resolve("lib/browser-tools.ts"); const nativeRequire = createRequire(filename); const { RunContext } = nativeRequire("@openai/agents"); const target = { exports: {} };
 const compiled = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename });
@@ -444,6 +444,126 @@ test("scheduled login hands off the same CAPTCHA card and retains only its bound
   }
 });
 
+function privateSignInFixture({ captcha = false, staysOnLogin = false, savedOrigin = "https://example.com" } = {}) {
+  const { createBrowserLoginManager } = loadModule("lib/browser-login.ts");
+  const form = { origin: "https://example.com", url: "https://example.com/sign-in?private-form",
+    documentId: "private-document", fingerprint: "private-form", verificationRequired: captcha,
+    ...(captcha ? { captcha: { digest: "private-digest", imageIndex: 0, inputIndex: 2 } } : {}) };
+  const lookups = [], submissions = [], dispatches = [], receipts = [];
+  let visible = true, forgotten = false;
+  const manager = createBrowserLoginManager(async (_email, _agent, provider, _signal, run) => run({
+    session: { ...session, provider },
+    readForm: async () => visible ? form : null,
+    submit: async (current, values) => {
+      assert.equal(current, form);
+      submissions.push(values);
+      visible = staysOnLogin;
+      return { submitted: true, verificationRequired: false };
+    },
+    readPage: async () => ({ url: "https://example.com/", title: "private-student", text: "private-password",
+      observedAt: "2026-12-02T10:00:00.000Z" }),
+  }));
+  const f = fixture([complete()], {
+    prepareLogin: manager.prepare,
+    submitLogin: manager.submit,
+    readLogin: async (owner, origin) => {
+      lookups.push(clone({ ...owner, origin }));
+      return forgotten ? null : { origin: savedOrigin, username: "private-student", password: "private-password" };
+    },
+  });
+  const act = f.dependencies.act;
+  f.dependencies.act = async (...args) => {
+    const result = await act(...args);
+    return visible ? { ...result, title: "Sign in", text: "private-login-page" } : result;
+  };
+  const checkpoint = {
+    beforeDispatch: async kind => { dispatches.push(kind); return kind; },
+    afterDispatch: async id => { dispatches.push(`ack:${id}`); },
+    saveReceipt: async (receipt, state) => { receipts.push([state, clone(receipt)]); },
+  };
+  function checkPrivacy(result, expectedModelCalls) {
+    const modelCalls = f.calls.filter(([name]) => name === "model");
+    assert.equal(modelCalls.length, expectedModelCalls);
+    assert.doesNotMatch(JSON.stringify([result, f.calls, receipts, dispatches]), /private-|username|password/i);
+    for (const [, input] of modelCalls) {
+      assert.equal(input.page.text, "Available", "The planner must get a new observation after sign-in.");
+      assert.match(input.previousActions.at(-1), /Submitted sign-in/);
+    }
+  }
+  return { ...f, manager, lookups, submissions, dispatches, receipts, checkpoint, checkPrivacy, forget: () => { forgotten = true; } };
+}
+
+test("a remembered Steel login is used once and the planner sees only the refreshed page", async () => {
+  for (const staysOnLogin of [false, true]) {
+    const f = privateSignInFixture({ staysOnLogin });
+    const result = await f.execute("Read availability", context({ provider: "steel" }));
+    assert.equal(result.resultType, staysOnLogin ? "blocked" : "completed");
+    assert.equal(result.actions, 1);
+    assert.equal(f.submissions.length, 1);
+    assert.equal(f.submissions[0].username, "private-student");
+    assert.equal(f.submissions[0].password, "private-password");
+    assert.deepEqual(f.lookups, Array(2).fill({ email, agentId, provider: "steel", origin: "https://example.com" }));
+    if (staysOnLogin) {
+      assert.ok(result.browserLogin?.id);
+      assert.equal(result.browserLogin.savedLogin, undefined, "A rejected login must not trigger a second attempt.");
+    }
+    f.checkPrivacy(result, staysOnLogin ? 0 : 1);
+  }
+});
+
+test("a saved Steel login needs manual image verification and cannot be used after being forgotten", async () => {
+  const f = privateSignInFixture({ captcha: true });
+  const result = await f.execute("Read availability", context({ provider: "steel" }));
+  assert.equal(result.needsLogin, true);
+  assert.equal(result.browserLogin.savedLogin, true);
+  assert.equal(result.browserLogin.captcha.kind, "image");
+  const input = { id: result.browserLogin.id, username: "", password: "", useSavedLogin: true };
+  await assert.rejects(f.manager.submit(email, agentId, "steel", input), { code: "BROWSER_LOGIN_INPUT" });
+  f.forget();
+  await assert.rejects(f.manager.submit(email, agentId, "steel", { ...input, captcha: "manual-fixture" }), { code: "BROWSER_LOGIN_STALE" });
+  assert.equal(f.submissions.length, 0);
+  f.checkPrivacy(result, 0);
+});
+
+test("a different requested site or fresh chat credentials prevent using a remembered account", async () => {
+  for (const instruction of ["Read https://other.example.com/", "Read availability. [Sign-in details removed. Use the secure browser sign-in card.]"]) {
+    const f = privateSignInFixture();
+    const result = await f.execute("Read availability", context({ provider: "steel", authorizedScope: createExecutionScope([instruction]) }));
+    assert.ok(result.browserLogin?.id);
+    assert.equal(result.browserLogin.savedLogin, undefined);
+    assert.equal(f.lookups.length, 0);
+    assert.equal(f.submissions.length, 0);
+    f.checkPrivacy(result, 0);
+  }
+});
+
+test("a worker checkpoints routine sign-in once and stops for a challenge or a different saved origin", async t => {
+  browserEnv.AEVLO_INNGEST_OWNER = "worker";
+  t.after(() => { delete browserEnv.AEVLO_INNGEST_OWNER; });
+  const { createBrowserTaskLeaseRunner } = loadModule("lib/browser-task-lease.ts");
+  const routineId = "44444444-4444-4444-8444-444444444444";
+  for (const provider of ["steel", "playwright"]) for (const settings of [{}, { captcha: true }, { savedOrigin: "https://other.example.com" }]) {
+    const f = privateSignInFixture(settings);
+    const allowed = !settings.captcha && !settings.savedOrigin;
+    const execute = createManagedBrowserTaskExecutor({ ...f.dependencies,
+      close: async () => ({ ...session, provider, status: "stopped", sessionId: null }),
+    }, createBrowserTaskLeaseRunner({ store: {
+      acquire: async () => ({ taskLeaseId: "33333333-3333-4333-8333-333333333333" }),
+      renew: async () => {}, release: async () => {},
+    } }));
+    const result = await execute("Read availability", boundContext({ provider, routineId, checkpoint: f.checkpoint }));
+    assert.equal(result.resultType, allowed ? "completed" : "blocked");
+    assert.equal(result.browserLogin, undefined);
+    if (!allowed) assert.equal(result.needsLogin, true);
+    assert.equal(f.submissions.length, allowed ? 1 : 0);
+    assert.deepEqual(f.lookups, Array(allowed ? 2 : 1).fill({ email, agentId, provider, routineId, origin: "https://example.com" }));
+    assert.deepEqual(f.dispatches, ["start", "ack:start", "open_url", "ack:open_url", ...(allowed ? ["sign_in", "ack:sign_in"] : [])]);
+    assert.deepEqual(f.receipts.map(([state]) => state), ["pending", "confirmed"]);
+    assert.doesNotMatch(JSON.stringify(f.receipts), /owned-browser|browserLogin|savedLogin|captcha/i);
+    f.checkPrivacy(result, allowed ? 1 : 0);
+  }
+});
+
 test("a separate worker detects login without issuing a card, closes once and leaves the owner a recovery path", async (t) => {
   browserEnv.AEVLO_INNGEST_OWNER = "worker";
   t.after(() => { delete browserEnv.AEVLO_INNGEST_OWNER; });
@@ -830,7 +950,7 @@ test("Responses browser planner sends current page links and uses image input on
     assert.deepEqual(clone(await planner(plannerInput({ visual }))), complete());
     assert.equal(requests.length, 1);
     const { url, body } = requests[0];
-    assert.equal(url, "https://sub.omniai.cc/v1/responses");
+    assert.equal(url, "https://apixu.online/v1/responses");
     assert.equal(body.model, AGENT_MODEL);
     assert.equal(body.store, false);
     assert.equal(body.max_output_tokens, BROWSER_ACTION_MAX_TOKENS);
@@ -914,7 +1034,7 @@ test("custom browser endpoints require a separate key and never receive the inhe
   } });
   browserEnv.BROWSER_API_KEY = " fixture-browser-key ";
   assert.deepEqual(clone(await planner(plannerInput())), complete());
-  assert.equal(requests[0].url, "https://sub.omniai.cc/v1/responses");
+  assert.equal(requests[0].url, "https://apixu.online/v1/responses");
   assert.equal(requests[0].body.model, AGENT_MODEL);
   assert.equal(requests[0].auth, "Bearer fixture-agent-key");
 

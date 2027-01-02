@@ -2,6 +2,33 @@
 .destination { margin: 6px 0 4px; font-size: 13px; line-height: 1.6; font-weight: 600; overflow-wrap: anywhere; }
 .privacy { display: flex; align-items: flex-start; gap: 6px; }
 .privacy svg { flex: 0 0 auto; margin-top: 3px; }
+.saved { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.remember {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 5px 0;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.remember:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.remember:disabled { cursor: default; opacity: .6; }
+.remember small { display: block; color: var(--muted-foreground); font-size: 11px; }
+.box {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1px solid var(--muted-foreground);
+  border-radius: 4px;
+}
+.remember[aria-checked="true"] .box { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); }
 .fields { gap: 20px; padding: 0; border: 0; }
 .field { display: grid; min-width: 0; gap: 6px; }
 .field[hidden] { display: none; }

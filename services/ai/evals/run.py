@@ -156,11 +156,11 @@ def evaluate(live=False, limit=None):
     token = secrets.token_hex(32)
     settings = {"AEVLO_AI_TOKEN": token}
     if live:
-        if not os.getenv("OMNI_API_KEY", "").strip():
-            raise SystemExit("Set OMNI_API_KEY in the evaluation shell to use --live.")
+        if not os.getenv("APIXU_API_KEY", "").strip():
+            raise SystemExit("Set APIXU_API_KEY in the evaluation shell to use --live.")
         transport = None
     else:
-        settings.update(OMNI_API_KEY="synthetic", AGENT_MODEL_API="responses")
+        settings.update(APIXU_API_KEY="synthetic", AGENT_MODEL_API="responses")
         transport = httpx.MockTransport(constant_provider)
     totals, correct = Counter(), Counter()
     errors, mismatches, elapsed = [], [], []

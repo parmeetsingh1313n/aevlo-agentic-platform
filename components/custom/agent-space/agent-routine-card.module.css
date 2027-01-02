@@ -31,6 +31,15 @@
 .save { min-height: 44px; font-size: 12px; }
 .saved { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; font-weight: 600; }
 .error { margin: 12px 0 0; color: var(--destructive); font-size: 12px; line-height: 1.7; }
+.login { margin: 0; padding: 0; min-width: 0; border: 0; }
+.login .inputs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.login strong { overflow-wrap: anywhere; }
+.choice { display: flex; gap: 9px; align-items: center; min-height: 44px; font-size: 12px; cursor: pointer; }
+.choice input { flex: none; width: 16px; height: 16px; accent-color: var(--primary); }
+.note { display: grid; gap: 6px; margin-top: 14px; font-size: 12px; font-weight: 600; }
+.note textarea { padding: 10px; width: 100%; border: 1px solid var(--input); border-radius: 8px; background: var(--background); font: inherit; font-weight: 400; resize: vertical; }
+.note textarea:focus-visible, .choice input:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.note textarea:disabled, .choice input:disabled { opacity: 0.6; cursor: default; }
 
 @media (max-width: 480px) {
   .card { padding: 16px; }
@@ -38,4 +47,5 @@
   .goal, .instructions p { font-size: 14px; }
   .schedule > div { grid-template-columns: 80px minmax(0, 1fr); gap: 10px; }
   .schedule dd { font-size: 13px; }
+  .note textarea { font-size: 16px; }
 }

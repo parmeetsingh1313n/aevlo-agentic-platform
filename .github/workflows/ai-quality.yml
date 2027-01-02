@@ -49,7 +49,7 @@ jobs:
       - name: Exercise isolated service startup
         run: |
           docker run --detach --network none --name aevlo-ai-test --read-only --tmpfs /tmp \
-            --env AEVLO_AI_TOKEN=synthetic-local-check-only-0000000000 --env OMNI_API_KEY=synthetic aevlo-ai:fixture
+            --env AEVLO_AI_TOKEN=synthetic-local-check-only-0000000000 --env APIXU_API_KEY=synthetic aevlo-ai:fixture
           trap 'docker rm -f aevlo-ai-test' EXIT
           docker exec -i aevlo-ai-test python - <<'PY'
           import os, time, httpx

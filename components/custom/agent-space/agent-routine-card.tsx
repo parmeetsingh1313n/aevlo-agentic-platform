@@ -7,12 +7,15 @@ import { Button } from "@/components/ui/button";
 import { useAgentRoutines } from "@/hooks/use-agent-routines";
 import { useAgentTools } from "@/hooks/use-agent-tools";
 import { routineBrowserSchema, type RoutineBrowser, type RoutineProposal } from "@/lib/agent-routine";
+import { containsCredentialAssignment, routineSignInNote, withRoutineSignInNote } from "@/lib/credential-privacy";
+import type { PrivateLogin } from "@/lib/private-login";
 import { sameRoutineSchedule } from "@/lib/agent-routines-validation";
 import { routineScheduleIssues } from "@/lib/routine-schedule-editor";
 import { routineEditDraftIssues, routineFeedbackDraft, ROUTINE_EDIT_FEEDBACK_EVENT } from "@/lib/agent-routine-feedback-client";
 import type { RoutineEditFeedback } from "@/lib/agent-routine-feedback";
 import { RoutineScheduleEditor, RoutineWeekdayBoxes } from "./routine-schedule-editor";
 import { RoutineBrowserBindingEditor } from "./routine-browser-binding-editor";
+import { useRoutinePrivateLogin } from "./routine-private-login";
 import styles from "./agent-routine-card.module.css";
 import editorStyles from "./routine-schedule-editor.module.css";
 
@@ -32,9 +35,11 @@ function formatDate(date: string): string {
     .format(new Date(`${date}T00:00:00Z`));
 }
 
-export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisabled = false, onDraftChange }: {
+export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisabled = false, onDraftChange, initialPrivateLogin, onSaved }: {
   routine: RoutineProposal; agentId?: string; disabled?: boolean; saveDisabled?: boolean;
   onDraftChange?: (draft: RoutineProposal) => void;
+  initialPrivateLogin?: PrivateLogin;
+  onSaved?: () => void;
 }) {
   const headingId = useId();
   const records = useAgentRoutines(agentId);
@@ -46,12 +51,17 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
   const [local, setLocal] = useState({ id: routine.id, schedule: routine.schedule, browser: routine.browser, edited: false });
   const schedule = local.id === routine.id && local.edited ? local.schedule : saved && current ? current.schedule : routine.schedule;
   const browser = local.id === routine.id && local.edited ? local.browser : displayed.browser;
+  const [note, setNote] = useState(() => routineSignInNote(routine.instructions));
+  const instructions = browser ? withRoutineSignInNote(routine.instructions, note) : routine.instructions;
+  const noteError = !saved && browser && (containsCredentialAssignment(note)
+    ? "Remove credentials or codes from the note. Enter your username and password in Private login."
+    : instructions.length > 4000 ? "Keep the instructions and sign-in note together under 4,000 characters." : "");
   const browserValidation = browser ? routineBrowserSchema.safeParse(browser) : undefined;
   const browserInvalid = Boolean(browserValidation && !browserValidation.success);
   const browserErrors = browserValidation && !browserValidation.success && browserValidation.error.issues.some((issue) => issue.path[0] !== "binding")
     ? ["Use 1–60 planning/actions and a time limit of 30–900 seconds."] : [];
   const scheduleChanged = !sameRoutineSchedule(schedule, saved && current ? current.schedule : routine.schedule);
-  const draft = { ...routine, schedule, browser };
+  const draft = { ...routine, schedule, browser, instructions: noteError ? routine.instructions : instructions };
   if (!browser) delete draft.browser;
   const updateLocal = (value: typeof local) => {
     setLocal(value);
@@ -64,8 +74,12 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
   const required = displayed.tools.map((tool) => connections.state.tools.find((item) => item.slug === tool.slug));
   const toolsReady = required.every((tool) => tool?.isActive && tool.enabled && tool.connected);
   const checking = records.loading || routine.tools.length > 0 && connections.loading;
+  const locked = disabled || checking || Boolean(records.busy);
+  const login = useRoutinePrivateLogin({ disabled: locked, initial: saved ? undefined : initialPrivateLogin,
+    saved: current?.hasPrivateLogin, active: current?.isActive, website: browser?.binding?.websiteUrl, steel: browser?.provider === "steel" });
+  const changed = scheduleChanged || login.changed;
   const saving = records.busy?.routineId === targetId;
-  const action = saved ? "Save schedule" : routine.edit ? "Update routine" : "Create routine";
+  const action = saved ? login.changed ? "Save changes" : "Save schedule" : routine.edit ? "Update routine" : "Create routine";
   const issues: RoutineEditFeedback["issues"] = routineEditDraftIssues(draft, current);
   if (routine.edit && !saved) {
     if (records.editFeedback?.proposalId === routine.id) issues.push(...records.editFeedback.feedback.issues);
@@ -84,9 +98,14 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
     } }));
   }, [agentId, routine, schedule, browser, saved, disabled, checking, records.busy, issueKey]);
   const save = async () => {
-    if (saveDisabled) return;
-    const okay = saved && current ? await records.updateSchedule(current, schedule) : await records.save(draft);
-    if (okay) setLocal({ id: routine.id, schedule, browser, edited: false });
+    if (saveDisabled || noteError || locked || login.invalid) return;
+    const privateLogin = browser ? login.read() : undefined;
+    const okay = saved && current ? await records.updateSchedule(current, schedule, privateLogin) : await records.save(draft, privateLogin);
+    if (okay) {
+      login.reset();
+      onSaved?.();
+      setLocal({ id: routine.id, schedule, browser, edited: false });
+    }
     if (okay && routine.edit) {
       window.dispatchEvent(new CustomEvent("aevlo:routine-updated", { detail: { agentId, routineId: routine.edit.routineId } }));
     }
@@ -136,19 +155,37 @@ export function AgentRoutineCard({ routine, agentId, disabled = false, saveDisab
           {browser.binding.inputs?.map((input) => <div key={input.name}><dt>{input.name}</dt><dd>{input.source === "scheduled_date" ? "Scheduled run date" : input.value}</dd></div>)}
         </dl>
       </div>}
+      {agentId && !saved && browser && <>
+        <label className={styles.note}>
+          <span>Sign-in note (optional)</span>
+          <textarea value={note} rows={2} disabled={locked} maxLength={500} aria-invalid={Boolean(noteError)}
+            placeholder="For example, select the student portal on the sign-in page."
+            onChange={event => setNote(event.target.value)} />
+        </label>
+        <p className={editorStyles.hint}>The model can read this note. Keep usernames, passwords and verification codes out of it.</p>
+        {noteError && <p className={styles.error} role="alert">{noteError}</p>}
+      </>}
+      {agentId && browser && login.editor}
       <div className={styles.instructions}>
         <h4>Instructions</h4>
-        <p>{displayed.instructions}</p>
+        <p>{withRoutineSignInNote(displayed.instructions, "")}</p>
+        {(saved || !agentId) && routineSignInNote(displayed.instructions) && <>
+          <h4>Sign-in note</h4>
+          <p>{routineSignInNote(displayed.instructions)}</p>
+        </>}
       </div>
       <p className={styles.notice}>{saved ? current?.isActive ? "Active. Runs in the background at the saved schedule." : "Saved and inactive. Activate it in Schedule when you’re ready." : "This draft is not saved or scheduled. Create it, then activate it in Schedule."}{saved && scheduleChanged ? " Schedule changes are not saved yet." : ""}</p>
       {browser && <p className={editorStyles.hint}>Activate and Run now authorize the saved browser instructions, including website actions.</p>}
       {agentId && <div className={styles.actions}>
-        {saved && !scheduleChanged ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || disabled || checking || Boolean(records.busy) || !toolsReady || Boolean(scheduleErrors.length) || browserInvalid || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoadingMark />}{saving ? "Saving…" : action}</Button>}
-        {saved && scheduleChanged && <Button type="button" variant="ghost" className={styles.save} disabled={disabled || Boolean(records.busy)} onClick={() => updateLocal({ id: routine.id, schedule: current!.schedule, browser: current!.browser, edited: false })}>Cancel changes</Button>}
+        {saved && !changed ? <p role="status" className={styles.saved}><Check size={15} aria-hidden="true" />{routine.edit ? "Update saved" : "Routine saved"}</p> : <Button type="button" className={styles.save} disabled={saveDisabled || locked || Boolean(noteError) || login.invalid || !toolsReady || Boolean(scheduleErrors.length) || browserInvalid || uniqueIssues.some((issue) => issue.code === "ROUTINE_RECIPIENT_PLACEHOLDER")} onClick={() => void save()}>{saving && <LoadingMark />}{saving ? "Saving…" : action}</Button>}
+        {saved && changed && <Button type="button" variant="ghost" className={styles.save} disabled={disabled || Boolean(records.busy)} onClick={() => {
+          login.reset();
+          updateLocal({ id: routine.id, schedule: current!.schedule, browser: current!.browser, edited: false });
+        }}>Cancel changes</Button>}
         {!saved && checking && <p className={styles.notice} role="status">Checking saved routines and tool access…</p>}
         {!routine.edit && !saved && !checking && !toolsReady && <p className={styles.notice}>Enable and connect the required tools below before saving this routine.</p>}
       </div>}
-      {agentId && !routine.edit && records.error && <p className={styles.error} role="alert">{records.error}</p>}
+      {agentId && (!routine.edit || saved) && records.error && <p className={styles.error} role="alert">{records.error}</p>}
       {scheduleErrors.filter((message) => message.startsWith("This schedule has no future run")).map((message) => <p key={message} className={styles.error} role="alert">{message}</p>)}
       {agentId && !saved && uniqueIssues.map((issue) => <p key={issue.code} className={issue.severity === "error" ? styles.error : styles.notice} role={issue.severity === "error" ? "alert" : "status"}>{issue.message}</p>)}
     </section>

@@ -4,11 +4,13 @@ import { authOptions } from "@/lib/auth";
 import { getAgentForUser } from "@/db/agents";
 import { appendBrowserSessionNote, listBrowserSessionSummaries } from "@/db/browser-session-summaries";
 import { createBrowserHandlers } from "@/lib/browser-api";
+import { forgetSteelLogin, steelLoginSites } from "@/db/private-logins";
 import { getBrowserSession, startBrowserSession, reconnectBrowserSession, closeBrowserSession, resetBrowserSession, performBrowserAction, captureBrowserPreview } from "@/lib/browser-runtime";
 
 export const browserHandlers = createBrowserHandlers({
   getSession: () => getServerSession(authOptions), getAgent: getAgentForUser,
   summaries: listBrowserSessionSummaries,
+  loginSites: steelLoginSites, forgetLogin: forgetSteelLogin,
   inspect: getBrowserSession, start: startBrowserSession, reconnect: reconnectBrowserSession, close: closeBrowserSession, reset: resetBrowserSession,
   heartbeat: async (email, agentId, provider, signal) => (await performBrowserAction(email, agentId, provider, { type: "heartbeat" }, signal)).session,
   preview: captureBrowserPreview,

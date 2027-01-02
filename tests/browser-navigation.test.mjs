@@ -2,7 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
-const { publicBrowserNavigationUrl, suppliedBrowserNavigationUrl } = loadModule("lib/browser-navigation.ts");
+const { publicBrowserNavigationUrl, requestedBrowserSearchQuery, suppliedBrowserNavigationUrl } = loadModule("lib/browser-navigation.ts");
+
+test("a public website search query comes only from an explicit search request", () => {
+  assert.equal(requestedBrowserSearchQuery(["Search the web for Northwind's official customer portal, then read the latest statement."]),
+    "Northwind's official customer portal");
+  assert.equal(requestedBrowserSearchQuery(["Search for the Contoso payroll website and check my payslip."]), "Contoso payroll website");
+  assert.equal(requestedBrowserSearchQuery(["Search karo Example Bank ka customer portal, phir latest statement kholo."]),
+    "Example Bank ka customer portal");
+  assert.equal(requestedBrowserSearchQuery(["Go to a new tab and search this student.glauniversity.in"]), "student.glauniversity.in");
+  assert.equal(requestedBrowserSearchQuery(["Google pe search karo Contoso payroll portal"]), "Contoso payroll portal");
+  assert.equal(requestedBrowserSearchQuery(["Search for https://portal.example.com/login"]), "portal.example.com");
+  assert.equal(requestedBrowserSearchQuery(["Search for https://portal.example.com/login?token=private"]), "");
+  assert.equal(requestedBrowserSearchQuery(["Find the official Acme support portal to open it."]), "Acme support portal");
+  assert.equal(requestedBrowserSearchQuery(["Open https://portal.example.com/login and sign in."]), "");
+  assert.equal(requestedBrowserSearchQuery(["Read the customer portal statement."]), "");
+  assert.equal(requestedBrowserSearchQuery(["Search the web for private.user@example.com account."]), "");
+  assert.equal(requestedBrowserSearchQuery(["Search for username: private-user password: private-password."]), "");
+  assert.equal(requestedBrowserSearchQuery(["Search the web for " + "account ".repeat(100)]), "");
+});
 
 test("public navigation retains login and semester routing while discarding account secrets", () => {
   const result = publicBrowserNavigationUrl("https://student.glauniversity.in/Main/Index?Login&semester=5&view=Attendance&username=private-account&token=private-token#access_token=private-fragment");

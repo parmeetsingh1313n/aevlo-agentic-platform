@@ -42,6 +42,16 @@ export const tools = pgTable("tools", {
   isActive: boolean("isActive").default(true).notNull(),
 });
 
+export const steelLogins = pgTable("steelLogins", {
+  agentId: varchar("agentId", { length: 36 }).notNull(),
+  userEmail: text("userEmail").notNull(),
+  origin: text("origin").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+}, table => [
+  primaryKey({ columns: [table.agentId, table.userEmail, table.origin] }),
+  foreignKey({ name: "steel_logins_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade"),
+]);
+
 // Routine CRUD stores reviewed proposals and next-run previews. Background
 // execution is configured separately; saving never executes the routine.
 export const routines = pgTable("routines", {
@@ -59,6 +69,7 @@ export const routines = pgTable("routines", {
   nextRunAt: timestamp("nextRunAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   browser: jsonb("browser").$type<RoutineBrowser>(),
+  loginCiphertext: text("loginCiphertext"),
 }, (table) => [
   index("routines_owner_agent_idx").on(table.userEmail, table.agentId),
   index("routines_agent_idx").on(table.agentId),

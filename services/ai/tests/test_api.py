@@ -66,7 +66,7 @@ def service(monkeypatch):
         return httpx.Response(200, json=answer)
 
     monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-    monkeypatch.setenv("OMNI_API_KEY", "synthetic-provider-key")
+    monkeypatch.setenv("APIXU_API_KEY", "synthetic-provider-key")
     with TestClient(create_app(transport=httpx.MockTransport(provider))) as client:
         yield client, sent, answer
 
@@ -85,9 +85,10 @@ def test_unconfigured_service_fails_closed(monkeypatch):
     assert find_spec("app")
     from app.main import create_app
 
-    for key in ("AEVLO_AI_TOKEN", "OMNI_API_KEY"):
+    monkeypatch.setenv("OMNI_API_KEY", "retired-provider-key")
+    for key in ("AEVLO_AI_TOKEN", "APIXU_API_KEY"):
         monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-        monkeypatch.setenv("OMNI_API_KEY", "synthetic")
+        monkeypatch.setenv("APIXU_API_KEY", "synthetic")
         monkeypatch.delenv(key)
         with TestClient(create_app()) as client:
             assert client.post(CHAT, json=TASK, headers=AUTH).status_code == 503
@@ -106,8 +107,10 @@ def test_router_preserves_context_and_never_gives_the_model_executable_tools(ser
     assert response.json() == ROUTE
     assert response.headers["cache-control"] == "no-store"
     assert len(sent) == 1
-    assert str(sent[0].url) == "https://sub.omniai.cc/v1/responses"
+    assert str(sent[0].url) == "https://apixu.online/v1/responses"
     body = json.loads(sent[0].content)
+    assert sent[0].headers["authorization"] == "Bearer synthetic-provider-key"
+    assert body["model"] == "gpt-6.2-sol"
     assert not body.get("tools") and body["store"] is False
     assert body["text"]["format"]["type"] == "json_object"
     assert "Project Sunrise" in body["input"][1]["content"]
@@ -365,7 +368,7 @@ def test_provider_errors_are_sanitized_and_bounded(monkeypatch, path, payload, s
         )
 
     monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-    monkeypatch.setenv("OMNI_API_KEY", "synthetic")
+    monkeypatch.setenv("APIXU_API_KEY", "synthetic")
     with TestClient(create_app(httpx.MockTransport(provider))) as client:
         response = client.post(path, headers=AUTH, json=payload)
     assert response.status_code == expected and "private" not in response.text
@@ -389,7 +392,7 @@ def test_retries_reuse_one_endpoint_and_payload(monkeypatch, status, attempts):
 
     monkeypatch.setattr("app.provider.retry_delay", lambda *_: 0)
     monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-    monkeypatch.setenv("OMNI_API_KEY", "synthetic")
+    monkeypatch.setenv("APIXU_API_KEY", "synthetic")
     with TestClient(create_app(httpx.MockTransport(provider))) as client:
         assert client.post(CHAT, headers=AUTH, json=TASK).json() == ROUTE
     assert len(requests) == attempts
@@ -407,7 +410,7 @@ def test_retry_budget_and_monitor_single_attempt(monkeypatch):
         return httpx.Response(429, json={"error": {}}, headers=headers)
 
     monkeypatch.setenv("AEVLO_AI_TOKEN", TOKEN)
-    monkeypatch.setenv("OMNI_API_KEY", "synthetic")
+    monkeypatch.setenv("APIXU_API_KEY", "synthetic")
     with TestClient(create_app(httpx.MockTransport(provider))) as client:
         assert client.post(CHAT, headers=AUTH, json=TASK).status_code == 429
         assert client.post(MONITOR, headers=AUTH, json=CHECK).status_code == 429
@@ -435,6 +438,7 @@ def test_snapshot_integrity(service, bad):
         ({"index": 0, "quote": "91%"}, 200),
         ({"index": 1, "quote": "91%"}, 502),
         ({"index": 0, "quote": "99%"}, 502),
+        ({"index": 0, "passage": 0, "substring": "91%"}, 502),
     ],
 )
 def test_evidence_is_exact_and_tool_free(service, citation, status):

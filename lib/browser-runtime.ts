@@ -15,6 +15,7 @@ import { BROWSER_HEIGHT, BROWSER_IDLE_SECONDS, BROWSER_WIDTH, BrowserRuntimeErro
 import type { BrowserLease, BrowserRecord, BrowserRecordPatch, BrowserStore } from "./browser-store";
 import { browserLoginImplementationFingerprint, createBrowserLoginManager, captureBrowserCaptchaImage, fillBrowserLoginForm, inspectBrowserLoginForm, revealBrowserLoginModal, sanitizeBrowserPageObservation, type BrowserLoginCredentials, type BrowserLoginForm } from "./browser-login";
 import type { BrowserLoginPage } from "./browser-login-types";
+import { browserLoginRedactor } from "./browser-login";
 import { publicBrowserLinkUrl, publicBrowserNavigationUrl } from "./browser-navigation";
 import { assertBrowserTaskContext, runOutsideBrowserTaskContext } from "./browser-task-context";
 import type { ResolvedRoutineBrowserBinding } from "./routine-browser-binding";
@@ -57,6 +58,7 @@ export type BrowserProviderAdapter = {
 };
 type RuntimeOptions = {
   store: BrowserStore;
+  clearSteelLogins?: (email: string, agentId: string) => Promise<void>;
   providers: Record<BrowserProvider, BrowserProviderAdapter>;
   now?: () => Date;
   compress?: (image: Uint8Array) => Promise<Buffer>;
@@ -415,6 +417,7 @@ export function createBrowserRuntime(options: RuntimeOptions) {
       }
       const closedSessionId = lease.record.sessionId;
       if (closedSessionId) await closeOwnedSession(email, agentId, provider, closedSessionId, signal);
+      if (provider === "steel") await options.clearSteelLogins?.(email, agentId);
       if (lease.record.profileId) await providers[provider].deleteProfile(lease.record.profileId, browserOwnerKey(email, agentId));
       const record = await save({ profileId: null, sessionId: null, creationKey: null, status: "stopped", startedAt: null, lastActivityAt: null, ...(closedSessionId ? { closedSessionId, closeReason: "closed" } : {}) });
       forget(email, agentId, provider);
@@ -546,7 +549,8 @@ export function createBrowserRuntime(options: RuntimeOptions) {
 }
 
 const KEY_MAP: Record<string, string> = { Return: "Enter", BackSpace: "Backspace", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Page_Up: "PageUp", Page_Down: "PageDown", "ctrl+a": "Control+A", "ctrl+c": "Control+C", "ctrl+v": "Control+V", "ctrl+l": "Control+L", "ctrl+t": "Control+T", "ctrl+w": "Control+W" };
-type Connected = { context: BrowserContext; browser?: Browser; profileId?: string; metadata: Record<string, string>; startedAt: Date; activity?: () => void; activityInstalled?: boolean; closeListener?: () => void };
+type Connected = { context: BrowserContext; browser?: Browser; profileId?: string; metadata: Record<string, string>; startedAt: Date; activity?: () => void; activityInstalled?: boolean; closeListener?: () => void;
+  redactLogin?: (value: string) => string };
 // Runtime versions can change while local Chromium still owns its profile.
 // Reconnect to those same contexts after a module reload instead of launching
 // a second browser against an already locked profile.
@@ -619,6 +623,11 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
     observeMonitor: (config, signal) => observeMonitorDocument(entry.context, config, signal, validateBrowserUrl),
     async screenshot() {
       const page = await currentPage(entry);
+      // Input masks cannot hide credentials echoed into ordinary page text.
+      if (entry.redactLogin) {
+        const visible = await page.locator("body").innerText({ timeout: 5000 });
+        if (entry.redactLogin(visible) !== visible) throw new BrowserRuntimeError("Use the live browser to review this private page.", 409, "BROWSER_PRIVATE_PAGE");
+      }
       // Values entered through the secure handoff stay out of model-facing screenshots.
       return await page.screenshot({ type: "jpeg", quality: 78, timeout: 15_000, mask: [page.locator('input:not([type="button"]):not([type="submit"]):not([type="reset"]), textarea, [contenteditable="true"], [id*="captcha" i], [class*="captcha" i], img[alt*="captcha" i], img[src*="captcha" i], iframe[src*="captcha" i]')] });
     },
@@ -649,12 +658,15 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
             }
             return { url, title: document.title.slice(0, 500), text: (body as HTMLElement).innerText.slice(0, 16_000), links };
           }, undefined, { timeout: 10_000, signal }), signal);
+          const redact = entry.redactLogin ?? ((value: string) => value);
           const seen = new Set<string>();
           const links = snapshot.links.map(link => ({ url: publicBrowserLinkUrl(link.url, snapshot.url, link.modalTrigger), label: link.label })).filter(link => {
-            if (!link.url || seen.has(link.url)) return false;
+            if (!link.url || seen.has(link.url) || redact(link.url) !== link.url) return false;
+            link.label = redact(link.label);
             seen.add(link.url); return true;
           });
-          return { url: publicBrowserNavigationUrl(snapshot.url), title: snapshot.title, text: snapshot.text, links,
+          const url = publicBrowserNavigationUrl(snapshot.url);
+          return { url: redact(url) === url ? url : "", title: redact(snapshot.title), text: redact(snapshot.text), links,
             ...(binding ? { confirmationVerified: verifyRoutineBrowserConfirmation(binding, snapshot) } : {}) };
         } catch (error) {
           checkPageReadSignal(signal);
@@ -666,7 +678,13 @@ function adaptConnected(sessionId: string, viewer: () => Promise<string | null>)
     loginForm: async () => inspectBrowserLoginForm(await currentPage(entry)),
     revealLogin: async signal => revealBrowserLoginModal(await currentPage(entry), signal),
     loginCaptcha: async form => captureBrowserCaptchaImage(await currentPage(entry), form),
-    login: async (form, values, signal) => fillBrowserLoginForm(await currentPage(entry), form, values, signal),
+    login: async (form, values, signal) => {
+      // Filter subsequent planner reads for the lifetime of this context.
+      const previous = entry.redactLogin;
+      const redact = browserLoginRedactor([values.username, values.password, values.captcha ?? ""]);
+      entry.redactLogin = previous ? value => redact(previous(value)) : redact;
+      return fillBrowserLoginForm(await currentPage(entry), form, values, signal);
+    },
     async action(action) {
       const page = await currentPage(entry);
       switch (action.type) {
@@ -873,7 +891,7 @@ type Runtime = ReturnType<typeof createBrowserRuntime>;
 // credential handoff was added must never supply undefined login exports.
 // Bump this for runtime behavior or changes to imported login dependencies;
 // the login fingerprint covers that module's own functions and policies.
-const RUNTIME_VERSION = 29;
+const RUNTIME_VERSION = 30;
 const loginImplementation = [browserLoginImplementationFingerprint, createBrowserLoginManager, inspectBrowserLoginForm, revealBrowserLoginModal, captureBrowserCaptchaImage, fillBrowserLoginForm] as const;
 const processRuntime = globalThis as typeof globalThis & {
   aevloBrowserRuntime?: Runtime;
@@ -896,7 +914,8 @@ const sameLoginImplementation = previousLoginImplementation?.length === loginImp
 const browserRuntime = cachedRuntime && processRuntime.aevloBrowserRuntimeVersion === RUNTIME_VERSION &&
   sameLoginImplementation &&
   typeof cachedRuntime.prepareBrowserLogin === "function" && typeof cachedRuntime.submitBrowserLogin === "function" && typeof cachedRuntime.captureBrowserLoginCaptcha === "function" && typeof cachedRuntime.verifyBrowserConfirmation === "function"
-  ? cachedRuntime : createBrowserRuntime({ store: agentBrowserStore, providers: { playwright: localPlaywrightProvider, steel: cloudSteelProvider } });
+  ? cachedRuntime : createBrowserRuntime({ store: agentBrowserStore, providers: { playwright: localPlaywrightProvider, steel: cloudSteelProvider },
+    clearSteelLogins: async (email, agentId) => (await import("@/db/private-logins")).forgetAgentSteelLogins(email, agentId) });
 processRuntime.aevloBrowserRuntime = browserRuntime;
 processRuntime.aevloBrowserRuntimeVersion = RUNTIME_VERSION;
 processRuntime.aevloBrowserLoginImplementation = loginImplementation;

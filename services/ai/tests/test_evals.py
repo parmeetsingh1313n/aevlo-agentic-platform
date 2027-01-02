@@ -31,7 +31,7 @@ def test_exact_route_scores_and_failures():
 
 
 def test_offline_defaults_and_live_opt_in(monkeypatch):
-    monkeypatch.delenv("OMNI_API_KEY", raising=False)
+    monkeypatch.delenv("APIXU_API_KEY", raising=False)
     report = evaluate(limit=2)
     assert report["errors"] == []
     assert report["metrics"]["route"]["correct"] == 2

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { omni, envelope, textResponse as completion, functionCall, functionResponse as functionCompletion } from "./helpers/agent-responses.mjs";
+import { apixu, envelope, textResponse as completion, functionCall, functionResponse as functionCompletion } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const require = createRequire(import.meta.url);
@@ -74,7 +74,7 @@ function fixture(respond = async () => Response.json(completion()), options = {}
   const requests = [];
   const execute = createAgentExecutor({
     getApiKey: () => " fixture-server-key ",
-    getModelConfig: () => omni,
+    getModelConfig: () => apixu,
     fetch: async (input, init) => {
       const incoming = new Request(input, init);
       requests.push({ url: incoming.url, method: incoming.method, headers: incoming.headers, body: JSON.parse(await incoming.text()), signal: init.signal });
@@ -449,7 +449,7 @@ async function expectSafeError(run, status, forbidden = []) {
 }
 
 async function withApiKeyEnvironment(values, run) {
-  const names = ["AGENT_MODEL_API", "OMNI_API_KEY", "AGENT_API_KEY1", "AGENT_API_KEY", "NEW_API_KEY"];
+  const names = ["AGENT_MODEL_API", "APIXU_API_KEY", "AGENT_API_KEY1", "AGENT_API_KEY", "NEW_API_KEY"];
   const original = new Map(names.map((name) => [name, process.env[name]]));
   try {
     for (const name of names) {
@@ -475,7 +475,7 @@ test("real Agents SDK sends full saved-system conversation using the configured 
   expectTextReply(await execute(saved, history, signal()));
   assert.equal(requests.length, 1);
   const sent = requests[0];
-  assert.equal(sent.url, "https://sub.omniai.cc/v1/responses");
+  assert.equal(sent.url, "https://apixu.online/v1/responses");
   assert.equal(sent.method, "POST");
   assert.equal(sent.headers.get("authorization"), "Bearer fixture-server-key");
   assert.match(sent.headers.get("content-type"), /application\/json/);
@@ -526,24 +526,24 @@ test("executor construction is key-independent and missing or blank keys fail sa
 });
 
 const serverConfig = { getApiKey: undefined, getModelConfig: undefined };
-const omniKey = { OMNI_API_KEY: " fixture-omni-key " };
+const apixuKey = { APIXU_API_KEY: " fixture-apixu-key " };
 
-test("the default executor uses the Omni Responses endpoint with its trimmed server key", async () => {
-  await withApiKeyEnvironment(omniKey, async () => {
+test("the default executor uses the APIXU Responses endpoint with its trimmed server key", async () => {
+  await withApiKeyEnvironment(apixuKey, async () => {
     const { execute, requests } = fixture(undefined, serverConfig);
     expectTextReply(await execute(saved, messages, signal()));
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, omni.baseURL + "/responses");
-    assert.equal(requests[0].body.model, "gpt-6.3-astra");
-    assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-omni-key");
-    assert.doesNotMatch(JSON.stringify(requests[0].body), /fixture-omni-key/);
+    assert.equal(requests[0].url, apixu.baseURL + "/responses");
+    assert.equal(requests[0].body.model, "gpt-6.2-sol");
+    assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-apixu-key");
+    assert.doesNotMatch(JSON.stringify(requests[0].body), /fixture-apixu-key/);
   });
 });
 
 test("the default executor rejects missing, blank and legacy keys before fetching", async () => {
   for (const keys of [
     {},
-    { OMNI_API_KEY: " \n\t " },
+    { APIXU_API_KEY: " \n\t " },
     { AGENT_API_KEY1: "fixture-grok-key", AGENT_API_KEY: "fixture-primary-key", NEW_API_KEY: "fixture-legacy-key" },
   ]) {
     await withApiKeyEnvironment(keys, async () => {
@@ -554,10 +554,10 @@ test("the default executor rejects missing, blank and legacy keys before fetchin
   }
 });
 
-test("Omni access denial stays on the same endpoint and suppresses upstream details", async t => {
+test("APIXU access denial stays on the same endpoint and suppresses upstream details", async t => {
   const logs = [];
   t.mock.method(console, "error", (...args) => logs.push(args));
-  await withApiKeyEnvironment(omniKey, async () => {
+  await withApiKeyEnvironment(apixuKey, async () => {
     const { execute, requests } = fixture(async () => Response.json({
       error: { code: "client_not_allowed", message: "private provider detail" },
     }, { status: 403 }), serverConfig);
@@ -569,13 +569,13 @@ test("Omni access denial stays on the same endpoint and suppresses upstream deta
       return true;
     });
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, omni.baseURL + "/responses");
+    assert.equal(requests[0].url, apixu.baseURL + "/responses");
     assert.doesNotMatch(JSON.stringify(logs), /private provider detail|fixture-|client_not_allowed/);
   });
 });
 
 test("an explicit key getter remains authoritative and never falls back to environment keys", async () => {
-  await withApiKeyEnvironment(omniKey, async () => {
+  await withApiKeyEnvironment(apixuKey, async () => {
     for (const key of [undefined, "", " \n\t "]) {
       const { execute, requests } = fixture(undefined, { getApiKey: () => key });
       await expectSafeError(() => execute(saved, messages, signal()), 503);
@@ -597,7 +597,7 @@ test("upstream no-retry errors are sanitized and never redirected", async (t) =>
     const { execute, requests } = fixture(async () => Response.json({ error: { message: privateDetail, type: "fixture_error", code: "private-code" } }, { status, headers: { "x-should-retry": "false" } }));
     await expectSafeError(() => execute(saved, messages, signal()), expected, [privateDetail, "fixture-private-key", "fixture-private-prompt", "private-code"]);
     assert.equal(requests.length, 1, "The provider's no-retry directive must be respected.");
-    assert.equal(requests[0].url, "https://sub.omniai.cc/v1/responses");
+    assert.equal(requests[0].url, "https://apixu.online/v1/responses");
   }
   assert.equal(fallback.mock.callCount(), 0);
   assert.ok(logged.every((line) => !line.includes("fixture-private")));
@@ -718,7 +718,7 @@ test("validated text-envelope questions work without a native function call and 
   }
 });
 
-test("Omni returns function results to the same endpoint before the final reply", async () => withApiKeyEnvironment(omniKey, async () => {
+test("APIXU returns function results to the same endpoint before the final reply", async () => withApiKeyEnvironment(apixuKey, async () => {
   const calls = [];
   const lookup = tool({
     name: "lookup_fixture", description: "Read a harmless fixture status.", parameters: z.object({ item: z.string() }),
@@ -732,8 +732,8 @@ test("Omni returns function results to the same endpoint before the final reply"
   assert.deepEqual(calls, ["brief"]);
   assert.equal(requests.length, 2);
   for (const request of requests) {
-    assert.equal(request.url, omni.baseURL + "/responses");
-    assert.equal(request.headers.get("authorization"), "Bearer fixture-omni-key");
+    assert.equal(request.url, apixu.baseURL + "/responses");
+    assert.equal(request.headers.get("authorization"), "Bearer fixture-apixu-key");
     assert.equal(request.body.store, false);
   }
   assert.deepEqual(requests[0].body.tools.map(item => item.name), [lookup.name, "request_user_input"]);

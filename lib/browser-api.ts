@@ -1,10 +1,13 @@
 import type { Session } from "next-auth";
 import type { BrowserSessionSummary } from "./browser-session-summary";
 import { isAgentId } from "./agent-validation";
+import { privateLoginOrigin } from "./private-login";
 import { browserProviderSchema, browserTargetSchema, BrowserRuntimeError, type BrowserProvider, type BrowserSession, type BrowserActionResult } from "./browser-types";
 
 type Operation<Expected extends string | null = string> = (email: string, agentId: string, provider: BrowserProvider, signal?: AbortSignal, expectedSessionId?: Expected) => Promise<BrowserSession>;
 export type BrowserApiDependencies = {
+  loginSites?: (email: string, agentId: string) => Promise<string[]>;
+  forgetLogin?: (email: string, agentId: string, origin: string) => Promise<void>;
   summaries: (email: string, agentId: string) => Promise<BrowserSessionSummary[]>;
   getSession: () => Promise<Session | null>;
   getAgent: (email: string, agentId: string) => Promise<{ agentId: string } | null>;
@@ -88,6 +91,23 @@ export function createBrowserHandlers(deps: BrowserApiDependencies) {
   }
   return {
     GET: (request: Request) => handle(request, "GET"), POST: (request: Request) => handle(request, "POST"), PATCH: (request: Request) => handle(request, "PATCH"),
+    async LOGINS(request: Request) {
+      try {
+        const email = await owner();
+        const params = new URL(request.url).searchParams;
+        const deleting = request.method === "DELETE";
+        const input: Record<string, unknown> = deleting ? await body(request, ["agentId", "origin"]) : { agentId: params.get("agentId") };
+        const { agentId } = checkedIdentity({ ...input, provider: "steel" });
+        await verify(email, agentId, request);
+        if (deleting) {
+          if (!deps.forgetLogin || typeof input.origin !== "string" || privateLoginOrigin(input.origin) !== input.origin) return invalid();
+          await deps.forgetLogin(email, agentId, input.origin);
+          return Response.json({ forgotten: true }, { headers });
+        }
+        if (!deps.loginSites || request.method !== "GET" || params.size !== 1) return invalid();
+        return Response.json({ origins: await deps.loginSites(email, agentId) }, { headers });
+      } catch (error) { return failure(error); }
+    },
     async SUMMARIES(request: Request) {
       try {
         const email = await owner();

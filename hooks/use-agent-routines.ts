@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createAgentRoutinesController, INITIAL_ROUTINES_SNAPSHOT } from "@/lib/agent-routines-client";
 import type { RoutineProposal, RoutineSchedule } from "@/lib/agent-routine";
 import type { RoutineSummary } from "@/lib/agent-routines-validation";
+import type { PrivateLogin } from "@/lib/private-login";
 
 type Controller = ReturnType<typeof createAgentRoutinesController>;
 const active = new Map<string, { controller: Controller; users: number; stop: () => void }>();
@@ -33,9 +34,10 @@ export function useAgentRoutines(agentId?: string) {
     return () => { current.current = null; stop(); entry.release(); };
   }, [agentId]);
   const refresh = useCallback(() => current.current?.refresh(), []);
-  const save = useCallback((routine: RoutineProposal) => current.current?.save(routine) ?? Promise.resolve(false), []);
+  const save = useCallback((routine: RoutineProposal, privateLogin?: PrivateLogin | null) => current.current?.save(routine, privateLogin) ?? Promise.resolve(false), []);
   const activate = useCallback((routine: RoutineSummary, isActive: boolean) => current.current?.activate(routine, isActive) ?? Promise.resolve(false), []);
-  const updateSchedule = useCallback((routine: RoutineSummary, schedule: RoutineSchedule) => current.current?.updateSchedule(routine, schedule) ?? Promise.resolve(false), []);
+  const updateSchedule = useCallback((routine: RoutineSummary, schedule: RoutineSchedule, privateLogin?: PrivateLogin | null) =>
+    current.current?.updateSchedule(routine, schedule, privateLogin) ?? Promise.resolve(false), []);
   const remove = useCallback((routine: RoutineSummary) => current.current?.remove(routine) ?? Promise.resolve(false), []);
   return { ...snapshot, loading: Boolean(agentId) && snapshot.loading, refresh, save, updateSchedule, activate, remove };
 }

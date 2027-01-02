@@ -80,7 +80,7 @@ def pdf():
 
 def test_ingestion_endpoint_preserves_pdf_evidence_without_provider(monkeypatch):
     monkeypatch.setenv("AEVLO_AI_TOKEN", "x" * 32)
-    monkeypatch.delenv("OMNI_API_KEY", raising=False)
+    monkeypatch.delenv("APIXU_API_KEY", raising=False)
     url = "/v1/knowledge/ingest"
     payload = {
         "filename": "test.pdf",
