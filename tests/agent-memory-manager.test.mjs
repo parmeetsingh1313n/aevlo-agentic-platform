@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { omni, textResponse } from "./helpers/agent-responses.mjs";
+import { apixu, textResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { readMemoryData, queueSuggestions, applyMemoryAction, selectSavedMemories, isSafeMemoryText, MemoryError, groundedSuggestions } =
@@ -109,7 +109,7 @@ test("one tool-free checkpoint call produces only grounded proposals, and skips 
       complete: async () => { completed++; return true; },
       suggest: async (_owner, _id, _checkpoint, results) => received.push(...results),
     }, (input, abort) => summarizeChatCheckpoint(input, abort, {
-      getApiKey: () => "fixture", getModelConfig: () => omni, fetch: async (url, init) => {
+      getApiKey: () => "fixture", getModelConfig: () => apixu, fetch: async (url, init) => {
         requests.push(await new Request(url, init).json());
         return Response.json(textResponse(JSON.stringify({ title: "Report", summary: "Asked about a report.",
           suggestions: [entry, { text: "I live in London.", category: "fact" }] })));
@@ -170,7 +170,7 @@ test("chat assessment and execution see only server-selected memory and respect 
     const useSaved = ["all", "saved"].includes(mode), useHistory = ["all", "history"].includes(mode);
     const data = queueSuggestions({ ...action(readMemoryData(null), add), enabled: useSaved, historyEnabled: useHistory }, 9,
       [{ text: "I love saffron.", category: "fact" }], now);
-    const transport = reply => ({ getApiKey: () => "fixture", getModelConfig: () => omni, fetch: async (url, init) => {
+    const transport = reply => ({ getApiKey: () => "fixture", getModelConfig: () => apixu, fetch: async (url, init) => {
       calls.push(await new Request(url, init).json());
       return Response.json(textResponse(reply));
     } });

@@ -7,8 +7,8 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
-const AGENT_MODEL = "gpt-6.3-astra";
-const responsesConfig = () => ({ model: AGENT_MODEL, baseURL: "https://sub.omniai.cc/v1", api: "responses" });
+const AGENT_MODEL = "gpt-6.2-sol";
+const responsesConfig = () => ({ model: AGENT_MODEL, baseURL: "https://apixu.online/v1", api: "responses" });
 const browserEnv = {};
 const filename = resolve("lib/browser-tools.ts"); const nativeRequire = createRequire(filename); const { RunContext } = nativeRequire("@openai/agents"); const target = { exports: {} };
 const compiled = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename });
@@ -950,7 +950,7 @@ test("Responses browser planner sends current page links and uses image input on
     assert.deepEqual(clone(await planner(plannerInput({ visual }))), complete());
     assert.equal(requests.length, 1);
     const { url, body } = requests[0];
-    assert.equal(url, "https://sub.omniai.cc/v1/responses");
+    assert.equal(url, "https://apixu.online/v1/responses");
     assert.equal(body.model, AGENT_MODEL);
     assert.equal(body.store, false);
     assert.equal(body.max_output_tokens, BROWSER_ACTION_MAX_TOKENS);
@@ -1034,7 +1034,7 @@ test("custom browser endpoints require a separate key and never receive the inhe
   } });
   browserEnv.BROWSER_API_KEY = " fixture-browser-key ";
   assert.deepEqual(clone(await planner(plannerInput())), complete());
-  assert.equal(requests[0].url, "https://sub.omniai.cc/v1/responses");
+  assert.equal(requests[0].url, "https://apixu.online/v1/responses");
   assert.equal(requests[0].body.model, AGENT_MODEL);
   assert.equal(requests[0].auth, "Bearer fixture-agent-key");
 

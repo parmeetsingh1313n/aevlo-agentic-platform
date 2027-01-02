@@ -57,7 +57,7 @@ def test_experiment_report_measures_review_without_external_authority():
 def test_evidence_review_cannot_publish_an_unconfirmed_claim(monkeypatch, agree):
     from evals.experiments import review_graph
 
-    monkeypatch.setenv("OMNI_API_KEY", "fixture")
+    monkeypatch.setenv("APIXU_API_KEY", "fixture")
     calls = []
 
     def fake(request):

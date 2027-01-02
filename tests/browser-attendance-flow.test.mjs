@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import sharp from "sharp";
-import { omni } from "./helpers/agent-responses.mjs";
+import { apixu } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 // All pages, model replies and account statement values in this regression are
@@ -125,10 +125,10 @@ function fixture(selectedProvider) {
     unschedule: timer => timers.delete(timer),
   });
   const planner = toolsModule.createBrowserActionPlanner({ getApiKey: () => "synthetic-model-key",
-    getModelConfig: () => omni, fetch: async (input, init) => {
+    getModelConfig: () => apixu, fetch: async (input, init) => {
     const request = new Request(input, init);
     const body = JSON.parse(await request.text());
-    assert.equal(request.url, omni.baseURL + "/responses");
+    assert.equal(request.url, apixu.baseURL + "/responses");
     assert.equal(body.store, false);
     assert.equal(body.text.format.type, "json_object");
     assert.equal(body.messages, undefined);
@@ -150,7 +150,7 @@ function fixture(selectedProvider) {
     else if (observed.url === dashboardUrl) plan = { type: "open_url", url: attendanceUrl };
     else if (observed.url === attendanceUrl) { assert.equal(observed.text, attendanceText); plan = { type: "complete", response: answer, evidence: [{ url: attendanceUrl, detail: attendanceText }] }; }
     else assert.fail(`Unexpected planner observation: ${observed.url}`);
-    return Response.json({ id: "resp-controlled-attendance", object: "response", status: "completed", model: "gpt-6.3-astra",
+    return Response.json({ id: "resp-controlled-attendance", object: "response", status: "completed", model: "gpt-6.2-sol",
       output: [{ type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(plan) }] }] });
   } });
   const execute = toolsModule.createBrowserTaskExecutor({ getSession: runtime.getBrowserSession, start: runtime.startBrowserSession, act: runtime.performBrowserAction, next: planner });
@@ -158,7 +158,7 @@ function fixture(selectedProvider) {
 }
 
 for (const provider of ["playwright", "steel"]) {
-  test(`${provider} with simulated Omni Responses: search any requested site, pause for login and resume the same task`, async () => {
+  test(`${provider} with simulated APIXU Responses: search any requested site, pause for login and resume the same task`, async () => {
     const f = fixture(provider);
     const [tool] = await toolsModule.loadBrowserTools(email, agentId, { provider, signal: new AbortController().signal }, { getSession: f.runtime.getBrowserSession, execute: f.execute });
     assert.ok(tool);
@@ -172,7 +172,7 @@ for (const provider of ["playwright", "steel"]) {
     const pauseRequests = f.requests.length;
     assert.ok(pauseRequests >= 1 && pauseRequests <= 2, "Discovery needs one planner response; login may be detected by the guarded executor or planner.");
     assert.ok(f.requests.every(request => request.scope === scope));
-    assert.ok(f.requests.every(request => request.model === "gpt-6.3-astra"));
+    assert.ok(f.requests.every(request => request.model === "gpt-6.2-sol"));
     assert.equal(f.calls.find(call => call.name === "read_page").url, "about:blank");
     assert.equal(f.requests[0].page.url, `https://www.bing.com/search?q=${encodeURIComponent(query).replace(/%20/g, "+")}`);
     assert.deepEqual(f.requests[0].page.links, [{ url: loginUrl, label: "Northwind customer portal" }], "The browser planner receives actual observed link destinations.");
@@ -194,7 +194,7 @@ for (const provider of ["playwright", "steel"]) {
     assert.equal(completed.resultType, "completed"); assert.equal(completed.provider, provider); assert.equal(completed.actions, 1);
     assert.equal(completed.response, answer); assert.deepEqual(completed.evidence, [{ url: attendanceUrl, detail: attendanceText }]);
     assert.equal(f.requests.length, pauseRequests + 2); assert.ok(f.requests.slice(pauseRequests).every(request => request.scope === continued));
-    assert.ok(f.requests.every(request => request.url === omni.baseURL + "/responses" && request.model === "gpt-6.3-astra"));
+    assert.ok(f.requests.every(request => request.url === apixu.baseURL + "/responses" && request.model === "gpt-6.2-sol"));
     assert.deepEqual(JSON.parse(continued).currentTaskInstructions, [originalTask, followUp]);
     assert.equal(f.requests[pauseRequests].page.url, dashboardUrl); assert.equal(f.requests[pauseRequests + 1].page.url, attendanceUrl);
     assert.equal(f.records.get(provider).profileId, saved.profileId); assert.equal(f.records.get(provider).sessionId, saved.sessionId);

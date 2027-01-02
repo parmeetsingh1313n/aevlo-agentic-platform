@@ -55,7 +55,7 @@ def test_provider_bullet_response_is_formatted_before_citation_checked_result(mo
         async with provider_client(httpx.MockTransport(respond)) as client:
             return await answer_question(client, Question(question="Summarize", passages=[passage]))
 
-    monkeypatch.setenv("OMNI_API_KEY", "synthetic")
+    monkeypatch.setenv("APIXU_API_KEY", "synthetic")
     monkeypatch.setenv("AGENT_MODEL_API", "responses")
     answer = asyncio.run(run())
     assert answer.answer.startswith("The PDF is a course registration confirmation.")
@@ -63,3 +63,10 @@ def test_provider_bullet_response_is_formatted_before_citation_checked_result(mo
     assert "- **Email ID:** parmeet@example.test\n- **Mobile Number:** 7983055180" in answer.answer
     assert answer.citations[0].quote == passage[:120]
     assert "one fact per line" in sent[0]["input"][0]["content"]
+    output = sent[0]["text"]["format"]
+    assert output["type"] == "json_schema" and output["strict"] is True
+    schema = output["schema"]
+    assert set(schema["required"]) == {"answer", "citations"}
+    citation = schema["$defs"]["Citation"]
+    assert set(citation["required"]) == {"index", "quote"}
+    assert citation["additionalProperties"] is False

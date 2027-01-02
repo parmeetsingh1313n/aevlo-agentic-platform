@@ -1,9 +1,9 @@
 // Responses API wire format for the mocked fetch layer. Keep the real SDK in the loop.
-export const omni = { model: "gpt-6.3-astra", baseURL: "https://sub.omniai.cc/v1", api: "responses" };
+export const apixu = { model: "gpt-6.2-sol", baseURL: "https://apixu.online/v1", api: "responses" };
 
 export function envelope(output, overrides = {}) {
   return { id: "resp_fixture", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null,
-    model: omni.model, output, usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 }, ...overrides };
+    model: apixu.model, output, usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 }, ...overrides };
 }
 
 export function textResponse(text = "The usable provider reply.") {

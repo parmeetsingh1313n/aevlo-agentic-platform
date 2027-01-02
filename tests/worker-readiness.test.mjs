@@ -107,34 +107,34 @@ test("readiness is a pure sanitized configuration report with optional provider 
   assert.equal(readiness.registration, "not-checked");
   assert.deepEqual(JSON.parse(JSON.stringify(readiness.issues)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(readiness.advisories)), [
-    { code: "PROVIDER_NOT_CONFIGURED", variables: ["OMNI_API_KEY"] },
+    { code: "PROVIDER_NOT_CONFIGURED", variables: ["APIXU_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["STEEL_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["COMPOSIO_API_KEY"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["AI_SERVICE_URL"] },
     { code: "PROVIDER_NOT_CONFIGURED", variables: ["AEVLO_AI_TOKEN"] },
   ]);
-  const configured = workerConfiguration({ ...production, OMNI_API_KEY: "agent-private-marker", STEEL_API_KEY: "steel-private-marker", COMPOSIO_API_KEY: "composio-private-marker",
+  const configured = workerConfiguration({ ...production, APIXU_API_KEY: "agent-private-marker", STEEL_API_KEY: "steel-private-marker", COMPOSIO_API_KEY: "composio-private-marker",
     AI_SERVICE_URL: "https://ai.example.test", AEVLO_AI_TOKEN: "internal-private-marker".repeat(2) }).readiness;
   assert.deepEqual(JSON.parse(JSON.stringify(configured.advisories)), []);
   for (const value of [production.INNGEST_SIGNING_KEY, production.INNGEST_EVENT_KEY, production.DATABASE_URL]) assert.ok(!JSON.stringify(readiness).includes(value));
   for (const marker of ["agent-private-marker", "steel-private-marker", "composio-private-marker", "internal-private-marker", "ai.example.test"]) assert.ok(!JSON.stringify(configured).includes(marker));
 });
 
-test("model readiness checks the Omni key and Responses mode without disclosing values", () => {
+test("model readiness checks the APIXU key and Responses mode without disclosing values", () => {
   const { workerReadiness } = loadModule("worker/readiness.ts");
   const required = { ...production, STEEL_API_KEY: "steel", COMPOSIO_API_KEY: "composio",
     AI_SERVICE_URL: "https://ai.example.test", AEVLO_AI_TOKEN: "x".repeat(32) };
   for (const [values, expected] of [
-    [{ OMNI_API_KEY: " secret-model-key " }, []],
-    [{ OMNI_API_KEY: " " }, ["OMNI_API_KEY"]],
-    [{ AGENT_API_KEY: "secret-model-key", NEW_API_KEY: "secret-model-key" }, ["OMNI_API_KEY"]],
+    [{ APIXU_API_KEY: " secret-model-key " }, []],
+    [{ APIXU_API_KEY: " " }, ["APIXU_API_KEY"]],
+    [{ AGENT_API_KEY: "secret-model-key", NEW_API_KEY: "secret-model-key" }, ["APIXU_API_KEY"]],
   ]) {
     const report = workerReadiness({ ...required, ...values });
     assert.equal(report.status, "ready");
     assert.deepEqual(JSON.parse(JSON.stringify(report.advisories)), expected.length ? [{ code: "PROVIDER_NOT_CONFIGURED", variables: expected }] : []);
     assert.doesNotMatch(JSON.stringify(report), /secret-model-key/);
   }
-  const invalid = workerReadiness({ ...required, OMNI_API_KEY: "private-invalid", AGENT_MODEL_API: "chat_completions" });
+  const invalid = workerReadiness({ ...required, APIXU_API_KEY: "private-invalid", AGENT_MODEL_API: "chat_completions" });
   assert.deepEqual(JSON.parse(JSON.stringify(invalid.advisories)), [
     { code: "PROVIDER_CONFIGURATION_INVALID", variables: ["AGENT_MODEL_API"] },
   ]);

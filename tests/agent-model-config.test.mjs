@@ -3,7 +3,7 @@ import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { getAgentApiKey, getAgentModelConfig } = loadModule("lib/agent-model-config.ts");
-const names = ["AGENT_PROVIDER", "AGENT_MODEL_API", "OMNI_API_KEY", "AGENT_MODEL", "AGENT_BASE_URL", "AGENT_API_KEY", "NEW_API_KEY"];
+const names = ["AGENT_PROVIDER", "AGENT_MODEL_API", "APIXU_API_KEY", "OMNI_API_KEY", "AGENT_MODEL", "AGENT_BASE_URL", "AGENT_API_KEY", "NEW_API_KEY"];
 
 function withConfig(values, check) {
   const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
@@ -21,27 +21,27 @@ function withConfig(values, check) {
   }
 }
 
-test("server configuration targets only Omni Responses with gpt-6.3-astra", () => {
+test("server configuration targets only APIXU Responses with gpt-6.2-sol", () => {
   for (const values of [{}, { AGENT_MODEL_API: " responses " }, {
     AGENT_PROVIDER: "legacy", AGENT_MODEL: "other-model", AGENT_BASE_URL: "https://legacy.example/v1",
   }]) {
     withConfig(values, () => assert.deepEqual({ ...getAgentModelConfig() }, {
-      model: "gpt-6.3-astra", baseURL: "https://sub.omniai.cc/v1", api: "responses",
+      model: "gpt-6.2-sol", baseURL: "https://apixu.online/v1", api: "responses",
     }));
   }
 });
 
-test("only the exact Omni endpoint can receive the trimmed server key", () => {
-  withConfig({ OMNI_API_KEY: " fixture-omni-key ", AGENT_API_KEY: "legacy" }, () => {
+test("only the exact APIXU endpoint can receive the trimmed server key", () => {
+  withConfig({ APIXU_API_KEY: " fixture-apixu-key ", AGENT_API_KEY: "legacy" }, () => {
     const config = getAgentModelConfig();
-    assert.equal(getAgentApiKey(config), "fixture-omni-key");
-    assert.doesNotMatch(JSON.stringify(config), /fixture-omni-key|legacy/);
-    for (const baseURL of ["https://other.example/v1", "https://sub.omniai.cc.example/v1", "http://sub.omniai.cc/v1"]) {
+    assert.equal(getAgentApiKey(config), "fixture-apixu-key");
+    assert.doesNotMatch(JSON.stringify(config), /fixture-apixu-key|legacy/);
+    for (const baseURL of ["https://other.example/v1", "https://apixu.online.example/v1", "http://apixu.online/v1"]) {
       assert.equal(getAgentApiKey({ ...config, baseURL }), undefined);
     }
   });
   for (const key of [undefined, "", " "]) {
-    withConfig({ OMNI_API_KEY: key, AGENT_API_KEY: "legacy", NEW_API_KEY: "legacy" }, () => {
+    withConfig({ APIXU_API_KEY: key, OMNI_API_KEY: "legacy", AGENT_API_KEY: "legacy", NEW_API_KEY: "legacy" }, () => {
       assert.equal(getAgentApiKey(getAgentModelConfig()), undefined);
     });
   }

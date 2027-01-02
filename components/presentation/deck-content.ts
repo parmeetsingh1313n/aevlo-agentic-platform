@@ -111,10 +111,10 @@ export const slides: DeckSlide[] = [
   slide("architecture", "System", "Overall Working and Technology Stack [5]–[8]", "How Aevlo works",
     "The Next.js workspace sends requests to agent orchestration, which invokes authorized tools or a selected browser. Storage preserves state, and Inngest executes due active routines.",
     "Validated responses and receipts return to Chat and History",
-    ["UI: Next.js 16, React 19, TypeScript, Tailwind CSS 4, shadcn/Base UI", "Identity: NextAuth Google/GitHub OAuth", "Agent: OpenAI Agents SDK, default gpt-6.1-sol", "Tools/browser: Composio, Playwright, Cloud Steel over CDP", "State/schedules: Drizzle ORM, PostgreSQL/Neon, Inngest"],
+    ["UI: Next.js 16, React 19, TypeScript, Tailwind CSS 4, shadcn/Base UI", "Identity: NextAuth Google/GitHub OAuth", "Agent: OpenAI Agents SDK, default gpt-6.2-sol", "Tools/browser: Composio, Playwright, Cloud Steel over CDP", "State/schedules: Drizzle ORM, PostgreSQL/Neon, Inngest"],
     [
       "Next.js 16, React 19 and TypeScript implement the workspace and APIs. Tailwind CSS 4 and shadcn/Base UI supply primitives. NextAuth handles Google/GitHub OAuth.",
-      "The server checks ownership, loads saved guidance and bounded context and invokes the OpenAI Agents SDK. Default model: gpt-6.1-sol. Server configuration can override the model and endpoint.",
+      "The server checks ownership, loads saved guidance and bounded context and invokes the OpenAI Agents SDK. The agent uses gpt-6.2-sol through the APIXU Responses API.",
       "Composio provides enabled, authorized app integrations. Local Playwright and Steel browser infrastructure are controlled through Playwright/CDP.",
       "Drizzle ORM persists state in PostgreSQL/Neon. Inngest discovers due active routines, reserves an occurrence and invokes the saved assignment.",
       "Local Playwright runs on the app host. Production hosting and Inngest registration remain pending. Firecrawl, Browserbase and E2B are retired runtime paths.",

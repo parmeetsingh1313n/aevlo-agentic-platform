@@ -44,7 +44,7 @@ function fixture(overrides = {}) {
     environment: { PATH: "os-path", HOME: "docker-home", USERPROFILE: "windows-home", SystemRoot: "windows",
       DOCKER_CONTEXT: "desktop-linux", DOCKER_CONFIG: "docker-config", DOCKER_HOST: "unix:///docker.sock",
       DOCKER_TLS_VERIFY: "1", DOCKER_CERT_PATH: "docker-certs", SSH_AUTH_SOCK: "ssh-agent",
-      DATABASE_URL: "private-db", OPENAI_API_KEY: "private-key", INNGEST_SIGNING_KEY: "private-signing",
+      DATABASE_URL: "private-db", APIXU_API_KEY: "private-key", INNGEST_SIGNING_KEY: "private-signing",
       NODE_OPTIONS: "--require private-preload.cjs", DOCKER_AUTH_CONFIG: "private-auth", HTTP_PROXY: "private-proxy",
       AEVLO_WORKER_JOBS_ENABLED: "1", DOCKER_UNRELATED_SECRET: "private-secret" },
     timeouts: { build: 1000, command: 1000, startup: 1000, request: 1000, cleanup: 1000, poll: 1 }, ...options });

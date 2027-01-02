@@ -20,14 +20,14 @@ from .contracts import AssessmentRequest, AssessmentResult, MonitorRequest, Moni
 from .observability import current, usage
 from .prompts import MONITOR_PROMPT, assessment_prompt
 
-BASE_URL = "https://sub.omniai.cc/v1"
-MODEL = "gpt-6.3-astra"
+BASE_URL = "https://apixu.online/v1"
+MODEL = "gpt-6.2-sol"
 RETRYABLE = {401, 408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
 logger = logging.getLogger(__name__)
 
 
 def provider_client(transport: httpx.AsyncBaseTransport | None) -> AsyncOpenAI | None:
-    key = os.getenv("OMNI_API_KEY", "").strip()
+    key = os.getenv("APIXU_API_KEY", "").strip()
     if not key or os.getenv("AGENT_MODEL_API", "").strip() not in ("", "responses"):
         return None
     return AsyncOpenAI(

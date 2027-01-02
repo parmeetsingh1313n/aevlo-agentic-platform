@@ -1,6 +1,10 @@
-﻿# AI engineering progress - 30 December 2026
+﻿# AI engineering progress - 2 January 2027
 
 [Roadmap](./ROADMAP.md) milestones 01-07 and 09-13 are implemented locally. Milestone 08 has a reproducible offline baseline. Milestones 14-16 and 19-21 now cover read-only knowledge review and local release checks. Milestones 22-23 are offline experiments. Milestone 24 includes local benchmarks and deployment tooling. MCP milestones 17-18 are deferred by request. See the [release guide](./RELEASE.md) for deployment and recovery.
+
+## APIXU provider change
+
+The web app, routine worker and Python service use the APIXU Responses API with `gpt-6.2-sol`. Local checks with synthetic inputs verified chat, routing, browser planning, routine completion, monitor evaluation and knowledge answers. Document answers use a strict JSON schema for citation indices and quotes. Exact source checks still run after generation. Local MiniLM and optional hosted embeddings keep their existing configuration.
 
 ## Workflow checkpoint
 
@@ -11,7 +15,7 @@ The configured PostgreSQL database now has the reviewed base, workflow, OpenAI v
 - FastAPI runs a compiled LangGraph with validation, authorized evidence, optional review, inference and citation verification. PostgreSQL holds the approval checkpoint. A single revision claim authorizes inference. Only the app can check current ownership, agent configuration and source records. Browser login and connected-account actions remain in the existing app flows. Reconnect rejects changes to the reviewed conversation, required tools or timezone.
 - The knowledge dialog supports approve, cancel and reopen using the original question. Approval expires in ten minutes. Status checks distinguish running, failed, cancelled, completed and uncertain outcomes. A lost claim older than 90 seconds is marked uncertain on inspection. No automatic replay occurs.
 - The knowledge policy checks credential patterns, sensitive URLs, instruction overrides and quotes. The authenticated metrics endpoint exposes content-free latency, model, retry, token and optional cost information for up to 256 requests per process. Policy checks are heuristics and do not replace authorization.
-- The migration journal contains 20 entries through 0019. With the new schema installed, enable `KNOWLEDGE_WORKFLOW_REVIEW=1` in web to use approval. Default answering is unchanged. The workflow flag does not enable embeddings.
+- The migration journal contains 21 entries through `0020_private_logins`. With the new schema installed, enable `KNOWLEDGE_WORKFLOW_REVIEW=1` in web to use approval. Default answering is unchanged. The workflow flag does not enable embeddings.
 
 ## Current architecture
 
@@ -38,7 +42,7 @@ npm run ai:setup
 npm run dev
 ```
 
-Leave `AEVLO_AI_TOKEN` empty for automatic local startup. Next.js starts a private loopback Python process and creates a temporary shared token. For separate web, worker and Python processes, configure `AI_SERVICE_URL` and the same random `AEVLO_AI_TOKEN` of at least 32 characters for the callers and service. Configure `OMNI_API_KEY` for model-backed assessment and monitor evaluation. Set `KNOWLEDGE_EMBEDDING_KEY` only on the Python service when vector search is intentionally enabled.
+Leave `AEVLO_AI_TOKEN` empty for automatic local startup. Next.js starts a private loopback Python process and creates a temporary shared token. For separate web, worker and Python processes, configure `AI_SERVICE_URL` and the same random `AEVLO_AI_TOKEN` of at least 32 characters for the callers and service. Set `APIXU_API_KEY` on web, worker and Python for `gpt-6.2-sol` at `https://apixu.online/v1/responses`. This includes assessment, monitor evaluation and document answers. Set `KNOWLEDGE_EMBEDDING_KEY` only on the Python service when vector search is intentionally enabled.
 
 For an existing database, the scoped commands are:
 
@@ -55,10 +59,11 @@ The vectors command verifies or installs the knowledge tables and both isolated 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | Passed |
-| `npm run ai:test -- -W error` | 108 passed including local multilingual ranking and OCR |
+| `npm run ai:test -- -W error` | 123 passed including local multilingual ranking, OCR and strict citation checks |
+| APIXU live checks on synthetic data | Chat, a read-only tool follow-up, text and screenshot planning, scheduled completion, task routing, monitor evaluation, cited answers and abstention passed |
 | `npm run ai:lint` | Passed |
 | `npm run ai:smoke` | Passed for Python ingestion, Unicode normalization, duplicate hashing, invalid PDF rejection, TypeScript-to-FastAPI routing, all five monitor rules and silent baselines using a synthetic Responses transport |
-| `node --test --test-concurrency=4 tests/*.test.mjs` | 1,709 passed, 31 skipped, 0 failures |
+| `node --test --test-concurrency=3 tests/*.test.mjs` | 1,746 passed, 31 skipped, 0 failures |
 | Desktop/mobile workspace and worker startup rerun | 10 passed including review UI, signed standard and compact modes |
 | Workflow integration | PGlite and loopback FastAPI passed restart, race, ownership, damage, cancellation, expiry, stalled claim and changed-source checks |
 | `npm run ai:quality` | Synthetic contract baseline matched, offline memory and two-role experiments passed, 6 review runs dispatched exactly once each |

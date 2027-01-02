@@ -10,7 +10,7 @@ const python = resolve(cwd, ".venv", process.platform === "win32" ? "Scripts/pyt
 export async function startLocalAi({ smoke = false } = {}) {
   if (!existsSync(python)) throw new Error("Run npm run ai:setup to install the Python AI service.");
   const token = randomBytes(32).toString("hex");
-  const env = { AEVLO_AI_TOKEN: token, OMNI_API_KEY: smoke ? "synthetic" : process.env.OMNI_API_KEY,
+  const env = { AEVLO_AI_TOKEN: token, APIXU_API_KEY: smoke ? "synthetic" : process.env.APIXU_API_KEY,
     KNOWLEDGE_EMBEDDING_KEY: smoke ? "synthetic" : process.env.KNOWLEDGE_EMBEDDING_KEY,
     AI_INPUT_USD_PER_M: smoke ? "1" : process.env.AI_INPUT_USD_PER_M,
     AI_OUTPUT_USD_PER_M: smoke ? "2" : process.env.AI_OUTPUT_USD_PER_M,

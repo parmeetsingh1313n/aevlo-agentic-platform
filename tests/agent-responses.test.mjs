@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { loadModule } from "./helpers/load-ts-module.mjs";
-import { omni, envelope, functionCall as call, textResponse as text } from "./helpers/agent-responses.mjs";
+import { apixu, envelope, functionCall as call, textResponse as text } from "./helpers/agent-responses.mjs";
 
 const require = createRequire(import.meta.url);
 const { tool } = require("@openai/agents");
@@ -15,7 +15,7 @@ const signal = () => new AbortController().signal;
 function fixture(replies, overrides = {}) {
   const requests = [];
   const execute = createAgentExecutor({ getApiKey: () => "fixture-responses-key",
-    getModelConfig: () => omni,
+    getModelConfig: () => apixu,
     fetch: async (input, init) => {
       const request = new Request(input, init);
       requests.push({ url: request.url, headers: request.headers, body: JSON.parse(await request.text()), signal: init.signal });
@@ -33,9 +33,9 @@ test("Responses sends saved instructions and complete history to only the config
   assert.equal((await f.execute(saved, messages, signal())).response, "Verified fixture reply.");
   assert.equal(f.requests.length, 1);
   const { body, url, headers } = f.requests[0];
-  assert.equal(url, "https://sub.omniai.cc/v1/responses");
+  assert.equal(url, "https://apixu.online/v1/responses");
   assert.equal(headers.get("authorization"), "Bearer fixture-responses-key");
-  assert.equal(body.model, "gpt-6.3-astra");
+  assert.equal(body.model, "gpt-6.2-sol");
   assert.equal(body.store, false); assert.equal(body.parallel_tool_calls, false); assert.equal(body.stream, false);
   assert.match(body.instructions, /Use only verified fixture data/);
   assert.deepEqual(body.input.map(item => ({ role: item.role, text: item.content[0].text })), messages.map(item => ({ role: item.role, text: item.content })));
@@ -155,7 +155,7 @@ test("Responses auth and provider no-retry failures are sanitized with no endpoi
   for (const [status, expected] of [[401, 503], [403, 503], [429, 429], [500, 502]]) {
     const f = fixture([async () => Response.json({ error: { message: privateDetail } }, { status, headers: { "x-should-retry": "false" } })]);
     await assert.rejects(() => f.execute(saved, history, signal()), error => error instanceof AgentChatError && error.status === expected && !error.message.includes(privateDetail));
-    assert.equal(f.requests.length, 1); assert.equal(f.requests[0].url, "https://sub.omniai.cc/v1/responses");
+    assert.equal(f.requests.length, 1); assert.equal(f.requests[0].url, "https://apixu.online/v1/responses");
   }
   assert.ok(logs.every(line => !line.includes(privateDetail)));
 });

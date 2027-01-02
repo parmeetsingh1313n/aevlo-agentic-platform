@@ -93,7 +93,7 @@ The environment script creates an ignored `.env.local` with a fresh local authen
 
 ```dotenv
 DATABASE_URL=postgresql://postgres:your_password@localhost:5432/aevlo
-OMNI_API_KEY=your_server_side_provider_key
+APIXU_API_KEY=your_server_side_provider_key
 ```
 
 For a **new local development database**, install the current schema and start Next.js:
@@ -125,7 +125,7 @@ See [.env.example](.env.example) for the full list. Keep credentials in ignored 
 | --- | --- |
 | Sign-in and sessions | `NEXTAUTH_URL`, generated `NEXTAUTH_SECRET`, and `DATABASE_URL` |
 | Google or GitHub OAuth | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` |
-| Agent responses and AI planning | `OMNI_API_KEY` |
+| Chat, browser planning, routines and knowledge answers | `APIXU_API_KEY` on web, worker and Python for `gpt-6.2-sol` at `https://apixu.online/v1/responses` |
 | Connected integrations | `COMPOSIO_API_KEY`, followed by the user's separate service authorization |
 | Cloud browser | `STEEL_API_KEY` |
 | Local browser | `BROWSER_LOCAL_ENABLED=1`, then `npm run browser:install` |

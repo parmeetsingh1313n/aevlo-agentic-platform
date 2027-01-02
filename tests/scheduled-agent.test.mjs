@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { omni, textResponse as completion, functionResponse as call } from "./helpers/agent-responses.mjs";
+import { apixu, textResponse as completion, functionResponse as call } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const require = createRequire(import.meta.url);
@@ -17,13 +17,13 @@ const signal = () => new AbortController().signal;
 function fixture(replies) {
   const requests = [];
   const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-    getModelConfig: () => omni,
+    getModelConfig: () => apixu,
     now: () => new Date("2026-11-29T03:30:00.000Z"), fetch: async (input, init) => {
       const request = new Request(input, init);
       requests.push(await request.json());
-      assert.equal(request.url, omni.baseURL + "/responses");
+      assert.equal(request.url, apixu.baseURL + "/responses");
       assert.equal(request.headers.get("authorization"), "Bearer fixture-server-key");
-      assert.equal(requests.at(-1).model, omni.model);
+      assert.equal(requests.at(-1).model, apixu.model);
       assert.ok(replies.length, "An unfinished routine must not make extra model calls.");
       return Response.json(replies.shift());
     } });
@@ -44,13 +44,13 @@ for (const [name, usage] of [
   ["negative input", { input_tokens: -1, output_tokens: 21, total_tokens: 20 }],
   ["unsafe total", { input_tokens: 10, output_tokens: 10, total_tokens: Number.MAX_SAFE_INTEGER + 1 }],
 ]) {
-  test(`scheduled Omni usage remains unknown for ${name} provider counts`, async () => {
+  test(`scheduled APIXU usage remains unknown for ${name} provider counts`, async () => {
     const result = await fixture([{ ...completionCall(), usage }]).execute(saved, messages, signal(), [], undefined, scheduled([]));
     assert.equal(result.executionStatus, "succeeded");
     assert.equal(result.executionDetails.usage, undefined);
   });
 }
-test(`scheduled Omni keeps explicitly measured zero token counts`, async () => {
+test(`scheduled APIXU keeps explicitly measured zero token counts`, async () => {
   const result = await fixture([{ ...completionCall(), usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } }])
     .execute(saved, messages, signal(), [], undefined, scheduled([]));
   assert.ok(result.executionDetails.usage, "Explicit zero counts are measured provider usage.");
@@ -88,7 +88,7 @@ test("background SDK exposes completion and reviewed external tools, with no int
   const f = fixture([completionCall("blocked", "The saved destination is missing.")]);
   const result = await f.execute(saved, messages, signal(), [], undefined, scheduled([]));
   assert.equal(result.executionStatus, "blocked");
-  assert.equal(f.requests[0].model, "gpt-6.3-astra");
+  assert.equal(f.requests[0].model, "gpt-6.2-sol");
   assert.deepEqual(f.requests[0].tools.map(item => item.name), ["complete_routine"]);
   assert.match(f.requests[0].instructions, /cannot ask the user questions/);
   assert.match(f.requests[0].instructions, /every required integration/);

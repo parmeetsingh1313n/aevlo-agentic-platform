@@ -21,7 +21,7 @@ runInNewContext(compiled.outputText, {
     if (name === "server-only") return {};
     if (name === "./agent-model-config") return {
       normalizeResponsesBaseURL: loadModule("lib/agent-model-config.ts").normalizeResponsesBaseURL,
-      getAgentModelConfig: () => ({ baseURL: "https://model.example.test/v1", model: "gpt-6.3-astra", api: "responses" }),
+      getAgentModelConfig: () => ({ baseURL: "https://model.example.test/v1", model: "gpt-6.2-sol", api: "responses" }),
       getAgentApiKey: () => "fixture-agent-key",
     };
     if (name === "./desktop-runtime") return {
@@ -86,7 +86,7 @@ test("desktop vision uses Responses and a custom desktop endpoint never inherits
   assert.equal(requests[0].url, "https://model.example.test/v1/responses");
   assert.equal(requests[0].auth, "Bearer fixture-agent-key");
   assert.equal(requests[0].body.store, false);
-  assert.equal(requests[0].body.model, "gpt-6.3-astra");
+  assert.equal(requests[0].body.model, "gpt-6.2-sol");
   assert.equal(requests[0].body.text.format.type, "json_object");
   assert.deepEqual(requests[0].body.input[1].content.map(part => part.type), ["input_text", "input_image"]);
   try {

@@ -174,7 +174,7 @@ async def evaluate_review():
                 }
             return httpx.Response(200, json=envelope(value))
 
-        with patch.dict(os.environ, OMNI_API_KEY="synthetic", AGENT_MODEL_API="responses"):
+        with patch.dict(os.environ, APIXU_API_KEY="synthetic", AGENT_MODEL_API="responses"):
             async with provider_client(httpx.MockTransport(respond)) as client:
                 answer = await review_graph(client, "Hours?", ["Closed on Sunday."])
         expected = scenario == "supported"

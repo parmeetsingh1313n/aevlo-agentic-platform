@@ -2,8 +2,8 @@ import "server-only";
 
 export type AgentModelConfig = { model: string; baseURL: string; api: "responses" };
 
-export const DEFAULT_AGENT_MODEL = "gpt-6.3-astra";
-export const DEFAULT_AGENT_BASE_URL = "https://sub.omniai.cc/v1";
+export const DEFAULT_AGENT_MODEL = "gpt-6.2-sol";
+export const DEFAULT_AGENT_BASE_URL = "https://apixu.online/v1";
 
 /** Vision overrides accept a base URL or a full Responses endpoint. */
 export function normalizeResponsesBaseURL(value: string): string {
@@ -16,7 +16,7 @@ export function normalizeResponsesBaseURL(value: string): string {
   return url.origin + path;
 }
 
-/** The agent always uses Omni Responses, including on retries and tool follow-ups. */
+/** The agent always uses APIXU Responses, including on retries and tool follow-ups. */
 export function getAgentModelConfig(): AgentModelConfig {
   if (process.env.AGENT_MODEL_API?.trim() && process.env.AGENT_MODEL_API.trim() !== "responses") {
     throw new Error("AGENT_MODEL_API must be responses.");
@@ -26,6 +26,6 @@ export function getAgentModelConfig(): AgentModelConfig {
 
 /** Keep secrets out of config objects and bind each key to its own exact endpoint. */
 export function getAgentApiKey(config: AgentModelConfig): string | undefined {
-  if (config.baseURL === DEFAULT_AGENT_BASE_URL) return process.env.OMNI_API_KEY?.trim() || undefined;
+  if (config.baseURL === DEFAULT_AGENT_BASE_URL) return process.env.APIXU_API_KEY?.trim() || undefined;
   return undefined;
 }

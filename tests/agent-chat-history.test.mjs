@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { getTableConfig } from "drizzle-orm/pg-core";
-import { omni, functionResponse } from "./helpers/agent-responses.mjs";
+import { apixu, functionResponse } from "./helpers/agent-responses.mjs";
 import { loadModule } from "./helpers/load-ts-module.mjs";
 
 const { parseChatHistorySnapshot, splitChatMessages } = loadModule("lib/agent-chat-history.ts");
@@ -196,10 +196,10 @@ test("persistent model failures allow retry only before a connected action has a
     const action = tool({ name: "external_fixture_action", description: "Run a fixture action.", parameters: z.object({}),
       execute: async () => { actions++; return "Fixture action completed."; } });
     const execute = createAgentExecutor({ getApiKey: () => "fixture-server-key",
-      getModelConfig: () => omni, fetch: async (input, init) => {
+      getModelConfig: () => apixu, fetch: async (input, init) => {
       const request = new Request(input, init);
-      assert.equal(request.url, omni.baseURL + "/responses");
-      assert.equal((await request.json()).model, omni.model);
+      assert.equal(request.url, apixu.baseURL + "/responses");
+      assert.equal((await request.json()).model, apixu.model);
       providerCalls++;
       if (runAction && providerCalls === 1) return Response.json(functionResponse(action.name, {}));
       return Response.json({ error: { message: "private upstream details" } }, { status: 502, headers: { "retry-after": "0" } });

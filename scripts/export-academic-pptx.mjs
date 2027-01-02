@@ -191,7 +191,7 @@ function cover(slide, datum) {
 function architecture(slide, c) {
   const items = [
     { heading: "Workspace", body: "Next.js 16 / React 19\nTypeScript / Tailwind 4\nshadcn / Base UI" },
-    { heading: "Orchestration", body: "OpenAI Agents SDK\ngpt-6.1-sol (default)" },
+    { heading: "Orchestration", body: "OpenAI Agents SDK\ngpt-6.2-sol (default)" },
     { heading: "Capabilities", body: "Composio apps\nLocal Playwright\nSteel via CDP" },
     { heading: "Outcome", body: "Chat and History\nValidated responses\nVerified receipts" },
   ];

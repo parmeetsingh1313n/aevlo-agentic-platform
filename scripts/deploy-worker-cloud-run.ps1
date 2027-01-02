@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 $image = "$Region-docker.pkg.dev/$ProjectId/$Repository/${Service}:$ImageTag"
 $account = "$ServiceAccountId@$ProjectId.iam.gserviceaccount.com"
 $secretNames = @(
-    'DATABASE_URL', 'INNGEST_EVENT_KEY', 'INNGEST_SIGNING_KEY', 'OMNI_API_KEY',
+    'DATABASE_URL', 'INNGEST_EVENT_KEY', 'INNGEST_SIGNING_KEY', 'APIXU_API_KEY',
     'STEEL_API_KEY', 'COMPOSIO_API_KEY', 'BROWSER_SESSION_ENCRYPTION_KEY',
     'AI_SERVICE_URL', 'AEVLO_AI_TOKEN'
 )
