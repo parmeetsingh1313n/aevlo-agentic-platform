@@ -2,18 +2,20 @@ import { isAgentId, isAgentVersion } from "./agent-validation";
 import { parseRoutineProposal, type RoutineBrowser, type RoutineProposal, type RoutineSchedule, type ToolSuggestion } from "./agent-routine";
 import type { ToolCatalogItem } from "./tool-catalog";
 import { sameRoutineBrowserBinding } from "./routine-browser-binding";
+import { parsePrivateLogin, type PrivateLogin } from "./private-login";
 export type { RoutineSchedule } from "./agent-routine";
 
 // Persisted legacy rows use SQL null; reviewed drafts represent that as omission.
 export type RoutineFields = { name: string; goal: string; instructions: string; schedule: RoutineSchedule; tools: string[]; browser?: RoutineBrowser | null };
 export type RoutineRecordSummary = RoutineFields & {
+  hasPrivateLogin?: boolean;
   routineId: string; agentId: string; isActive: boolean; nextRunAt: Date | string | null; createdAt: Date | string; version: string;
 };
 export type RoutineSummary = Omit<RoutineRecordSummary, "tools" | "nextRunAt" | "createdAt" | "browser"> & {
   tools: ToolSuggestion[]; nextRunAt: string | null; createdAt: string; browser?: RoutineBrowser;
 };
-export type CreateRoutineInput = RoutineFields & { agentId: string; routineId: string };
-export type UpdateRoutineInput = { agentId: string; routineId: string; expectedVersion: string } &
+export type CreateRoutineInput = RoutineFields & { agentId: string; routineId: string; privateLogin?: PrivateLogin | null };
+export type UpdateRoutineInput = { agentId: string; routineId: string; expectedVersion: string; privateLogin?: PrivateLogin | null } &
   ({ routine: RoutineFields; isActive?: never } | { isActive: boolean; routine?: never });
 export type DeleteRoutineInput = { agentId: string; routineId: string; expectedVersion: string };
 
@@ -51,17 +53,31 @@ function fields(value: unknown): { proposal: RoutineProposal; value: RoutineFiel
     schedule: { ...proposal.schedule, days: [...proposal.schedule.days].sort((a, b) => a - b) },
     tools: proposal.tools.map((tool) => tool.slug).sort(), ...(proposal.browser ? { browser: proposal.browser } : {}) } };
 }
+function signIn(input: Record<string, unknown>, browser: RoutineFields["browser"]) {
+  if (!Object.hasOwn(input, "privateLogin")) return {};
+  if (input.privateLogin === null) return { privateLogin: null };
+  const login = parsePrivateLogin(input.privateLogin);
+  if (!login || !browser || login.rememberLogin && browser.provider !== "steel" ||
+    browser.binding && new URL(browser.binding.websiteUrl).origin !== login.origin) {
+    throw new RoutineError("Check the HTTPS website, username and password for this routine.", 400, "INVALID_PRIVATE_LOGIN");
+  }
+  return { privateLogin: login };
+}
 export function validateCreateRoutineInput(body: unknown): CreateRoutineInput {
-  const input = object(body); keys(input, ["agentId", "routine"]);
+  const input = object(body); keys(input, ["agentId", "routine", "privateLogin"]);
   const parsed = fields(input.routine);
   if ("edit" in parsed.proposal) throw new RoutineError("Use Update to save changes to this routine.", 400);
-  return { agentId: routineAgentId(input.agentId), routineId: routineId(parsed.proposal.id), ...parsed.value };
+  return { agentId: routineAgentId(input.agentId), routineId: routineId(parsed.proposal.id), ...parsed.value, ...signIn(input, parsed.value.browser) };
 }
 export function validateUpdateRoutineInput(body: unknown): UpdateRoutineInput {
-  const input = object(body); keys(input, ["agentId", "routineId", "expectedVersion", "routine", "isActive"]);
+  const input = object(body); keys(input, ["agentId", "routineId", "expectedVersion", "routine", "isActive", "privateLogin"]);
   const base = { agentId: routineAgentId(input.agentId), routineId: routineId(input.routineId), expectedVersion: expectedVersion(input.expectedVersion) };
   if (Object.hasOwn(input, "routine") === Object.hasOwn(input, "isActive")) throw new RoutineError("Choose a routine update or an activation change.", 400);
-  if (Object.hasOwn(input, "routine")) return { ...base, routine: fields(input.routine).value };
+  if (Object.hasOwn(input, "routine")) {
+    const routine = fields(input.routine).value;
+    return { ...base, routine, ...signIn(input, routine.browser) };
+  }
+  if (Object.hasOwn(input, "privateLogin")) throw new RoutineError("Review the routine before changing its sign-in.", 400);
   if (typeof input.isActive !== "boolean") throw new RoutineError("Choose whether the routine is active.", 400);
   return { ...base, isActive: input.isActive };
 }
@@ -84,7 +100,8 @@ export function sameRoutineBrowser(record: RoutineBrowser | null | undefined, de
   return record.provider === desired.provider && record.maxActions === desired.maxActions && record.timeoutSeconds === desired.timeoutSeconds && sameRoutineBrowserBinding(record.binding, desired.binding);
 }
 export function routineSummary(record: RoutineRecordSummary, catalog: ToolCatalogItem[]): RoutineSummary {
-  const { tools, nextRunAt, createdAt, browser, ...fields } = record;
+  const { tools, nextRunAt, createdAt, browser, agentId, routineId, version, name, goal, instructions, schedule, isActive, hasPrivateLogin } = record;
+  const fields = { agentId, routineId, version, name, goal, instructions, schedule, isActive, ...(hasPrivateLogin ? { hasPrivateLogin } : {}) };
   return { ...fields, ...(browser ? { browser } : {}), nextRunAt: nextRunAt === null ? null : new Date(nextRunAt).toISOString(), createdAt: new Date(createdAt).toISOString(),
     tools: tools.map((slug) => {
       const item = catalog.find((tool) => tool.slug === slug);

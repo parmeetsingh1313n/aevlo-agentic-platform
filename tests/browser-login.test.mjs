@@ -226,7 +226,7 @@ test("GLA-style JavaScript login produces a credential card and fills inputs whi
     }));
     const challenge = await manager.prepare(email, agentId, "playwright");
     const markup = renderToStaticMarkup(createElement(BrowserLoginCard, { challenge, onSubmit: async () => ({ ok: true, verificationRequired: true, continued: false }) }));
-    assert.match(markup, /Student ID or username/);
+    assert.match(markup, /Username or account ID/);
     assert.match(markup, /type="password"/);
     const result = await manager.submit(email, agentId, "playwright", { id: challenge.id, username: "synthetic-student", password: "synthetic-password" });
     assert.equal(result.submitted, false);

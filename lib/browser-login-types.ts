@@ -28,6 +28,7 @@ const loginFields = {
     return url.protocol === "https:" && value === url.origin && !url.username && !url.password;
   }),
   siteLabel: z.string().trim().min(1).max(160),
+  savedLogin: z.literal(true).optional(),
   captcha: z.object({ kind: z.literal("image") }).strict().optional(),
 };
 export const browserLoginChallengeSchema = z.object({ ...loginFields, provider: browserProviderSchema }).strict();

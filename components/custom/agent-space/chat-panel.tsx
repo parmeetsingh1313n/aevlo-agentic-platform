@@ -27,10 +27,11 @@ import { AgentResponseView } from "./agent-response-view";
 import { BrowserLoginCard } from "./browser-login-card";
 import { AgentMarkdown } from "./agent-markdown";
 import { EarlierMessages } from "./earlier-messages";
-import { ChatComposer } from "./chat-composer";
+import { ChatComposer, type RoutineLoginRef } from "./chat-composer";
 import { getExecutionChoiceHistoryState, getExecutionSelectionMode } from "./execution-choice-history";
 import styles from "./agent-space.module.css";
 import type { BrowserSessionSummary } from "@/lib/browser-session-summary";
+import type { BrowserCredentialPrefill } from "@/lib/credential-privacy";
 import { browserTimeline } from "@/lib/browser-conversation";
 import { restoreBrowserSummaryMarkdown } from "@/lib/browser-summary-format";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -101,10 +102,12 @@ export function ChatPanel({
   waitingForTools,
   onCancelWaiting,
   onDraft,
+  takeRoutineLoginRef,
   onSend,
   onChooseExecution,
   onSubmitBrowserLogin,
   getBrowserLoginResult,
+  getPrivateLogin,
   onContinueBrowserLogin,
   onCaptureRoutine,
   capturePendingId,
@@ -141,10 +144,12 @@ export function ChatPanel({
   waitingForTools?: AgentContinuation;
   onCancelWaiting?: () => void;
   onDraft: (text: string) => void;
-  onSend: (text: string, documentIds?: string[]) => boolean;
+  takeRoutineLoginRef?: RoutineLoginRef;
+  onSend: (text: string, documentIds?: string[], credentials?: BrowserCredentialPrefill) => boolean;
   onChooseExecution?: (choiceId: string, mode: ExecutionMode) => boolean;
   onSubmitBrowserLogin?: SubmitBrowserLogin;
   getBrowserLoginResult?: import("@/hooks/use-agent-chat").GetBrowserLoginResult;
+  getPrivateLogin?: (id: string) => import("@/lib/private-login").PrivateLogin | undefined;
   onContinueBrowserLogin?: (id: string) => boolean;
   onCaptureRoutine?: (sourceMessageId: number) => void;
   capturePendingId?: number | null;
@@ -353,6 +358,7 @@ export function ChatPanel({
                           onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
                       </> : message.role === "assistant" && !message.example ? (
                         <AgentResponseView
+                          initialPrivateLogin={getPrivateLogin?.(message.routine?.id ?? message.browserLogin?.id ?? "")}
                           agentId={agentId}
                           animate={transition.fresh === message.id && !historyLoading}
                           response={{ response: message.text, interaction: message.interaction, routine: message.routine, routineCapture: message.routineCapture, suggestedTools: message.suggestedTools, executionChoice: message.executionChoice, browserLogin: message.browserLogin }}
@@ -481,10 +487,12 @@ export function ChatPanel({
           (browserSession || !message.browserTarget) && message.text.trim()).map(message => ({ id: message.id, text: message.text }))}
         draft={draft}
         onDraft={onDraft}
+        takeRoutineLoginRef={takeRoutineLoginRef}
         onSend={onSend}
         interaction={inputMessage?.interaction}
         executionChoice={inputChoice && !inputChoice.retired ? inputChoice : undefined}
         browserLogin={inputLogin && !inputLogin.retired ? inputLogin : undefined}
+        initialPrivateLogin={inputLogin ? getPrivateLogin?.(inputLogin.id) : undefined}
         onChooseExecution={onChooseExecution}
         onSubmitBrowserLogin={onSubmitBrowserLogin}
         browserLoginResult={inputLogin ? getBrowserLoginResult?.(inputLogin.id) : undefined}

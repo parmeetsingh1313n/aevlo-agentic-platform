@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { BROWSER_IDLE_SECONDS, type BrowserProvider } from "@/lib/browser-types";
 import { useBrowser } from "./browser-provider";
+import { SavedSignIns } from "./saved-sign-ins";
 import styles from "./browser-panel.module.css";
 
 const labels = { playwright: "Local Playwright", steel: "Cloud Steel" };
@@ -161,11 +162,12 @@ export function BrowserOverlay({ children, working = false, signingIn = false, o
       </section>}
       </div>
       {reset && <div id={resetId} className={styles.reset} role="group" aria-labelledby={`${resetId}-title`} aria-describedby={`${resetId}-description`}>
-        <p role="alert"><strong id={`${resetId}-title`}>{local ? `Reset ${labels[provider]}?` : "Use a fresh Steel login profile?"}</strong> <span id={`${resetId}-description`}>{local ? "This removes this agent’s saved website logins for this method." : "This agent will stop using its saved logins and start with a fresh profile."}</span></p>
+        <p role="alert"><strong id={`${resetId}-title`}>{local ? `Reset ${labels[provider]}?` : "Use a fresh Steel login profile?"}</strong> <span id={`${resetId}-description`}>{local ? "This removes this agent’s saved website logins for this method." : "This clears this agent’s Steel cookies and saved sign-ins. Private sign-ins saved separately for individual routines stay in place."}</span></p>
         <div><Button ref={keepProfileRef} variant="outline" disabled={Boolean(busy)} onClick={() => { setReset(false); resetTriggerRef.current?.focus(); }}>Keep profile</Button>
           <Button variant="destructive" disabled={resetDisabled} onClick={() => { setReset(false); closeButtonRef.current?.focus(); void browser.act("reset"); }}>{local ? "Reset profile" : "Use fresh profile"}</Button></div>
       </div>}
-      <footer className={styles.footer}><span>{local ? `Closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes.` : `Closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes or at the session deadline.`} Keep passwords and codes out of chat.</span><div>
+      <footer className={styles.footer}><span>{local ? `Closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes. Keep passwords and codes out of chat.` : `Closes after ${BROWSER_IDLE_SECONDS / 60} idle minutes or at the session deadline. Steel reuses this agent’s browser profile.`}</span><div>
+        {!local && browser.open && <SavedSignIns key={browser.agentId} agentId={browser.agentId} disabled={resetDisabled || reset} />}
         {running && session?.viewerUrl && <a href={session.viewerUrl} target="_blank" rel="noopener noreferrer">Open live view<ExternalLink size={13} aria-hidden="true" /></a>}
         {canReconnect && session.viewerUrl && <button type="button" onClick={() => void browser.act("reconnect")} disabled={Boolean(busy) || loading}>Reconnect live view</button>}
         <button type="button" onClick={() => void browser.refresh()} disabled={Boolean(busy)}>Refresh status</button>

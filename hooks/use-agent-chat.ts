@@ -24,10 +24,12 @@ import { parseBrowserSession } from "@/lib/browser-client";
 import type { BrowserTarget } from "@/lib/browser-types";
 import { useBrowser } from "@/components/custom/agent-space/browser-provider";
 import { browserRoutineCaptureProposal, parseBrowserRoutineCapture } from "@/lib/routine-capture";
+import { prepareCredentialSafeMessage, type BrowserCredentialPrefill } from "@/lib/credential-privacy";
+import { parsePrivateLogin, type PrivateLogin } from "@/lib/private-login";
 
 export type BrowserLoginSubmission = ({ ok: true; verificationRequired: boolean; continued: boolean; page?: BrowserLoginPage | null; message?: string } | { ok: false; error: string; unavailable?: boolean }) & { browserClosed?: string };
 export type GetBrowserLoginResult = (id: string) => BrowserLoginSubmission | undefined;
-export type SubmitBrowserLogin = (challenge: HistoricalBrowserLoginChallenge, username: string, password: string, clearCredentials: () => void, captcha?: string) => Promise<BrowserLoginSubmission>;
+export type SubmitBrowserLogin = (challenge: HistoricalBrowserLoginChallenge, username: string, password: string, clearCredentials: () => void, captcha?: string, rememberLogin?: boolean) => Promise<BrowserLoginSubmission>;
 export const BROWSER_LOGIN_CONTINUE_TEXT = "Continue my original task using the selected browser and verify the current page.";
 
 /** Routine sign-in cards grant no routine authority and retire after a new user turn. */
@@ -56,6 +58,23 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   let historyWrite = false;
   let historyGeneration = 0;
   let request: AbortController | null = null;
+  // Never put sign-in values in the preview reducer, a history snapshot or
+  // a pending request body. A method choice can span two HTTP requests.
+  let pendingLogin: { value: PrivateLogin; target?: BrowserTarget; recipient?: string } | undefined;
+  let loginExpiry: ReturnType<typeof setTimeout> | undefined;
+  function clearPrivateLogin() {
+    pendingLogin = undefined;
+    clearTimeout(loginExpiry);
+  }
+  function holdLogin(value: PrivateLogin, target?: BrowserTarget) {
+    clearPrivateLogin();
+    pendingLogin = { value, target };
+    loginExpiry = setTimeout(() => {
+      clearPrivateLogin();
+      state = { ...state }; publish();
+    }, 300_000);
+    loginExpiry.unref?.();
+  }
   let activeRequestId: string | undefined;
   let stopRequest: Promise<boolean> | null = null;
   let loginRequest: AbortController | null = null;
@@ -111,6 +130,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
   }
   function restore(history: ChatHistorySnapshot, notice = "", syncNotice = state.syncNotice) {
     if (history.sessionId && state.sessionId && history.sessionId !== state.sessionId) {
+      clearPrivateLogin();
       unavailableChoiceId = undefined;
       loginResults.clear();
       queuedRoutineFeedback = undefined;
@@ -168,6 +188,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     if (!persistHistory || request || loginRequest || stopRequest || historyWrite || state.historyLoading || !historyRevision) return false;
     if (resumeSessionId && (resumeSessionId === state.sessionId || state.pending || state.stopping || state.historyError)) return false;
     historyWrite = true;
+    clearPrivateLogin();
     historyGeneration++;
     state = { ...state, historyLoading: true, historyError: "" }; publish();
     try {
@@ -205,6 +226,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     return true;
   }
   async function execute(controller: AbortController, requestId: string, continuationId?: string, selection?: { choiceId: string; mode: ExecutionMode }, steeringRequestId?: string) {
+    let confirmed = false;
     // Routine edit requests only collect details and produce drafts. They never
     // dispatch connected actions, so a lost reply can be retried safely.
     const editingRoutineId = continuationId ? undefined : state.editRoutineId;
@@ -258,6 +280,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       }
       if (persistHistory && history && result.code !== "CONNECTION_PENDING") {
         restore(history, response.ok ? "Reply saved with this agent." : typeof result.error === "string" ? result.error : "Your saved request needs review.", "");
+        confirmed = response.ok && !history.pending && !history.error;
         return;
       }
       if (persistHistory && response.ok && !history) { failUnconfirmed(); state = { ...state, historyError: "The reply's saved history could not be verified. Reload history before continuing." }; publish(); return; }
@@ -286,7 +309,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         const metadata = { ...(interaction ? { interaction } : {}), ...(routine ? { routine } : {}), ...(routineCapture ? { routineCapture } : {}), ...(suggestedTools ? { suggestedTools } : {}), ...(executionChoice ? { executionChoice } : {}), ...(browserLogin ? { browserLogin } : {}) };
         if (interaction === null || routine === null || routineCapture === null || suggestedTools === null || continuation === null || executionChoice === null || browserLogin === null || routineCapture && (interaction || routine || suggestedTools || continuation || executionChoice || browserLogin || editingRoutineId) || browserLogin && (interaction || routine || suggestedTools || continuation || executionChoice || editingRoutineId) || executionChoice && (interaction || routine || suggestedTools || continuation) || (continuation && (interaction || routine)) || (interaction && (routine || suggestedTools)) || (editingRoutineId && (executionChoice || continuation || routine && routine.edit?.routineId !== editingRoutineId)) || !result.response.trim() || getPreviewMessageContent({ role: "assistant", text: result.response, ...metadata }).length > MAX_ASSISTANT_MESSAGE_LENGTH)
           failUnconfirmed();
-        else update({ type: "reply", text: result.response, ...metadata }, continuation && !claimedContinuations.has(continuation.id) ? continuation : undefined);
+        else confirmed = update({ type: "reply", text: result.response, ...metadata }, continuation && !claimedContinuations.has(continuation.id) ? continuation : undefined);
       } else {
         failUnconfirmed();
       }
@@ -295,6 +318,19 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     } finally {
       if (request === controller) {
         request = null;
+        if (pendingLogin) {
+          const latest = state.messages.findLast(message => !message.example && !message.source);
+          if (!confirmed || latest?.role !== "assistant") clearPrivateLogin();
+          else if (latest.browserLogin && !latest.browserLogin.retired) {
+            if (!applyPendingLogin(latest.browserLogin)) {
+              clearPrivateLogin();
+              state = { ...state, syncNotice: "The sign-in website or session changed. Review the browser before entering details." }; publish();
+            }
+          } else if (latest.routine?.browser) {
+            pendingLogin.recipient = latest.routine.id;
+            state = { ...state }; publish();
+          } else if (!latest.executionChoice && !latest.interaction) clearPrivateLogin();
+        }
         // Readiness may already be verified when the waiting reply arrives.
         if (state.waitingForTools) { state = { ...state }; listeners.forEach((listener) => listener()); }
         flushRoutineFeedback();
@@ -322,6 +358,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     return true;
   }
   function stop(): Promise<boolean> {
+    clearPrivateLogin();
     if (stopRequest) return stopRequest;
     if (loginRequest || state.browserLoginPending) return Promise.resolve(false);
     const requestId = activeRequestId;
@@ -460,6 +497,7 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       const replacedSession = browser.status === "running" && Boolean(browser.sessionId) && Boolean(challenge.sessionId) &&
         challenge.sessionId !== browser.sessionId && challenge.id === freshlyCheckedCardId && current?.browserLogin?.id === challenge.id;
       if (!closedSession && !replacedSession) continue;
+      if (pendingLogin?.recipient === challenge.id) clearPrivateLogin();
       const previous = loginResults.get(challenge.id);
       if (previous?.browserClosed) continue;
       const closed = replacedSession
@@ -482,7 +520,27 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       : BROWSER_LOGIN_CONTINUE_TEXT;
     return begin({ type: "send", automatic: true, text, browserTarget });
   }
-  const submitBrowserLogin: SubmitBrowserLogin = async (rawChallenge, username, password, clearCredentials, captcha) => {
+  function applyPendingLogin(challenge: HistoricalBrowserLoginChallenge) {
+    const pending = pendingLogin;
+    if (!pending || challenge.retired || pending.value.origin !== challenge.origin ||
+      pending.target && (pending.target.provider !== challenge.provider || pending.target.sessionId !== challenge.sessionId) ||
+      !currentLogin(challenge.id) || claimedLogins.has(challenge.id)) return false;
+    if (challenge.captcha) {
+      pending.recipient = challenge.id;
+      state = { ...state }; publish();
+    } else {
+      clearPrivateLogin();
+      const { username, password, rememberLogin } = pending.value;
+      void submitBrowserLogin(challenge, username, password, () => {}, undefined, rememberLogin !== false).then(outcome => {
+        if (!outcome.ok && currentLogin(challenge.id)) {
+          rememberLoginResult(challenge.id, outcome);
+          state = { ...state, syncNotice: outcome.error }; publish();
+        }
+      });
+    }
+    return true;
+  }
+  const submitBrowserLogin: SubmitBrowserLogin = async (rawChallenge, username, password, clearCredentials, captcha, rememberLogin) => {
     if (isRetiredExecutionMode(rawChallenge.provider) || rawChallenge.retired) {
       clearCredentials();
       return { ok: false, error: "This saved sign-in request can no longer be used. Send your task again to choose Cloud Steel and get a fresh sign-in request." };
@@ -496,12 +554,14 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
     if (!challenge || !authoritative || JSON.stringify(authoritative.browserLogin) !== JSON.stringify(challenge) || claimedLogins.has(challenge.id) ||
       request || loginRequest || historyRead || state.pending || !state.active || (state.error && !authoritative.source) || state.capacityReached || state.historyLoading || state.historyError)
       return { ok: false, error: "This sign-in request is no longer available. Continue your task to request a new sign-in form." };
-    if (!username.trim() || username.length > 320 || !password || password.length > 1024)
+    const useSavedLogin = challenge.savedLogin && challenge.captcha && !username && !password;
+    if (!useSavedLogin && (!username.trim() || username.length > 512 || !password || password.length > 1024))
       return { ok: false, error: "Enter your website ID and password to continue." };
     if (challenge.captcha && (!captcha?.trim() || captcha.length > 128 || /[\u0000-\u001f\u007f]/.test(captcha)))
       return { ok: false, error: "Enter the CAPTCHA text shown in the sign-in card." };
     const controller = new AbortController();
     loginRequest = controller;
+    clearPrivateLogin();
     claimedLogins.add(challenge.id);
     historyGeneration++;
     state = { ...state, browserLoginPending: true, notice: "Submitting website sign-in." }; publish();
@@ -511,7 +571,9 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       // chat action, preview snapshot, history revision or model prompt.
       const response = await fetcher("/api/agent/browser/login", { method: "POST", cache: "no-store", credentials: "same-origin",
         headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ agentId, provider: challenge.provider, id: challenge.id, username, password, ...(challenge.captcha ? { captcha: captcha!.trim() } : {}) }) });
+        body: JSON.stringify({ agentId, provider: challenge.provider, id: challenge.id,
+          ...(useSavedLogin ? { useSavedLogin: true } : { username, password, ...(rememberLogin && challenge.provider === "steel" ? { rememberLogin: true } : {}) }),
+          ...(challenge.captcha ? { captcha: captcha!.trim() } : {}) }) });
       const body = await response.json();
       if (loginRequest !== controller || controller.signal.aborted) throw new Error("Cancelled");
       if (!response.ok) return { ok: false, error: response.status === 409 || response.status === 410
@@ -581,7 +643,24 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    send: (text: string, browserTarget?: BrowserTarget, documentIds?: string[]) => {
+    getPrivateLogin: (id: string) => pendingLogin?.recipient === id ? pendingLogin.value : undefined,
+    send: (text: string, browserTarget?: BrowserTarget, documentIds?: string[], credentials?: BrowserCredentialPrefill) => {
+      const prepared = prepareCredentialSafeMessage(text);
+      if (!prepared.safe) return false;
+      text = prepared.text;
+      const supplied = credentials ?? prepared.credentials;
+      const login = parsePrivateLogin(supplied);
+      if (supplied && (!login || documentIds || request || state.pending || activeRequestId || !state.active ||
+        state.historyLoading || state.historyError || loginRequest || stopRequest || state.stopping)) return false;
+      if (login && !text.trim()) {
+        const message = getCurrentBrowserLoginMessage(state.messages);
+        if (!message?.browserLogin || message.source || message.browserLogin.origin !== login.origin) return false;
+        holdLogin(login, browserTarget);
+        if (applyPendingLogin(message.browserLogin)) return true;
+        clearPrivateLogin();
+        return false;
+      }
+      if (login && !text.includes("[Sign-in details removed.")) text += "\n\n[Sign-in details removed. Use the secure browser sign-in card if needed, then continue the requested task.]";
       if (documentIds && (browserTarget || state.editRoutineId || request || state.pending || activeRequestId)) return false;
       if (browserTarget && state.editRoutineId) return false;
       const trimmed = text.trim();
@@ -598,7 +677,11 @@ export function createAgentChatSession(agentId: string, fetcher: typeof fetch = 
         });
         return true;
       }
+      const previous = state.messages.findLast(message => !message.example && !message.source);
+      if (login) holdLogin(login, browserTarget);
+      else if (!previous?.interaction || pendingLogin?.recipient) clearPrivateLogin();
       const started = begin({ type: "send", text, browserTarget, documentIds });
+      if (!started) clearPrivateLogin();
       if (started) { reportedRoutineIssues.clear(); queuedRoutineFeedback = undefined; }
       return started;
     },

@@ -93,7 +93,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   await t.test("an idle browser closure removes pending sign-in controls and clears detached fields", async () => {
     for (const routine of [false, true]) {
       const f = await open(390, false, false, false, false, false, routine);
-      await f.page.getByRole("textbox", { name: "Student ID or username", exact: true }).fill("fixture-student");
+      await f.page.getByRole("textbox", { name: "Username or account ID", exact: true }).fill("fixture-student");
       await f.page.getByRole("button", { name: "Next", exact: true }).click();
       await f.page.locator('input[type="password"]').fill("fixture-password");
       await f.page.getByRole("button", { name: "Next", exact: true }).click();
@@ -115,7 +115,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   });
   await t.test("a submitted routine card verifies sign-in with the browser kept open before a separate Run now", async () => {
     const f = await open(390, false, false, false, false, false, true);
-    await f.page.getByRole("textbox", { name: "Student ID or username", exact: true }).fill("fixture-student");
+      await f.page.getByRole("textbox", { name: "Username or account ID", exact: true }).fill("fixture-student");
     await f.page.getByRole("button", { name: "Next", exact: true }).click();
     await f.page.locator('input[type="password"]').fill("fixture-password");
     await f.page.getByRole("button", { name: "Next", exact: true }).click();
@@ -145,7 +145,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   await t.test("submitted card reports an unavailable page read without claiming login failed or repeating sign-in", async () => {
     const f = await open(390, false, false, false, false, false, true);
     await f.page.evaluate(() => { window.captchaFixture.unavailable = true; });
-    await f.page.getByRole("textbox", { name: "Student ID or username", exact: true }).fill("fixture-student");
+      await f.page.getByRole("textbox", { name: "Username or account ID", exact: true }).fill("fixture-student");
     await f.page.getByRole("button", { name: "Next", exact: true }).click();
     await f.page.locator('input[type="password"]').fill("fixture-password");
     await f.page.getByRole("button", { name: "Next", exact: true }).click();
@@ -162,7 +162,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   for (const disableWhileLoading of [false, true]) {
     await t.test(`CAPTCHA focus waits for its image${disableWhileLoading ? " and disabled fieldset" : ""}`, async () => {
       const f = await open(390, false, false, false, false, true);
-      const user = f.page.getByRole("textbox", { name: "Student ID or username", exact: true });
+      const user = f.page.getByRole("textbox", { name: "Username or account ID", exact: true });
       const password = f.page.locator('input[type="password"]');
       const answer = f.page.getByRole("textbox", { name: "CAPTCHA text", exact: true });
       await user.fill("fixture-student");
@@ -192,7 +192,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   }
   await t.test("credential Enter ignores modifiers and IME confirmation", async () => {
     const f = await open(390, false);
-    const user = f.page.getByRole("textbox", { name: "Student ID or username", exact: true });
+    const user = f.page.getByRole("textbox", { name: "Username or account ID", exact: true });
     await user.fill("fixture-student");
     for (const ignored of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
       await user.dispatchEvent("keydown", { key: "Enter", ...ignored });
@@ -205,7 +205,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   });
   await t.test("credential Enter consumes repeats without advancing or submitting", async () => {
     const f = await open(390, false);
-    const user = f.page.getByRole("textbox", { name: "Student ID or username", exact: true });
+    const user = f.page.getByRole("textbox", { name: "Username or account ID", exact: true });
     const password = f.page.locator('input[type="password"]');
     const answer = f.page.getByRole("textbox", { name: "CAPTCHA text", exact: true });
     await user.fill("fixture-student");
@@ -227,7 +227,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   });
   for (const [width, dark] of [[1440, false], [1440, true], [320, false], [320, true]]) {
     const f = await open(width, dark);
-    const user = f.page.getByRole("textbox", { name: "Student ID or username", exact: true });
+    const user = f.page.getByRole("textbox", { name: "Username or account ID", exact: true });
     const password = f.page.locator('input[type="password"]');
     const answer = f.page.getByRole("textbox", { name: "CAPTCHA text", exact: true });
     await user.waitFor();
@@ -292,7 +292,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
   }
   {
     const f = await open(390, false, false, false, true);
-    await f.page.getByRole("textbox", { name: "Student ID or username", exact: true }).fill("fixture-student");
+    await f.page.getByRole("textbox", { name: "Username or account ID", exact: true }).fill("fixture-student");
     await f.page.getByRole("button", { name: "Next", exact: true }).click();
     const password = f.page.locator('input[type="password"]');
     await password.fill("fixture-password");
@@ -330,7 +330,7 @@ test("the rendered CAPTCHA card loads privately, submits once, clears fields and
     await f.page.close();
   }
   const f = await open(390, true, true);
-  await f.page.getByRole("textbox", { name: "Student ID or username", exact: true }).fill("fixture-student");
+  await f.page.getByRole("textbox", { name: "Username or account ID", exact: true }).fill("fixture-student");
   await f.page.getByRole("button", { name: "Next", exact: true }).click();
   await f.page.locator('input[type="password"]').fill("fixture-password");
   await f.page.getByRole("button", { name: "Next", exact: true }).click();

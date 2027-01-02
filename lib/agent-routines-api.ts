@@ -26,6 +26,9 @@ export function createAgentRoutinesHandlers(deps: Dependencies) {
       const email = (await deps.getSession())?.user?.email?.trim().toLowerCase();
       if (!email) return Response.json({ error: "Sign in to manage routines." }, { status: 401, headers });
       const body = method === "GET" ? { agentId: new URL(request.url).searchParams.get("agentId") } : await readRoutineBody(request);
+      if (body && typeof body === "object" && "privateLogin" in body &&
+          (request.headers.get("origin") !== new URL(request.url).origin || request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json"))
+        throw new RoutineError("Save private sign-in from your workspace.", 403, "INVALID_PRIVATE_LOGIN");
       const input = method === "POST" ? validateCreateRoutineInput(body) : method === "PATCH" ? validateUpdateRoutineInput(body)
         : method === "DELETE" ? validateDeleteRoutineInput(body) : { agentId: routineAgentId((body as { agentId: unknown }).agentId) };
       const agent = await deps.getAgent(email, input.agentId);
@@ -35,17 +38,21 @@ export function createAgentRoutinesHandlers(deps: Dependencies) {
       const write = input as CreateRoutineInput | UpdateRoutineInput | DeleteRoutineInput;
       const current = await deps.get(email, write.agentId, write.routineId);
       if (method === "POST" && current) {
+        if ((input as CreateRoutineInput).privateLogin) throw new RoutineError("This routine already exists. Review its saved sign-in before changing it.", 409, "ROUTINE_CONFLICT");
         if (!sameRoutineFields(current, input as CreateRoutineInput)) throw new RoutineError("This creation request already belongs to a different routine draft.", 409, "ROUTINE_CONFLICT");
         return Response.json({ routine: routineSummary(current, catalog), created: false }, { headers });
       }
       if (method !== "POST" && !current) throw new RoutineError("This routine is unavailable.", 404, "ROUTINE_NOT_FOUND");
       if (method === "PATCH" && current) {
         const desired = input as UpdateRoutineInput;
-        if (desired.routine ? sameRoutineFields(current, desired.routine) : current.isActive === desired.isActive) {
+        if (desired.privateLogin === undefined && (desired.routine ? sameRoutineFields(current, desired.routine) : current.isActive === desired.isActive)) {
           // An earlier successful write may have lost its response. Returning
           // the persisted result does not repeat activation or alter scheduling.
           return Response.json({ routine: routineSummary(current, catalog) }, { headers });
         }
+        if (desired.routine?.browser && current.hasPrivateLogin && desired.privateLogin === undefined &&
+          (current.browser?.provider !== desired.routine.browser.provider || current.browser?.binding?.websiteUrl !== desired.routine.browser.binding?.websiteUrl))
+          throw new RoutineError("Replace or remove the private sign-in when changing the website or browser.", 400, "INVALID_PRIVATE_LOGIN");
       }
       if (method === "DELETE") {
         const deleted = await deps.delete(input as DeleteRoutineInput, email);

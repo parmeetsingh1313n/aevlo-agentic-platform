@@ -14,12 +14,14 @@ import { BrowserLoginCard } from "./browser-login-card";
 import { LoadingMark } from "@/components/brand-loader";
 import { Button } from "@/components/ui/button";
 import type { BrowserRoutineCapture } from "@/lib/routine-capture";
+import type { PrivateLogin } from "@/lib/private-login";
 
 type Response = { response: string; interaction?: AgentInteraction; routine?: RoutineProposal; routineCapture?: BrowserRoutineCapture; suggestedTools?: ToolSuggestion[]; executionChoice?: HistoricalExecutionChoice; browserLogin?: HistoricalBrowserLoginChallenge };
 
-export function AgentResponseView({ agentId, response, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, executionInComposer = false, browserLoginInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin, browserLoginResult, onCaptureRoutine, capturePending = false, captureError = "" }: {
+export function AgentResponseView({ agentId, response, initialPrivateLogin, disabled = false, answered = false, executionSelectedMode = null, executionSuperseded = false, browserLoginSuperseded = false, questionInComposer = false, executionInComposer = false, browserLoginInComposer = false, routineSuperseded = false, animate = false, onSubmit, onChooseExecution, onSubmitBrowserLogin, onContinueBrowserLogin, browserLoginResult, onCaptureRoutine, capturePending = false, captureError = "" }: {
   agentId: string;
   response: Response;
+  initialPrivateLogin?: PrivateLogin;
   disabled?: boolean;
   answered?: boolean;
   executionSelectedMode?: HistoricalExecutionMode | null;
@@ -48,9 +50,9 @@ export function AgentResponseView({ agentId, response, disabled = false, answere
         animate={animate && !response.interaction && !response.executionChoice && !response.browserLogin && !response.routine && !tools.length}
       />}
       {response.executionChoice && !executionInComposer && <ExecutionChoiceCard choice={response.executionChoice} disabled={disabled} selectedMode={executionSelectedMode} superseded={executionSuperseded} onChoose={onChooseExecution} />}
-      {response.browserLogin && !browserLoginInComposer && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} savedResult={browserLoginResult} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
+      {response.browserLogin && !browserLoginInComposer && <BrowserLoginCard key={response.browserLogin.id} challenge={response.browserLogin} initialPrivateLogin={initialPrivateLogin} savedResult={browserLoginResult} disabled={disabled} superseded={browserLoginSuperseded} onSubmit={onSubmitBrowserLogin} onContinue={onContinueBrowserLogin} />}
       {response.interaction && !questionInComposer && <AgentQuestionCard interaction={response.interaction} disabled={disabled} answered={answered} onSubmit={onSubmit} />}
-      {response.routine && <AgentRoutineCard agentId={agentId} routine={response.routine} disabled={disabled || routineSuperseded} />}
+      {response.routine && <AgentRoutineCard key={`${agentId}:${response.routine.id}`} agentId={agentId} routine={response.routine} initialPrivateLogin={initialPrivateLogin} disabled={disabled || routineSuperseded} />}
       {tools.map((tool) => <ToolSuggestionCard key={tool.slug} agentId={agentId} tool={tool} disabled={disabled} />)}
       {response.routineCapture && onCaptureRoutine && !response.routine && !response.interaction && !response.executionChoice && !response.browserLogin && !tools.length && <div className="mt-3" data-agent-routine-capture={response.routineCapture.id}>
         <Button type="button" variant="outline" size="sm" disabled={disabled || capturePending} onClick={onCaptureRoutine}>

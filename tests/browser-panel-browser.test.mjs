@@ -62,6 +62,19 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
       const request = route.request(), url = new URL(request.url());
       if (url.hostname === "api.steel.dev") return route.fulfill({ contentType: "text/html", body: `<p>Controlled live view ${url.pathname.split("/").at(-1)}</p>` });
       assert.equal(url.origin, origin, "Only controlled fixture resources may load.");
+      if (url.pathname === "/api/agent/browser/logins") {
+        const body = request.method() === "GET" ? null : request.postDataJSON();
+        requests.push({ method: request.method(), path: url.pathname, body });
+        if (!body) {
+          assert.equal(url.searchParams.get("agentId"), agentId);
+          return route.fulfill({ json: { origins: ["https://example.com", "https://portal.example.com"] } });
+        }
+        assert.equal(request.method(), "DELETE");
+        assert.deepEqual(body, { agentId, origin: "https://portal.example.com" });
+        if (failFirst && requests.filter(item => item.method === "DELETE").length === 1)
+          return route.fulfill({ status: 503, json: { error: "sensitive fixture details" } });
+        return route.fulfill({ json: { forgotten: true } });
+      }
       if (url.pathname === "/api/agent/browser") {
         const body = request.method() === "GET" ? null : request.postDataJSON();
         requests.push({ method: request.method(), provider: body?.provider ?? url.searchParams.get("provider"), body });
@@ -167,9 +180,31 @@ test("cloud live-view recovery uses the owned reconnect action, handles retries,
     assert.deepEqual(f.errors, []);
     await f.page.close();
   });
+  await t.test("Steel lists only on demand and forgets the confirmed exact site after a successful response", async () => {
+    const f = await open({ status: "stopped", failFirst: true });
+    assert.equal(f.requests.some(request => request.path), false);
+    await f.dialog.getByRole("button", { name: "Saved sign-ins" }).click();
+    const menu = f.page.getByRole("dialog", { name: "Saved sign-ins" });
+    const forget = menu.getByRole("button", { name: "Forget https://portal.example.com" });
+    await forget.click();
+    await menu.getByRole("button", { name: "Keep" }).click();
+    assert.equal(f.requests.some(request => request.method === "DELETE"), false);
+    await forget.click();
+    await menu.getByRole("button", { name: "Confirm removal" }).click();
+    await menu.getByRole("alert").waitFor();
+    assert.doesNotMatch(await menu.innerText(), /sensitive fixture details/);
+    await menu.getByRole("button", { name: "Confirm removal" }).click();
+    await menu.getByText("https://portal.example.com", { exact: true }).waitFor({ state: "detached" });
+    assert.equal(await menu.getByText("https://example.com", { exact: true }).count(), 1);
+    assert.equal(f.requests.filter(request => request.method === "DELETE").length, 2);
+    assert.equal(f.requests.some(request => request.method === "PATCH"), false);
+    assert.deepEqual(f.errors, []);
+    await f.page.close();
+  });
   await t.test("local and ended cloud sessions do not offer cloud live-view recovery", async () => {
     for (const options of [{ provider: "playwright" }, { provider: "steel", status: "stopped" }, { provider: "steel", status: "expired" }]) {
       const f = await open(options);
+      assert.equal(await f.dialog.getByRole("button", { name: "Saved sign-ins" }).count(), options.provider === "steel" ? 1 : 0);
       assert.equal(await f.dialog.getByRole("button", { name: "Reconnect live view", exact: true }).count(), 0);
       assert.equal(f.requests.some(request => request.method !== "GET"), false);
       assert.deepEqual(f.errors, []);

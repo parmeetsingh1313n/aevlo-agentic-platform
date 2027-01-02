@@ -44,7 +44,7 @@ test("the fresh-database migration journal includes every checked-in SQL migrati
     "0009_quiet_kabuki", "0010_browser_session_cookies", "0011_browser_closure",
     "0012_routine_browser_checkpoints", "0013_website_monitors", "0014_agent_chat_archive",
     "0015_browser_session_summaries", "0016_chat_sessions", "0017_agent_memory_profiles", "0018_agent_knowledge",
-    "0019_knowledge_workflows",
+    "0019_knowledge_workflows", "0020_private_logins",
   ];
   const journal = JSON.parse(await readFile(new URL("meta/_journal.json", directory), "utf8"));
   assert.equal(journal.dialect, "postgresql");
@@ -70,6 +70,8 @@ test("the fresh-database migration journal includes every checked-in SQL migrati
   assert.match(migrations[17].sql.join("\n"), /CREATE TABLE "agentMemoryProfiles"/);
   assert.match(migrations[18].sql.join("\n"), /CREATE TABLE "agentKnowledgeDocuments"/);
   assert.match(migrations[18].sql.join("\n"), /CREATE TABLE "agentKnowledgeChunks"/);
+  assert.match(migrations[20].sql.join("\n"), /ADD COLUMN IF NOT EXISTS "loginCiphertext"/);
+  assert.match(migrations[20].sql.join("\n"), /CREATE TABLE IF NOT EXISTS "steelLogins"/);
   assert.match(migrations[16].sql.join("\n"), /ALTER TABLE "agentChatHistory" ADD COLUMN "sessionId"/);
   assert.match(migrations[16].sql.join("\n"), /ALTER TABLE "agentChatArchive" ADD COLUMN "sessionId"/);
 });

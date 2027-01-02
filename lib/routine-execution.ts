@@ -161,7 +161,7 @@ export async function executeScheduledRoutine(claim: ClaimedRoutineRun, signal: 
       };
       await authorize("model");
       const raw = await deps.executeBrowser(instructions, {
-        email: claim.userEmail, agentId: claim.agentId, provider: settings.provider, signal, scheduled: true,
+        email: claim.userEmail, agentId: claim.agentId, routineId: claim.routineId, provider: settings.provider, signal, scheduled: true,
         authorizedScope: preparedBrowser!.authorizedScope, binding: preparedBrowser?.binding, beforeAction: () => authorize("external"),
         checkpoint: deps.checkpoint(claim),
         maxActions: settings.maxActions, timeoutSeconds: settings.timeoutSeconds,

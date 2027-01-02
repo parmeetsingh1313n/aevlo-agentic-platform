@@ -5,12 +5,15 @@ import { LoadingMark } from "@/components/brand-loader";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAgentRoutines } from "@/hooks/use-agent-routines";
 import { useAgentTools } from "@/hooks/use-agent-tools";
-import { routineDraftSchema, type RoutineBrowser, type RoutineProposal } from "@/lib/agent-routine";
+import { routineDraftSchema, routineSignInNote, withRoutineSignInNote, type RoutineBrowser, type RoutineProposal } from "@/lib/agent-routine";
 import { AgentRoutineCard } from "./agent-routine-card";
 import styles from "./agent-routine-composer-dialog.module.css";
 import type { BrowserRoutineCapture } from "@/lib/routine-capture";
+import type { PrivateLogin } from "@/lib/private-login";
 
-function RoutineDraftFields({ agentId, draft, onDraftChange }: {
+type LoginProps = { initialPrivateLogin?: PrivateLogin; onClearLogin?: () => void };
+
+function RoutineDraftFields({ agentId, draft, onDraftChange, initialPrivateLogin, onClearLogin }: LoginProps & {
   agentId: string; draft: RoutineProposal; onDraftChange: (draft: RoutineProposal) => void;
 }) {
   const fieldId = useId();
@@ -33,15 +36,20 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
         onChange={(event) => update({ ...draft, name: event.target.value })} /></label>
       <label htmlFor={`${fieldId}-goal`}><span>Goal</span><textarea id={`${fieldId}-goal`} value={draft.goal} rows={2} maxLength={1000} disabled={locked}
         placeholder="What should this routine accomplish?" onChange={(event) => update({ ...draft, goal: event.target.value })} /></label>
-      <label htmlFor={`${fieldId}-instructions`}><span>Instructions</span><textarea id={`${fieldId}-instructions`} value={draft.instructions} rows={4} maxLength={4000} disabled={locked}
+      <label htmlFor={`${fieldId}-instructions`}><span>Instructions</span><textarea id={`${fieldId}-instructions`} value={routineSignInNote(draft.instructions) ? withRoutineSignInNote(draft.instructions, "") : draft.instructions} rows={4} maxLength={4000} disabled={locked}
         placeholder="Describe the work and how to verify the result." onChange={(event) => update({ ...draft, instructions: event.target.value })} /></label>
       <label htmlFor={`${fieldId}-workflow`}><span>Workflow</span><select id={`${fieldId}-workflow`} value={draft.browser ? "browser" : "tools"} disabled={locked}
         onChange={(event) => {
           const next = { ...draft };
           if (event.target.value === "browser") next.browser = { ...browserPreference.current };
-          else delete next.browser;
+          else {
+            delete next.browser;
+            onClearLogin?.();
+            if (routineSignInNote(next.instructions)) next.instructions = withRoutineSignInNote(next.instructions, "");
+          }
           update(next);
         }}><option value="tools">Connected tools</option><option value="browser">Website work</option></select></label>
+      {!draft.browser && !locked && <p className={styles.hint}>Choose Website work to add a sign-in note or a private login.</p>}
     </div>
     <fieldset className={styles.tools} disabled={locked}>
       <legend>Required connected tools <span>(optional)</span></legend>
@@ -56,12 +64,13 @@ function RoutineDraftFields({ agentId, draft, onDraftChange }: {
       {tools.error && <p className={styles.error} role="alert">{tools.error}</p>}
     </fieldset>
     <p className={styles.hint}>Review the date, time and time zone. Open Schedule options to change them or set a repeat schedule.</p>
-    <AgentRoutineCard key={`${draft.id}:${Boolean(draft.browser)}`} routine={draft} agentId={agentId} saveDisabled={!valid} onDraftChange={update} />
+    <AgentRoutineCard key={`${draft.id}:${Boolean(draft.browser)}`} routine={draft} agentId={agentId} saveDisabled={!valid}
+      initialPrivateLogin={initialPrivateLogin} onSaved={onClearLogin} onDraftChange={update} />
     {!valid && !saved && <p className={styles.hint}>Complete the name, goal, instructions, schedule and any website binding before creating this routine.</p>}
   </>;
 }
 
-export function AgentRoutineComposerDialog({ agentId, draft, capture, onDraftChange, onOpenChange }: {
+export function AgentRoutineComposerDialog({ agentId, draft, capture, onDraftChange, onOpenChange, initialPrivateLogin, onClearLogin }: LoginProps & {
   agentId: string; draft: RoutineProposal | null; capture?: BrowserRoutineCapture | null; onDraftChange: (draft: RoutineProposal) => void; onOpenChange: (open: boolean) => void;
 }) {
   return <Dialog open={Boolean(draft)} onOpenChange={onOpenChange}>
@@ -75,7 +84,8 @@ export function AgentRoutineComposerDialog({ agentId, draft, capture, onDraftCha
         <p className="mt-1 text-muted-foreground">Review the current instructions and website before reuse. Add any reusable inputs and enter the visible text that confirms success below before creating the routine.</p>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">{capture.evidence.map((entry, index) => <li key={`${entry.url}:${index}`}>{entry.detail} <span className="break-all">({entry.url})</span></li>)}</ul>
       </div>}
-      {draft && <RoutineDraftFields key={draft.id} agentId={agentId} draft={draft} onDraftChange={onDraftChange} />}
+      {draft && <RoutineDraftFields key={draft.id} agentId={agentId} draft={draft} onDraftChange={onDraftChange}
+        initialPrivateLogin={initialPrivateLogin} onClearLogin={onClearLogin} />}
     </DialogContent>
   </Dialog>;
 }

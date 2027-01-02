@@ -1,4 +1,5 @@
 import { isDocumentSelection } from "./knowledge-files";
+import { containsCredentialAssignment, redactPrivateUrlSecrets } from "./credential-privacy";
 import { isAgentId } from "./agent-validation";
 import { browserTargetSchema, type BrowserTarget } from "./browser-types";
 import { MAX_ASSISTANT_MESSAGE_LENGTH, MAX_CHAT_HISTORY_LENGTH, MAX_PREVIEW_MESSAGE_LENGTH, MAX_PREVIEW_MESSAGES } from "./agent-preview";
@@ -53,6 +54,7 @@ export function validateAgentChatInput(body: unknown): AgentChatInput | null {
   if (input.editRoutineId !== undefined && (!editRoutineId || !isAgentId(editRoutineId))) return null;
   const routineEditFeedback = input.routineEditFeedback === undefined ? undefined : parseRoutineEditFeedback(input.routineEditFeedback);
   if (input.routineEditFeedback !== undefined && (!editRoutineId || !routineEditFeedback)) return null;
+  if (routineEditFeedback?.issues.some(issue => containsCredentialAssignment(issue.message))) return null;
   const history = input.messages;
   // Failed unanswered messages remain context when the user sends a correction.
   if (!history.length || history.length >= MAX_PREVIEW_MESSAGES || history.at(-1)?.role !== "user") return null;
@@ -65,9 +67,12 @@ export function validateAgentChatInput(body: unknown): AgentChatInput | null {
     if (role !== "user" && role !== "assistant" || index === 0 && role !== "user" || role === "assistant" && history[index - 1]?.role !== "user") return null;
     const limit = role === "user" ? MAX_PREVIEW_MESSAGE_LENGTH : MAX_ASSISTANT_MESSAGE_LENGTH;
     if (message.role !== role || typeof message.content !== "string" || !message.content.trim() || message.content.length > limit) return null;
-    length += message.content.length;
+    // A caller can forge either role. Check the complete supplied transcript.
+    const content = redactPrivateUrlSecrets(message.content);
+    if (containsCredentialAssignment(content)) return null;
+    length += content.length;
     if (length > MAX_CHAT_HISTORY_LENGTH - MAX_ASSISTANT_MESSAGE_LENGTH) return null;
-    messages.push({ role, content: message.content });
+    messages.push({ role, content });
   }
   const ids = input.documentIds;
   if (ids !== undefined && (!isDocumentSelection(ids) || target.data || editRoutineId || input.steeringRequestId ||

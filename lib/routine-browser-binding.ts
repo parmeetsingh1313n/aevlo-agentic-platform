@@ -19,7 +19,7 @@ function publicHost(hostname: string): boolean {
 }
 
 /** Static validation; the browser runtime also checks DNS before navigating. */
-function publicUrl(value: string, template = false): URL | null {
+export function publicUrl(value: string, template = false): URL | null {
   if (!value || value.length > 2048 || /[\u0000-\u0020\u007f\\]/.test(value)) return null;
   if (template && /^[a-z]+:\/\/[^/?#]*\{\{/i.test(value)) return null;
   const candidate = template ? value.replace(placeholder, (_, name: string) => `routine-input-${name}`) : value;
