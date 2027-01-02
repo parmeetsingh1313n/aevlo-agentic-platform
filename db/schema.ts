@@ -48,7 +48,7 @@ export const steelLogins = pgTable("steelLogins", {
   origin: text("origin").notNull(),
   ciphertext: text("ciphertext").notNull(),
 }, table => [
-  primaryKey({ columns: [table.agentId, table.userEmail, table.origin] }),
+  primaryKey({ name: "steelLogins_pkey", columns: [table.agentId, table.userEmail, table.origin] }),
   foreignKey({ name: "steel_logins_owner_fk", columns: [table.agentId, table.userEmail], foreignColumns: [agentConfig.agentId, agentConfig.userEmail] }).onDelete("cascade"),
 ]);
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
+import { PGlite } from "@electric-sql/pglite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { getTableColumns, getTableName } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
@@ -11,6 +12,28 @@ function assertPostgresIdentifier(name, source) {
   assert.equal(typeof name, "string", `${source} requires a named constraint or index.`);
   assert.ok(Buffer.byteLength(name, "utf8") <= 63, `${source}: ${name} exceeds PostgreSQL's 63-byte identifier limit and would be truncated.`);
 }
+
+test("migrated composite primary keys match Drizzle names and column order", async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  const migrationsFolder = fileURLToPath(new URL("../drizzle/", import.meta.url));
+  for (const migration of readMigrationFiles({ migrationsFolder })) {
+    for (const sql of migration.sql) if (sql.trim()) await pg.exec(sql);
+  }
+  const { rows } = await pg.query(`
+    SELECT rel.relname AS "table", pk.conname AS name,
+           array_agg(att.attname::text ORDER BY col.pos) AS columns
+    FROM pg_constraint pk JOIN pg_class rel ON rel.oid = pk.conrelid
+    CROSS JOIN LATERAL unnest(pk.conkey) WITH ORDINALITY AS col(num, pos)
+    JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = col.num
+    WHERE pk.contype = 'p' AND pk.connamespace = 'public'::regnamespace AND cardinality(pk.conkey) > 1
+    GROUP BY rel.relname, pk.conname ORDER BY rel.relname`);
+  const expected = Object.values(loadModule("db/schema.ts")).flatMap(table =>
+    getTableConfig(table).primaryKeys.filter(key => key.columns.length > 1).map(key => ({
+      table: getTableName(table), name: key.getName(), columns: Array.from(key.columns, column => column.name),
+    })));
+  assert.deepEqual(rows, expected.sort((a, b) => a.table.localeCompare(b.table)));
+});
 
 test("every checked-in migration constraint and index name fits PostgreSQL's identifier byte limit", async () => {
   const directory = new URL("../drizzle/", import.meta.url);
